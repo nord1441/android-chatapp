@@ -105,16 +105,39 @@ class OpenAiCompatClientTest {
         assertEquals(LlmErrorKind.OTHER, errorKind { client().stream(req()).toList() })
     }
 
-    @Test fun errorMessageHasServerTextButNotKey() {
-        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"${"x".repeat(1000)}"}}"""))
+    private fun errorMessage(code: Int, body: String): String {
+        server.enqueue(MockResponse().setResponseCode(code).setBody(body))
         try {
             runBlocking { client().stream(req()).toList() }
-            fail()
+            fail("expected LlmException")
         } catch (e: LlmException) {
-            assertTrue(e.message!!.contains("400"))
-            assertTrue(e.message!!.length < 500)
             assertFalse(e.message!!.contains("sk-test"))
+            assertFalse(e.message!!.contains("Bearer"))
+            return e.message!!
         }
+        throw IllegalStateException()
+    }
+
+    @Test fun errorMessageIncludesServerJsonMessage() {
+        val m = errorMessage(401, """{"error":{"message":"bad key"}}""")
+        assertTrue(m, m.contains("bad key"))
+        assertTrue(m, m.contains("401"))
+    }
+
+    @Test fun errorMessageIncludesPlainTextBody() {
+        val m = errorMessage(400, "plain failure text")
+        assertTrue(m, m.contains("plain failure text"))
+    }
+
+    @Test fun errorMessageTruncatesLongBody() {
+        val m = errorMessage(500, "y".repeat(1000))
+        assertTrue(m, m.contains("y".repeat(300)))
+        assertFalse(m, m.contains("y".repeat(301)))
+    }
+
+    @Test fun errorMessageWithEmptyBody() {
+        val m = errorMessage(502, "")
+        assertTrue(m, m.contains("502"))
     }
 
     @Test fun connectionDropIsNetwork() {
@@ -221,8 +244,7 @@ class OpenAiCompatClientTest {
         assertEquals(2, got.size)
         // take(2) cancels the collector; the reading thread must stop and release the connection.
         val deadline = System.currentTimeMillis() + 5_000
-        while (http.connectionPool.connectionCount() > 0 && http.dispatcher.runningCallsCount() > 0 &&
-            System.currentTimeMillis() < deadline) Thread.sleep(50)
+        while (http.dispatcher.runningCallsCount() > 0 && System.currentTimeMillis() < deadline) Thread.sleep(50)
         assertEquals(0, http.dispatcher.runningCallsCount())
     }
 }

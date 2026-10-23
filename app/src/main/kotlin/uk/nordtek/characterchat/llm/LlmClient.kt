@@ -37,7 +37,7 @@ internal object LlmErrors {
 
     fun fromResponse(response: Response): LlmException {
         val code = response.code
-        val raw = try { response.body?.source()?.readUtf8(4096) } catch (_: Exception) { null }
+        val raw = try { response.peekBody(4096).string() } catch (_: Exception) { null } // up to 4 KB, UTF-8 decoded leniently
         val detail = raw?.let(::extractMessage)?.take(MAX_SERVER_MESSAGE)?.takeIf { it.isNotBlank() }
         val kind = when (code) {
             401, 403 -> LlmErrorKind.INVALID_KEY
