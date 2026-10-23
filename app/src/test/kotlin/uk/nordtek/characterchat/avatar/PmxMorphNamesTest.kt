@@ -173,4 +173,19 @@ class PmxMorphNamesTest {
         PmxMorphNames.readCached(f)
         assertEquals(before, PmxMorphNames.cacheSize())
     }
+
+    @Test fun aTimedOutReadIsNotCached() {
+        val f = file(PmxBuilder().apply { vertices = listOf(0, 1); morphs = listOf(PmxBuilder.Morph("a", 1)) }.build())
+        val before = PmxMorphNames.cacheSize()
+        assertEquals(emptyList<String>(), PmxMorphNames.readCached(f, 0L)) // deadline already passed
+        assertEquals(before, PmxMorphNames.cacheSize())
+        assertEquals(listOf("a"), PmxMorphNames.readCached(f))
+    }
+
+    @Test fun aDefinitivelyMalformedFileIsCached() {
+        val f = file(ByteArray(40) { 1 }, "bad.pmx")
+        val before = PmxMorphNames.cacheSize()
+        assertEquals(emptyList<String>(), PmxMorphNames.readCached(f))
+        assertEquals(before + 1, PmxMorphNames.cacheSize())
+    }
 }

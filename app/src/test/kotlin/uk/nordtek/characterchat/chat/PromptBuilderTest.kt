@@ -39,4 +39,11 @@ class PromptBuilderTest {
         val p = PromptBuilder.system(character, null, toolsAvailable = true)
         assertFalse(p.contains("Notion"))
     }
+
+    @Test fun personaIsSanitizedInThePrompt() {
+        val c = character.copy(persona = "優しい\u0000\u202E口調\r\n次" + "x".repeat(3000))
+        val prompt = PromptBuilder.system(c, null, false)
+        assertTrue(prompt.contains("優しい口調\n次"))
+        assertFalse(prompt.contains('\u0000') || prompt.contains('\u202E') || prompt.contains("x".repeat(2001)))
+    }
 }

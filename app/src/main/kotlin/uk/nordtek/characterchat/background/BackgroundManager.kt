@@ -17,6 +17,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.character.AssetError
 import uk.nordtek.characterchat.character.AssetImportException
+import uk.nordtek.characterchat.character.AssetSweepGate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import uk.nordtek.characterchat.character.toAssetError
 import uk.nordtek.characterchat.data.BackgroundSetting
 import uk.nordtek.characterchat.data.SettingsStore
@@ -34,6 +39,10 @@ class BackgroundManager(
     private val importer: AssetImporter,
     private val settings: SettingsStore,
     private val io: CoroutineDispatcher,
+    private val gate: AssetSweepGate = AssetSweepGate(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Test hook: runs at the start of the commit phase (already non-cancellable). */
+    private val beforeCommit: suspend () -> Unit = {},
     private val newToken: () -> String = { UUID.randomUUID().toString().replace("-", "").take(16) },
 ) {
     private val appContext = context.applicationContext
@@ -42,6 +51,8 @@ class BackgroundManager(
 
     /** Imports the picked image or video and makes it the background. Throws [AssetImportException] with a fixed category. */
     suspend fun setFromUri(uri: Uri): BackgroundSetting = withContext(io) {
+        gate.awaitIdle()
+        val job = currentCoroutineContext()[Job]
         lock.withLock {
             val mime = try { appContext.contentResolver.getType(uri) } catch (_: Exception) { null }
             if (mime != null && !mime.startsWith("image/") && !mime.startsWith("video/")) throw AssetImportException(AssetError.UNSUPPORTED)
@@ -50,11 +61,14 @@ class BackgroundManager(
             val size = declaredSize(uri)
             if (size != null && size > limit) throw AssetImportException(AssetError.TOO_LARGE)
             val path = try {
-                importer.importFile(uri, "backgrounds", "bg-${newToken()}.${extensionFor(mime, type)}", maxBytes = limit)
+                importer.importFile(uri, "backgrounds", "bg-${newToken()}.${extensionFor(mime, type)}", maxBytes = limit,
+                    checkpoint = { if (job?.isActive == false) throw CancellationException("import cancelled") })
             } catch (t: Throwable) {
                 throw t.toAssetError()
             }
-            commit(BackgroundSetting(path, type))
+            // The file is complete: store the setting even if the caller is cancelled now, so the setting and the file
+            // never disagree (a pending DataStore write may commit after cancellation).
+            withContext(NonCancellable) { commit(BackgroundSetting(path, type)) }
         }
     }
 
@@ -67,11 +81,30 @@ class BackgroundManager(
             } catch (t: Throwable) {
                 throw t.toAssetError()
             }
-            commit(BackgroundSetting(file.absolutePath, BackgroundType.IMAGE))
+            withContext(NonCancellable) { commit(BackgroundSetting(file.absolutePath, BackgroundType.IMAGE)) }
+        }
+    }
+
+    /**
+     * Start-up cleanup (call while holding the gate): removes files in `backgrounds/` that are neither the current
+     * background nor `default.png`, and stale `*.part` files; entries younger than the age limit are left alone.
+     */
+    suspend fun sweepOrphans() = withContext(io) {
+        lock.withLock {
+            if (dir.listFiles().isNullOrEmpty()) return@withLock
+            val current = try { settings.background.first()?.path?.let { File(it).canonicalFile } } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withLock }
+            val cutoff = nowMs() - MIN_ORPHAN_AGE_MS
+            var n = 0
+            for (f in dir.listFiles().orEmpty()) {
+                val keep = f.name == DEFAULT_NAME || (current != null && f.canonicalFile == current)
+                if (!keep && f.isFile && f.lastModified() < cutoff && f.delete()) n++
+            }
+            Log.i(TAG, "background sweep: $n files removed")
         }
     }
 
     private suspend fun commit(next: BackgroundSetting): BackgroundSetting {
+        beforeCommit()
         val old = settings.background.first()
         try {
             settings.setBackground(next)
@@ -120,6 +153,7 @@ class BackgroundManager(
 
     companion object {
         private const val TAG = "BackgroundManager"
+        const val MIN_ORPHAN_AGE_MS = 24L * 60 * 60 * 1000
         const val DEFAULT_NAME = "default.png"
         const val DEFAULT_W = 720
         const val DEFAULT_H = 1280

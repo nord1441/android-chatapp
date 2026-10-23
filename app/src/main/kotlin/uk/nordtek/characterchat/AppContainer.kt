@@ -29,6 +29,7 @@ import okhttp3.OkHttpClient
 import uk.nordtek.characterchat.avatar.PmxMorphNames
 import uk.nordtek.characterchat.background.BackgroundManager
 import uk.nordtek.characterchat.character.AssetImportException
+import uk.nordtek.characterchat.character.AssetSweepGate
 import uk.nordtek.characterchat.character.Character
 import uk.nordtek.characterchat.character.CharacterAssets
 import uk.nordtek.characterchat.character.CharacterRepository
@@ -357,7 +358,7 @@ class AppContainer(
                 }
             } } finally { serversLoaded.complete(Unit) }
         }
-        appScope.launch { quietly { characterAssets.sweepOrphans() } }
+        appScope.launch { quietly { characterAssets.sweepOrphans(); backgroundManager.sweepOrphans() } }
         startupWork = appScope.launch(dispatchers.io) {
             quietly {
                 awaitLoaded()
@@ -512,8 +513,9 @@ class AppContainer(
 
     // ---- characters, background, licenses (Task 19C-1) ----------------------------------------------------------------
 
-    val characterAssets: CharacterAssets by lazy { CharacterAssets(appContext, AssetImporter(appContext), dispatchers.io, characters, settings) }
-    val backgroundManager: BackgroundManager by lazy { BackgroundManager(appContext, AssetImporter(appContext), settings, dispatchers.io) }
+    private val sweepGate = AssetSweepGate()
+    val characterAssets: CharacterAssets by lazy { CharacterAssets(appContext, AssetImporter(appContext), dispatchers.io, characters, settings, sweepGate) }
+    val backgroundManager: BackgroundManager by lazy { BackgroundManager(appContext, AssetImporter(appContext), settings, dispatchers.io, sweepGate) }
 
     /** Copies a picked PMX folder into app storage; returns the .pmx path. Throws [AssetImportException]; cleans up after itself. */
     suspend fun importModel(tree: FileNode): String = characterAssets.importModel(tree)

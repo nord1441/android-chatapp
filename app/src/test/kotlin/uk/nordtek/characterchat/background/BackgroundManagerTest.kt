@@ -14,6 +14,8 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -165,5 +167,49 @@ class BackgroundManagerTest {
         assertEquals("jpg", BackgroundManager.extensionFor("image/JPEG", BackgroundType.IMAGE))
         assertEquals("mp4", BackgroundManager.extensionFor("video/quicktime", BackgroundType.VIDEO))
         assertEquals("img", BackgroundManager.extensionFor("image/x-weird/../..", BackgroundType.IMAGE))
+    }
+
+    // ---- fix round 1: cancellation safety and sweep -------------------------------------------------------------
+
+    private fun slowStream(started: java.util.concurrent.CountDownLatch) = object : java.io.InputStream() {
+        override fun read(): Int = 0
+        override fun read(b: ByteArray, off: Int, len: Int): Int { started.countDown(); Thread.sleep(40); return minOf(len, 1024) }
+    }
+
+    @Test fun cancelMidCopyRemovesThePartialFileAndLeavesTheSettingAlone() = runBlocking {
+        val cur = mgr.setFromUri(pick("a.png", "image/png"))
+        val uri = pick("slow.png", "image/png")
+        val started = java.util.concurrent.CountDownLatch(1)
+        shadowOf(ctx.contentResolver).registerInputStream(uri, slowStream(started))
+        val job = scope.launch { mgr.setFromUri(uri) }
+        started.await()
+        job.cancelAndJoin()
+        assertEquals(cur, settings.background.first())
+        assertEquals(listOf(File(cur.path).name), bgDir().list()!!.toList()) // no .part, no new file
+    }
+
+    @Test fun cancelDuringCommitStillEndsConsistent() = runBlocking {
+        val cur = mgr.setFromUri(pick("a.png", "image/png"))
+        lateinit var job: kotlinx.coroutines.Job
+        val m = BackgroundManager(ctx, AssetImporter(ctx), settings, Dispatchers.IO, newToken = { "c${token++}" }, beforeCommit = { job.cancel() })
+        job = scope.launch { m.setFromUri(pick("b.png", "image/png")) }
+        job.join()
+        val now = settings.background.first()!!
+        assertTrue("setting points at an existing file", File(now.path).exists())
+        assertFalse("old file removed once the new setting is stored", File(cur.path).exists())
+        assertEquals(1, bgDir().list()!!.size)
+    }
+
+    @Test fun backgroundSweepKeepsCurrentAndDefaultAndYoungFilesAndRemovesOldOrphansAndStaleParts() = runBlocking {
+        val t = 1_800_000_000_000L; val oldT = t - 48L * 3600_000; val youngT = t - 3600_000L
+        val m = BackgroundManager(ctx, AssetImporter(ctx), settings, Dispatchers.IO, nowMs = { t })
+        fun f(n: String, mt: Long) = File(bgDir().also { it.mkdirs() }, n).also { it.writeText("x"); it.setLastModified(mt) }
+        val current = f("bg-cur.png", oldT); val def = f("default.png", oldT)
+        val orphan = f("bg-orphan.png", oldT); val youngOrphan = f("bg-young.png", youngT)
+        val stale = f("bg-x.png.part", oldT); val youngPart = f("bg-y.png.part", youngT)
+        settings.setBackground(BackgroundSetting(current.absolutePath, BackgroundType.IMAGE))
+        m.sweepOrphans()
+        assertTrue(current.exists() && def.exists() && youngOrphan.exists() && youngPart.exists())
+        assertFalse(orphan.exists()); assertFalse(stale.exists())
     }
 }

@@ -18,6 +18,9 @@ interface CharacterDao {
     @Query("SELECT * FROM characters WHERE id = :id")
     suspend fun get(id: Long): CharacterEntity?
 
+    @Query("SELECT * FROM characters")
+    suspend fun all(): List<CharacterEntity>
+
     @Upsert
     suspend fun upsert(entity: CharacterEntity): Long
 

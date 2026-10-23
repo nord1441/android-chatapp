@@ -26,6 +26,12 @@ object EmotionMapping {
         emptyMap()
     }
 
+    /** Throws on corrupt JSON or an unknown emotion tag (used where a lossy decode would be unsafe). */
+    fun decodeStrict(s: String): Map<Emotion, EmotionAction> =
+        json.decodeFromString(mapSerializer, s).mapKeys { (k, _) -> requireNotNull(Emotion.fromTag(k)) { "unknown emotion" } }
+
+    fun decodeListStrict(s: String): List<String> = json.decodeFromString(ListSerializer(String.serializer()), s)
+
     fun encodeList(list: List<String>): String =
         json.encodeToString(ListSerializer(String.serializer()), list)
 

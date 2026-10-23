@@ -162,6 +162,8 @@ class CharacterAssetsTest {
         val orphanPmx = assets.importModel(Dir("r", listOf(ok("a.pmx"))))
         val kept = motion("kept.vmd"); val orphan = motion("orphan.vmd")
         makeCharacter(pmx, listOf(kept))
+        val tOld = System.currentTimeMillis() - 48L * 3600_000
+        File(orphanPmx).parentFile!!.setLastModified(tOld); File(orphan).setLastModified(tOld)
         assets.sweepOrphans()
         assertTrue(File(pmx).exists()); assertFalse(File(orphanPmx).exists())
         assertTrue(File(kept).exists()); assertFalse(File(orphan).exists())

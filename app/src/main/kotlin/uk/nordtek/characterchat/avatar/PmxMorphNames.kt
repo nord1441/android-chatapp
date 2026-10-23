@@ -24,15 +24,20 @@ object PmxMorphNames {
     private const val MAX_TEXT_BYTES = 1 shl 20
     private const val CACHE_ENTRIES = 8
 
-    private class Bail : RuntimeException(null, null, false, false)
+    private class Bail(val timeout: Boolean = false) : RuntimeException(null, null, false, false)
 
-    fun read(file: File): List<String> = try {
-        if (!file.isFile || file.length() !in 1..MAX_FILE_BYTES) emptyList()
-        else RandomAccessFile(file, "r").use { Parser(Cursor(it, it.length(), System.nanoTime() + TIME_LIMIT_MS * 1_000_000)).parse() }
-    } catch (_: Bail) {
-        emptyList()
+    fun read(file: File): List<String> = readResult(file, TIME_LIMIT_MS).names
+
+    /** [definitive] = false when the outcome may differ next time (deadline hit, I/O error): such results are not cached. */
+    private class Result(val names: List<String>, val definitive: Boolean)
+
+    private fun readResult(file: File, timeLimitMs: Long): Result = try {
+        if (!file.isFile || file.length() !in 1..MAX_FILE_BYTES) Result(emptyList(), true)
+        else RandomAccessFile(file, "r").use { Result(Parser(Cursor(it, it.length(), System.nanoTime() + timeLimitMs * 1_000_000)).parse(), true) }
+    } catch (b: Bail) {
+        Result(emptyList(), !b.timeout)
     } catch (_: Exception) {
-        emptyList()
+        Result(emptyList(), false)
     }
 
     // ---- cache (path + lastModified + length) -----------------------------------------------------------------------
@@ -44,12 +49,14 @@ object PmxMorphNames {
     }
 
     /** Like [read], remembering the result per file path + lastModified + size. Call on a background dispatcher. */
-    fun readCached(file: File): List<String> {
+    fun readCached(file: File): List<String> = readCached(file, TIME_LIMIT_MS)
+
+    internal fun readCached(file: File, timeLimitMs: Long): List<String> {
         val key = Key(file.absolutePath, file.lastModified(), file.length())
         synchronized(cache) { cache[key]?.let { return it } }
-        val result = read(file)
-        synchronized(cache) { cache[key] = result }
-        return result
+        val result = readResult(file, timeLimitMs)
+        if (result.definitive) synchronized(cache) { cache[key] = result.names }
+        return result.names
     }
 
     fun cacheSize(): Int = synchronized(cache) { cache.size }
@@ -68,7 +75,7 @@ object PmxMorphNames {
         fun remaining(): Long = length - pos
 
         fun checkTime() {
-            if (System.nanoTime() > deadlineNanos) throw Bail()
+            if (System.nanoTime() > deadlineNanos) throw Bail(timeout = true)
         }
 
         fun u8(): Int {

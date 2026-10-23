@@ -682,6 +682,7 @@ class AppContainerTest {
         val orphan = File(ctx.filesDir, "models/orphan/a.pmx").also { it.parentFile!!.mkdirs(); it.writeText("x") }
         val kept = File(ctx.filesDir, "models/kept/a.pmx").also { it.parentFile!!.mkdirs(); it.writeText("x") }
         c.characters.save(character(kept.absolutePath))
+        orphan.parentFile!!.setLastModified(System.currentTimeMillis() - 48L * 3600_000)
         c.start()
         withTimeout(5_000) { while (orphan.exists()) delay(20) }
         assertTrue(kept.exists())

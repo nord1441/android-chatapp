@@ -1,5 +1,7 @@
 package uk.nordtek.characterchat.ui.settings
 
+import uk.nordtek.characterchat.character.PersonaText
+
 /** Input rules for the character form. The persona goes into the LLM system prompt, so it is cleaned strictly. */
 object CharacterInput {
     const val NAME_MAX = 40
@@ -17,29 +19,10 @@ object CharacterInput {
     const val ROT_MIN = -180f
     const val ROT_MAX = 180f
 
-    private fun isBad(ch: Char): Boolean =
-        ch.isISOControl() || ch == ' ' || ch == ' ' || ch in '‪'..'‮' || ch in '⁦'..'⁩' ||
-            ch == '​' || ch == '﻿'
-
-    /** Persona: line breaks kept (CRLF / CR become LF), every other control or bidi-override character removed, cut to [PERSONA_MAX]. */
-    fun sanitizePersona(raw: String): String {
-        val out = StringBuilder(minOf(raw.length, PERSONA_MAX))
-        var i = 0
-        while (i < raw.length && out.length < PERSONA_MAX) {
-            val ch = raw[i]
-            when {
-                ch == '\r' -> { out.append('\n'); if (i + 1 < raw.length && raw[i + 1] == '\n') i++ }
-                ch == '\n' -> out.append('\n')
-                isBad(ch) -> Unit
-                else -> out.append(ch)
-            }
-            i++
-        }
-        return out.toString()
-    }
+    fun sanitizePersona(raw: String): String = PersonaText.sanitize(raw)
 
     /** Single-line text (name, morph name): every control character removed, cut to [max]. Not trimmed (typing). */
-    fun sanitizeLine(raw: String, max: Int): String = raw.filterNot(::isBad).take(max)
+    fun sanitizeLine(raw: String, max: Int): String = raw.filterNot(PersonaText::isBad).take(max)
 
     fun clampWeight(w: Float): Float = if (w.isNaN()) 0f else w.coerceIn(0f, 1f)
 }

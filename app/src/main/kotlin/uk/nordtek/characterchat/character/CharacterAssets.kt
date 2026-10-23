@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.importer.AssetImporter
@@ -21,6 +22,15 @@ import java.util.UUID
 enum class AssetError { NO_PMX, INVALID_PATH, TOO_LARGE, UNSUPPORTED, IO }
 
 class AssetImportException(val error: AssetError, cause: Throwable? = null) : Exception(error.name, cause)
+
+/**
+ * Serializes the start-up sweep against imports: the sweep holds [mutex]; every import waits for it (and releases it
+ * right away) before it creates any file, so a sweep and an import never interleave.
+ */
+class AssetSweepGate {
+    val mutex = kotlinx.coroutines.sync.Mutex()
+    suspend fun awaitIdle() = mutex.withLock { }
+}
 
 /** All files a character owns: the imported model, idle motions and emotion action motions. */
 fun Character.assetPaths(): List<String> =
@@ -47,6 +57,10 @@ class CharacterAssets(
     private val io: CoroutineDispatcher,
     private val characters: CharacterRepository,
     private val settings: SettingsStore,
+    private val gate: AssetSweepGate = AssetSweepGate(),
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    /** Test hook: runs inside the sweep after it took the gate and before it lists directories. */
+    private val sweepHook: suspend () -> Unit = {},
     private val newToken: () -> String = { UUID.randomUUID().toString().replace("-", "").take(16) },
 ) {
     private val filesDir: File = context.applicationContext.filesDir
@@ -55,6 +69,7 @@ class CharacterAssets(
 
     /** Copies the picked PMX folder; returns the absolute path of its first .pmx. The destination name is a generated token. */
     suspend fun importModel(tree: FileNode): String = withContext(io) {
+        gate.awaitIdle()
         val job = currentCoroutineContext()[Job]
         try {
             importer.importModelTree(tree, "m${newToken()}", checkpoint = { if (job?.isActive == false) throw CancellationException("import cancelled") })
@@ -65,6 +80,7 @@ class CharacterAssets(
 
     /** Copies a picked VMD into `motions/`; [displayName] only contributes a sanitized suffix to the generated file name. */
     suspend fun importMotion(uri: Uri, displayName: String): String = withContext(io) {
+        gate.awaitIdle()
         val job = currentCoroutineContext()[Job]
         try {
             importer.importFile(
@@ -93,22 +109,36 @@ class CharacterAssets(
         releaseAssets(c.assetPaths())
     }
 
-    /** Deletes [paths] that no stored character references any more. Safe to call with arbitrary paths. */
+    /**
+     * Deletes [paths] that no stored character references any more. References come from the raw columns with a strict
+     * decode; if any row cannot be decoded nothing is deleted.
+     */
     suspend fun releaseAssets(paths: Collection<String>) = withContext(io) {
         if (paths.isEmpty()) return@withContext
-        val keep = referencedTargets()
+        val refs = characters.assetRefs() ?: return@withContext
+        val keep = refs.paths.mapNotNull(::targetOf).toSet()
         paths.mapNotNull(::targetOf).toSet().filter { it !in keep }.forEach(::deleteTarget)
     }
 
-    /** At start-up (no editor open): removes model dirs and motion files no character references. */
+    /**
+     * At start-up: removes model dirs and motion files no character references. Conservative: aborts when a row cannot
+     * be decoded strictly, does nothing when there are no characters at all, and never touches entries younger than
+     * [MIN_ORPHAN_AGE_MS]. Holds the gate so imports cannot interleave. Logs counts only.
+     */
     suspend fun sweepOrphans() = withContext(io) {
-        val keep = referencedTargets()
-        val found = (modelsRoot.listFiles().orEmpty().toList() + motionsRoot.listFiles().orEmpty().toList()).mapNotNull { targetOf(it.path) }
-        found.toSet().filter { it !in keep }.forEach(::deleteTarget)
+        gate.mutex.withLock {
+            sweepHook()
+            val refs = characters.assetRefs()
+            if (refs == null) { Log.w(TAG, "sweep skipped: character rows not strictly decodable"); return@withLock }
+            val found = (modelsRoot.listFiles().orEmpty().toList() + motionsRoot.listFiles().orEmpty().toList())
+            if (refs.rows == 0 && found.isNotEmpty()) { Log.w(TAG, "sweep skipped: no characters but ${found.size} entries"); return@withLock }
+            val keep = refs.paths.mapNotNull(::targetOf).toSet()
+            val cutoff = nowMs() - MIN_ORPHAN_AGE_MS
+            val orphans = found.mapNotNull { targetOf(it.path) }.toSet().filter { it !in keep && it.lastModified() < cutoff }
+            orphans.forEach(::deleteTarget)
+            Log.i(TAG, "sweep: ${orphans.size} orphan entries removed")
+        }
     }
-
-    private suspend fun referencedTargets(): Set<File> =
-        characters.observeAll().first().flatMap { it.assetPaths() }.mapNotNull(::targetOf).toSet()
 
     /** The unit that is deleted for [path]: a model's directory `models/<dest>` or a `motions/<file>`; null = not ours. */
     private fun targetOf(path: String): File? {
@@ -143,6 +173,7 @@ class CharacterAssets(
 
     companion object {
         private const val TAG = "CharacterAssets"
+        const val MIN_ORPHAN_AGE_MS = 24L * 60 * 60 * 1000
         const val MAX_MOTION_BYTES = 64L * 1024 * 1024
     }
 }
