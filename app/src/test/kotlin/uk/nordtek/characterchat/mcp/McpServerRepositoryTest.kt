@@ -105,6 +105,26 @@ class McpServerRepositoryTest {
         }
     }
 
+    @Test fun strictUrlShape() {
+        val rejected = listOf(
+            "https:\\\\user:pw@host.example/mcp", "https:/\\user@host.example/mcp", "https:user:pw@host.example/mcp",
+            "https://good.com\\@evil.com/mcp", "https:///x", "https:\\\\x", "https:/\\x", "https:x", "https://\\x",
+            "https://user@host/mcp", "https://user:pw@host/mcp", "https://:pw@host/mcp", "https://@host/mcp", "https://host@/x",
+            "HTTPS://U@HOST/x", "https://good.com%2f@evil.com/", "https://host\\evil.com/mcp", "https://host .com/mcp",
+            "http://example.com/mcp", "ftp://host/x", "//host/x", "https://",
+        )
+        for (u in rejected) assertFalse(u, McpServerRepository.isAllowedUrl(u))
+        val accepted = listOf(
+            "https://host/mcp", "https://host:8443/mcp?x=1", "https://host/a@b", "https://host/?email=a@b",
+            "http://localhost:8080/mcp", "http://127.0.0.1/mcp", "http://10.0.2.2/mcp", "https://[2001:db8::1]/mcp",
+            "  https://host/mcp  ", "HTTPS://Host.Example/mcp", "https://host/mcp#frag",
+        )
+        for (u in accepted) assertTrue(u, McpServerRepository.isAllowedUrl(u))
+        assertTrue(McpServerRepository.hasUserInfo("https:user:pw@host.example/mcp"))
+        assertTrue(McpServerRepository.hasUserInfo("https://u@h/x"))
+        assertFalse(McpServerRepository.hasUserInfo("https://h/a@b"))
+    }
+
     @Test fun idValidation() {
         for (id in listOf("", "A", "a_b", "a b", "x".repeat(33), "a__b")) rejects { repo.save(s(id = id), null) }
     }

@@ -113,15 +113,31 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
         private val json = Json
         private val listSer = ListSerializer(String.serializer())
 
+        /**
+         * Strict shape check (odd shapes are rejected, not interpreted): after trim the raw string must start with
+         * `https://` (or `http://` for the dev hosts) with exactly two slashes; the raw authority (up to the first
+         * `/ ? #`) must be non-empty without `@`, backslash, whitespace or control characters; OkHttp must parse it
+         * with empty userinfo and the same host as the raw authority.
+         */
         fun isAllowedUrl(url: String): Boolean {
-            if (hasUserInfo(url)) return false // would be stored in plain Room and never sent anyway
-            val u = url.toHttpUrlOrNull() ?: return false
-            return u.isHttps || u.host in DEV_HOSTS
+            val s = url.trim()
+            val https = s.startsWith("https://", ignoreCase = true)
+            if (!https && !s.startsWith("http://", ignoreCase = true)) return false
+            val authority = s.substring(if (https) 8 else 7).takeWhile { it != '/' && it != '?' && it != '#' }
+            if (authority.isEmpty() || authority.any { it == '@' || it == '\\' || it.isWhitespace() || it.isISOControl() }) return false
+            val rawHost = rawHostOf(authority).lowercase()
+            if (rawHost.isEmpty()) return false
+            val u = s.toHttpUrlOrNull() ?: return false
+            if (u.username.isNotEmpty() || u.password.isNotEmpty() || u.host != rawHost) return false
+            return https || rawHost in DEV_HOSTS
         }
 
-        /** Any userinfo component in the raw authority (`user@`, `user:pw@`, `:pw@`, even an empty `@`). */
+        private fun rawHostOf(authority: String): String =
+            if (authority.startsWith("[")) authority.substringAfter('[').substringBefore(']') else authority.substringBefore(':')
+
+        /** A userinfo component in whatever shape the lenient parser might read it (`u@h`, `u:p@h`, `:p@h`, `@h`, `https:u@h`). */
         fun hasUserInfo(url: String): Boolean {
-            val authority = url.trim().substringAfter("://", "").takeWhile { it != '/' && it != '?' && it != '#' }
+            val authority = url.trim().substringAfter(':', "").trimStart('/', '\\').takeWhile { it != '/' && it != '?' && it != '#' }
             return '@' in authority
         }
 
