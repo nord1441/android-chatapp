@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ class OnboardingViewModel(
 
     private var consentRead = false
     private var statusRead = false
+    private var refreshJob: Job? = null
 
     init {
         viewModelScope.launch(dispatcher) {
@@ -58,7 +60,8 @@ class OnboardingViewModel(
 
     /** Re-reads the item statuses (call on entering the screen and on ON_RESUME). */
     fun refresh() {
-        viewModelScope.launch(dispatcher) {
+        refreshJob?.cancel() // only the latest read may apply its result
+        refreshJob = viewModelScope.launch(dispatcher) {
             val st = try {
                 port.status()
             } catch (e: CancellationException) {

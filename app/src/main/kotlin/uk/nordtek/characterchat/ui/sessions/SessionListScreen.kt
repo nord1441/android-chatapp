@@ -2,6 +2,7 @@ package uk.nordtek.characterchat.ui.sessions
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -10,6 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import uk.nordtek.characterchat.R
 
 /**
@@ -28,14 +32,12 @@ fun SessionListScreen(
     val snackbar = remember { SnackbarHostState() }
     val failedText = stringResource(R.string.sessions_resume_failed)
     val openChat by rememberUpdatedState(onOpenChat)
-    LaunchedEffect(vm) {
-        vm.events.collect { e ->
-            when (e) {
-                SessionListEvent.OpenChat -> openChat()
-                SessionListEvent.ResumeFailed -> snackbar.showSnackbar(failedText)
-            }
-        }
+    // A new visit: drop a dialog or events left over from the previous one (the view model outlives the screen).
+    DisposableEffect(vm) {
+        vm.onScreenEntered()
+        onDispose { vm.onScreenLeft() }
     }
+    LaunchedEffect(vm) { handleSessionEvents(vm.events, snackbar, failedText) { openChat() } }
     val cb = remember(vm, onBack) {
         SessionListCallbacks(
             onBack = onBack,
@@ -47,4 +49,25 @@ fun SessionListScreen(
         )
     }
     SessionListContent(state, cb, modifier, snackbar)
+}
+
+/**
+ * Handles each event in its own coroutine: a visible snackbar (showSnackbar suspends until it is gone) never delays
+ * navigation, and a newer failure replaces the current snackbar.
+ */
+internal suspend fun handleSessionEvents(
+    events: Flow<SessionListEvent>,
+    snackbar: SnackbarHostState,
+    failedText: String,
+    openChat: () -> Unit,
+) = coroutineScope {
+    events.collect { e ->
+        when (e) {
+            SessionListEvent.OpenChat -> openChat()
+            SessionListEvent.ResumeFailed -> launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(failedText)
+            }
+        }
+    }
 }

@@ -54,8 +54,9 @@ object SessionDateFormat {
 
 class SessionListViewModel(
     private val port: SessionListPort,
-    private val zone: ZoneId = ZoneId.systemDefault(),
-    private val locale: Locale = Locale.getDefault(),
+    /** Read on every emission so a changed device zone / locale shows up without restarting the process. */
+    private val zone: () -> ZoneId = { ZoneId.systemDefault() },
+    private val locale: () -> Locale = { Locale.getDefault() },
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ViewModel() {
     private val _state = MutableStateFlow(SessionListState())
@@ -64,17 +65,41 @@ class SessionListViewModel(
     private val _events = Channel<SessionListEvent>(Channel.BUFFERED)
     val events: Flow<SessionListEvent> = _events.receiveAsFlow()
 
+    /** Increments on every entry/exit: results of an earlier visit's work are dropped. */
+    private var visit = 0
+    private var visible = false
+
+    /** The list screen entered composition: starts a fresh visit (no stale dialog, no stale one-shot events). */
+    fun onScreenEntered() {
+        visit++
+        visible = true
+        while (_events.tryReceive().isSuccess) { /* drop events of an earlier visit */ }
+        _state.update { it.copy(confirmDeleteId = null, resuming = false) }
+    }
+
+    /** The list screen left composition: later results are dropped. */
+    fun onScreenLeft() {
+        visit++
+        visible = false
+    }
+
+    private fun emit(event: SessionListEvent, forVisit: Int) {
+        if (visible && forVisit == visit) _events.trySend(event)
+    }
+
     init {
         viewModelScope.launch(dispatcher) {
             combine(port.sessions, port.characters, port.currentSessionId) { rows, chars, current ->
                 val names = chars.associate { it.id to it.displayName }
+                val z = zone()
+                val l = locale()
                 rows.map { r ->
                     SessionItem(
                         id = r.id,
                         title = r.title.trim(),
                         characterName = names[r.characterId],
-                        startedAtText = SessionDateFormat.format(r.startedAt, zone, locale),
-                        lastActivityText = SessionDateFormat.format(r.lastActivityAt, zone, locale),
+                        startedAtText = SessionDateFormat.format(r.startedAt, z, l),
+                        lastActivityText = SessionDateFormat.format(r.lastActivityAt, z, l),
                         hasNotion = !r.notionPageId.isNullOrBlank(),
                         isCurrent = r.id == current,
                     )
@@ -87,6 +112,7 @@ class SessionListViewModel(
         val item = _state.value.items.firstOrNull { it.id == id } ?: return
         if (!item.canResume || _state.value.resuming) return
         _state.update { it.copy(resuming = true) }
+        val v = visit
         viewModelScope.launch(dispatcher) {
             val ok = try {
                 port.resume(id)
@@ -95,8 +121,8 @@ class SessionListViewModel(
             } catch (_: Exception) {
                 false // never shown: only the fixed failure text is
             }
-            _state.update { it.copy(resuming = false) }
-            _events.send(if (ok) SessionListEvent.OpenChat else SessionListEvent.ResumeFailed)
+            if (v == visit) _state.update { it.copy(resuming = false) }
+            emit(if (ok) SessionListEvent.OpenChat else SessionListEvent.ResumeFailed, v)
         }
     }
 
@@ -115,7 +141,7 @@ class SessionListViewModel(
 
     fun newConversation() {
         port.newConversation()
-        _events.trySend(SessionListEvent.OpenChat)
+        emit(SessionListEvent.OpenChat, visit)
     }
 }
 

@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
@@ -110,7 +112,7 @@ private fun SessionRow(item: SessionItem, onResume: () -> Unit, onDelete: () -> 
     val title = item.title.ifBlank { untitled }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 72.dp)
-            .combinedClickable(onClick = { if (item.canResume) onResume() }, onLongClick = onDelete)
+            .combinedClickable(role = Role.Button, onClick = { if (item.canResume) onResume() }, onLongClick = onDelete)
             .semantics(mergeDescendants = true) {
                 if (!item.canResume) disabled()
                 customActions = listOf(CustomAccessibilityAction(deleteLabel) { onDelete(); true })
@@ -119,7 +121,7 @@ private fun SessionRow(item: SessionItem, onResume: () -> Unit, onDelete: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2)
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(item.characterName ?: stringResource(R.string.sessions_character_deleted), style = MaterialTheme.typography.bodyMedium)
             Text(
                 stringResource(R.string.sessions_dates, item.startedAtText, item.lastActivityText),

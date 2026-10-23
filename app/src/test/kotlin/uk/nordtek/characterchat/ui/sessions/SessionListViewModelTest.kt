@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.ui.sessions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -37,7 +38,8 @@ private class FakeSessionPort : SessionListPort {
     val calls = mutableListOf<String>()
     var resumeResult = true
     var resumeThrows = false
-    override suspend fun resume(id: Long): Boolean { calls += "resume:$id"; if (resumeThrows) throw java.io.IOException("secret"); return resumeResult }
+    var resumeGate: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+    override suspend fun resume(id: Long): Boolean { calls += "resume:$id"; resumeGate?.let { return it.await() }; if (resumeThrows) throw java.io.IOException("secret"); return resumeResult }
     override fun delete(id: Long) { calls += "delete:$id"; rows.value = rows.value.filter { it.id != id }; if (current.value == id) current.value = null }
     override fun newConversation() { calls += "new"; current.value = null }
 }
@@ -46,6 +48,8 @@ private class FakeSessionPort : SessionListPort {
 class SessionListViewModelTest {
     private val port = FakeSessionPort()
     private lateinit var vm: SessionListViewModel
+    private var zone: ZoneId = ZoneId.of("Asia/Tokyo")
+    private var locale: Locale = Locale.JAPAN
 
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -55,7 +59,8 @@ class SessionListViewModelTest {
             row(11, 1, "2026-01-02T12:00:00Z", title = ""),
             row(12, 99, "2026-01-01T12:00:00Z"),
         )
-        vm = SessionListViewModel(port, ZoneId.of("Asia/Tokyo"), Locale.JAPAN, UnconfinedTestDispatcher())
+        vm = SessionListViewModel(port, { zone }, { locale }, UnconfinedTestDispatcher())
+        vm.onScreenEntered()
     }
 
     @After fun tearDown() = Dispatchers.resetMain()
@@ -86,7 +91,7 @@ class SessionListViewModelTest {
     @Test fun datesUseTheInjectedZoneAndLocale() {
         val i = vm.state.value.items[0]
         assertTrue(i.lastActivityText, i.lastActivityText.contains("2026") && i.lastActivityText.contains("21:00"))
-        val utc = SessionListViewModel(port, ZoneId.of("UTC"), Locale.JAPAN, UnconfinedTestDispatcher()).state.value.items[0]
+        val utc = SessionListViewModel(port, { ZoneId.of("UTC") }, { Locale.JAPAN }, UnconfinedTestDispatcher()).state.value.items[0]
         assertTrue(utc.lastActivityText, utc.lastActivityText.contains("12:00"))
         assertTrue(i.startedAtText, i.startedAtText.contains("9:00"))
     }
@@ -157,5 +162,64 @@ class SessionListViewModelTest {
     @Test fun emptyListIsLoadedAndEmpty() {
         port.rows.value = emptyList()
         assertTrue(vm.state.value.loaded); assertTrue(vm.state.value.items.isEmpty())
+    }
+
+    @Test fun zoneAndLocaleAreReadFreshOnEachEmission() {
+        assertTrue(vm.state.value.items[0].lastActivityText.contains("21:00"))
+        zone = ZoneId.of("UTC")
+        port.rows.value = port.rows.value.toList() + row(20, 1, "2026-01-04T00:00:00Z")
+        assertTrue(vm.state.value.items.first { it.id == 10L }.lastActivityText.contains("12:00"))
+        locale = Locale.US
+        port.rows.value = port.rows.value.toList() + row(21, 1, "2026-01-04T00:00:00Z")
+        assertTrue(vm.state.value.items.first { it.id == 10L }.lastActivityText, vm.state.value.items.first { it.id == 10L }.lastActivityText.contains("PM"))
+    }
+
+    @Test fun reEnteringClearsConfirmDialogAndStaleEvents() = runTest(UnconfinedTestDispatcher()) {
+        vm.requestDelete(10)
+        vm.resume(10) // OpenChat buffered, nobody collects
+        vm.onScreenLeft()
+        vm.onScreenEntered()
+        assertNull(vm.state.value.confirmDeleteId)
+        val got = mutableListOf<SessionListEvent>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { vm.events.collect { got += it } }
+        assertTrue(got.toString(), got.isEmpty())
+        job.cancel()
+    }
+
+    @Test fun resultArrivingAfterTheScreenWasLeftIsDropped() = runTest(UnconfinedTestDispatcher()) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        port.resumeGate = gate
+        vm.resume(10)
+        vm.onScreenLeft()
+        gate.complete(true)
+        vm.onScreenEntered()
+        val got = mutableListOf<SessionListEvent>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { vm.events.collect { got += it } }
+        assertTrue(got.toString(), got.isEmpty())
+        assertFalse(vm.state.value.resuming)
+        job.cancel()
+    }
+
+    @Test fun eventsAreIgnoredBeforeTheScreenIsEntered() = runTest(UnconfinedTestDispatcher()) {
+        val fresh = SessionListViewModel(port, { zone }, { locale }, UnconfinedTestDispatcher())
+        val got = mutableListOf<SessionListEvent>()
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) { fresh.events.collect { got += it } }
+        fresh.newConversation()
+        assertTrue(got.isEmpty())
+        job.cancel()
+    }
+
+    @Test fun eventHandlerNavigatesWhileAFailureSnackbarIsStillShowing() = runTest(UnconfinedTestDispatcher()) {
+        val snackbar = androidx.compose.material3.SnackbarHostState()
+        val ch = kotlinx.coroutines.channels.Channel<SessionListEvent>(kotlinx.coroutines.channels.Channel.BUFFERED)
+        var opened = 0
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            handleSessionEvents(ch.receiveAsFlow(), snackbar, "失敗") { opened++ }
+        }
+        ch.send(SessionListEvent.ResumeFailed)
+        assertEquals("失敗", snackbar.currentSnackbarData?.visuals?.message)
+        ch.send(SessionListEvent.OpenChat)
+        assertEquals(1, opened)
+        job.cancel()
     }
 }

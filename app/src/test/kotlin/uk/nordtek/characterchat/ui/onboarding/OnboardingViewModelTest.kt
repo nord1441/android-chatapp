@@ -27,10 +27,17 @@ private class FakeOnboardingPort : OnboardingPort {
     var statusCalls = 0
     var failStatus = false
     var failWrite = false
+    var gates = ArrayDeque<kotlinx.coroutines.CompletableDeferred<Unit>?>()
     override val consentAcceptedAt = consent
     override suspend fun acceptConsent(at: Instant) { if (failWrite) throw IOException("x"); consent.value = at.toEpochMilli() }
     override suspend fun markDone() { if (failWrite) throw IOException("x"); done = true }
-    override suspend fun status(): OnboardingStatus { statusCalls++; if (failStatus) throw IOException("x"); return status }
+    override suspend fun status(): OnboardingStatus {
+        statusCalls++
+        val snapshot = status
+        gates.removeFirstOrNull()?.await()
+        if (failStatus) throw IOException("x")
+        return snapshot
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -141,5 +148,18 @@ class OnboardingViewModelTest {
     @Test fun existingConsentIsRecognisedWithoutAsking() {
         port.consent.value = 5L
         assertTrue(vm.state.value.consentAccepted)
+    }
+
+    @Test fun staleSlowRefreshNeverOverwritesALaterOne() {
+        vm.acceptConsent()
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        port.gates.addLast(slow); port.gates.addLast(null)
+        port.status = OnboardingStatus(false, false, false)
+        vm.refresh() // blocked, holds the OLD snapshot
+        port.status = OnboardingStatus(true, true, true)
+        vm.refresh() // completes at once with the NEW snapshot
+        assertTrue(vm.state.value.canStart)
+        slow.complete(Unit)
+        assertTrue(vm.state.value.canStart); assertTrue(vm.state.value.notion)
     }
 }
