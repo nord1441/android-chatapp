@@ -445,9 +445,148 @@ class MemoryRecorderTest {
         val all = ops()
         assertEquals(2, all.size)
         assertTrue(all.all { it.status == PendingStatus.PENDING && it.attempts == 0 && it.lastError == null })
-        // and the lock was released
+        // and both locks were released
         writer.script = {}
         assertEquals(FlushResult.DONE, r.flush())
+        withTimeout(5_000) { turn(r, s, 2) }
+        assertEquals(2, appends().size)
+    }
+
+    // ---------------- review fix round 1 ----------------
+
+    /** Turn 1's summary blocks on [gate]; later calls answer immediately. */
+    private fun slowFirstSummary(entered: CompletableDeferred<Unit>, gate: CompletableDeferred<Unit>) {
+        llm = FakeLlmClient { i ->
+            flow {
+                if (i == 0) { entered.complete(Unit); gate.await() }
+                emit(LlmEvent.TextDelta("題$i\n要約$i"))
+                emit(LlmEvent.Done("end_turn"))
+            }
+        }
+    }
+
+    @Test
+    fun overlappingTurnsAreSerializedOneCreateInTurnOrder() = runBlocking {
+        val r = recorder()
+        val s = chats.startSession(1, t0)
+        writer.script = { throw transient() } // keep everything queued so the ops can be inspected
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        slowFirstSummary(entered, gate)
+        val t1 = launch(Dispatchers.Default) { turn(r, s, 1) }
+        withTimeout(5_000) { entered.await() }
+        val t2 = launch(Dispatchers.Default) { turn(r, s, 2) }
+        delay(300) // turn 2 would overtake turn 1 here without serialization
+        gate.complete(Unit)
+        withTimeout(5_000) { t1.join(); t2.join() }
+
+        val queued = ops()
+        assertEquals(listOf(PendingKind.CREATE_PAGE, PendingKind.APPEND, PendingKind.APPEND), queued.map { it.kind })
+        writer.script = {}
+        assertEquals(FlushResult.DONE, r.flush())
+        assertEquals(1, creates().size)
+        assertEquals(listOf(t0.plusSeconds(1), t0.plusSeconds(2)), appends().map { it.at })
+        assertTrue(appends().all { it.pageId == page(1) })
+        assertEquals(page(1), chats.get(s.id)!!.notionPageId)
+    }
+
+    @Test
+    fun createFailingPermanentlyWhileTurnSummarizesGetsFreshCreate() = runBlocking {
+        val r = recorder()
+        val s = chats.startSession(1, t0)
+        writer.script = { throw transient() }
+        turn(r, s, 1) // CREATE1 + APPEND1 pending
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        llm = FakeLlmClient { _ ->
+            flow {
+                entered.complete(Unit); gate.await()
+                emit(LlmEvent.TextDelta("新題\n本文2")); emit(LlmEvent.Done("end_turn"))
+            }
+        }
+        val t2 = launch(Dispatchers.Default) { turn(r, s, 2) } // sees CREATE1 pending while summarizing
+        withTimeout(5_000) { entered.await() }
+        writer.script = { c -> if (c is FakeNotionWriter.Call.Create) throw permanent() }
+        assertEquals(FlushResult.DONE, r.flush()) // CREATE1 + APPEND1 -> FAILED
+        writer.script = {}
+        gate.complete(Unit)
+        withTimeout(5_000) { t2.join() }
+
+        // turn 2 decided inside the enqueue transaction: no page, no pending CREATE -> a fresh CREATE, not a lone APPEND
+        assertEquals(listOf(PendingStatus.FAILED, PendingStatus.FAILED), ops().map { it.status })
+        assertEquals("新題", creates().single().title)
+        assertEquals(listOf(t0.plusSeconds(2)), appends().map { it.at })
+        assertEquals(page(1), chats.get(s.id)!!.notionPageId)
+    }
+
+    @Test
+    fun turnAfterFailedCreateEnqueuesFreshCreate() = runBlocking {
+        val r = recorder()
+        val s = chats.startSession(1, t0)
+        writer.script = { throw transient() }
+        turn(r, s, 1); turn(r, s, 2) // CREATE1, APPEND1, APPEND2
+        writer.script = { throw permanent() }
+        assertEquals(FlushResult.DONE, r.flush())
+        assertEquals(3, r.failedOps().first().size)
+        writer.script = {}
+        turn(r, s, 3)
+        assertEquals(1, creates().size)
+        assertEquals(listOf(t0.plusSeconds(3)), appends().map { it.at })
+        assertEquals(0, r.pendingCount().first())
+    }
+
+    @Test
+    fun completeCreatePageNeverMovesSessionToSecondPage() = runBlocking {
+        val dao = db.pendingOpDao()
+        val s = chats.startSession(1, t0)
+        chats.setTitle(s.id, "元")
+        chats.setNotionPage(s.id, EXISTING)
+        val opId = dao.insert(uk.nordtek.characterchat.data.PendingOpEntity(
+            sessionId = s.id, kind = PendingKind.CREATE_PAGE, payloadJson = "{}", createdAt = 0))
+        dao.completeCreatePage(opId, s.id, page(7), "新")
+        val row = chats.get(s.id)!!
+        assertEquals(EXISTING, row.notionPageId)
+        assertEquals("元", row.title)
+        assertTrue(ops().isEmpty())
+    }
+
+    @Test
+    fun timeoutCancellationFromWriterIsTransient() = runBlocking {
+        val r = recorder()
+        val s1 = chats.startSession(1, t0)
+        val s2 = chats.startSession(2, t0)
+        writer.script = { throw transient() }
+        turn(r, s1, 1, "A")
+        turn(r, s2, 2, "B")
+        writer.script = { c ->
+            if (c is FakeNotionWriter.Call.Create && c.characterName == "A") withTimeout(10) { delay(5_000) }
+        }
+        assertEquals(FlushResult.RETRY, r.flush())
+        val s1Create = ops().first { it.sessionId == s1.id }
+        assertEquals(PendingKind.CREATE_PAGE, s1Create.kind)
+        assertEquals(PendingStatus.PENDING, s1Create.status)
+        assertEquals(2, s1Create.attempts)
+        assertEquals("TimeoutCancellationException", s1Create.lastError)
+        assertEquals(listOf("B"), creates().map { it.characterName })
+        assertEquals(1, appends().size)
+    }
+
+    @Test
+    fun timeoutCancellationFromSummarizerClientFallsBack() = runBlocking {
+        llm = FakeLlmClient { _ -> flow<LlmEvent> { withTimeout(10) { delay(5_000) } } }
+        val r = recorder()
+        turn(r, chats.startSession(1, t0), 1)
+        assertEquals("Miku 2026-01-01 21:00", creates().single().title)
+        assertTrue(appends().single().text.startsWith("ユーザー: 質問1"))
+    }
+
+    @Test
+    fun errorFromRecordDoesNotEscape() = runBlocking {
+        llm = FakeLlmClient { _ -> flow<LlmEvent> { emit(LlmEvent.TextDelta("x")) } }
+        val r = MemoryRecorder(writer, Summarizer({ llm }, { "m" }), chats, db.pendingOpDao(), { throw StackOverflowError() },
+            scheduler, clock, zone)
+        turn(r, chats.startSession(1, t0), 1) // must not throw
+        withTimeout(5_000) { turn(r, chats.startSession(1, t0), 2) } // lock not held
     }
 
     companion object {

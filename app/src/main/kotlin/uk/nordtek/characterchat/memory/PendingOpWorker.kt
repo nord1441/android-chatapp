@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 
 /** Set by the app container (Task 18) to `MemoryRecorder::flush`; null until the container is up. */
 object MemoryFlushHolder {
@@ -20,7 +22,8 @@ class PendingOpWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 FlushResult.RETRY -> Result.retry()
             }
         } catch (e: CancellationException) {
-            throw e
+            if (!currentCoroutineContext().isActive) throw e // the work itself was stopped
+            Result.retry() // e.g. a timeout inside the writer that escaped flush()
         } catch (_: Exception) {
             Result.retry()
         }

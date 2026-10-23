@@ -54,6 +54,12 @@ class PendingOpWorkerTest {
     }
 
     @Test
+    fun foreignCancellationIsRetry() {
+        MemoryFlushHolder.runner = { throw kotlinx.coroutines.CancellationException("timeout inside the writer") }
+        assertEquals(ListenableWorker.Result.retry(), run())
+    }
+
+    @Test
     fun schedulerEnqueuesOneUniqueConstrainedWork() {
         WorkManagerTestInitHelper.initializeTestWorkManager(
             context, Configuration.Builder().setExecutor(SynchronousExecutor()).build(),

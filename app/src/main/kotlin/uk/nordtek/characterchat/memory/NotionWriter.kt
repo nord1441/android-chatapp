@@ -5,6 +5,10 @@ import java.time.Instant
 /**
  * The app's own Notion writes (spec §10). The real implementation (Task 16B) routes every call through
  * [NotionScopePolicy]; callers pass text that is already neutralized with [NotionText].
+ *
+ * Failures should be reported as [NotionWriteException]. Implementations must not leak a CancellationException
+ * except when the caller is cancelled (wrap internal `withTimeout` as TRANSIENT); a leaked one is nevertheless
+ * treated by MemoryRecorder as a TRANSIENT failure when the caller is still active.
  */
 interface NotionWriter {
     /** Creates the (empty) session page in the user's database and returns its page id (dashless 32-hex lowercase). */

@@ -1,6 +1,8 @@
 package uk.nordtek.characterchat.memory
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +31,13 @@ enum class FlushResult { DONE, RETRY } // RETRY = something transient is left in
  *   the op runs again (a duplicate bullet or page is possible; a lost one is not).
  * - [flush] is serialized by a [Mutex]: a concurrent caller waits for the running pass and then runs its own
  *   pass (usually finding nothing to do), so no op ever executes twice concurrently.
+ * - Turns are serialized by a second, fair [Mutex] held from reading the session through summarizing to the
+ *   enqueue transaction, so overlapping turns are queued in call order and only one CREATE_PAGE is ever pending.
+ *   A slow summary delays later turns' enqueue (never their order). The inline flush runs AFTER that lock is
+ *   released. `withLock` releases the lock on cancellation and on any exception, so record() never leaves it held.
+ * - Cancellation: only the CALLER's cancellation propagates. A CancellationException raised while the caller is
+ *   still active (e.g. a writer's internal `withTimeout`) is a TRANSIENT failure in [flush] and a summarizer
+ *   failure in [onTurnComplete].
  */
 class MemoryRecorder(
     private val writer: NotionWriter,
@@ -41,51 +50,56 @@ class MemoryRecorder(
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
     private val mutex = Mutex()
+    private val turnMutex = Mutex()
 
     /**
-     * Records one finished turn. Never throws (except [CancellationException]). It suspends on the summarizer
-     * and, when the queue was empty, on one inline flush attempt, so callers launch it off the chat's path.
+     * Records one finished turn. Never throws, except [CancellationException] when the caller is cancelled. Any
+     * other Throwable (Errors included) is swallowed on purpose: memory recording is best effort and must never
+     * break the chat. It suspends on the summarizer (and on earlier turns of this recorder) and, when the queue
+     * was empty, on one inline flush attempt, so callers launch it off the chat's path.
      */
     suspend fun onTurnComplete(
         session: SessionRow, characterName: String, llmLabel: String, userText: String, assistantText: String, now: Instant,
     ) {
         try {
-            record(session, characterName, llmLabel, userText, assistantText, now)
+            val wasEmpty = turnMutex.withLock { enqueueTurn(session, characterName, llmLabel, userText, assistantText, now) }
+                ?: return
+            schedule()
+            // Inline only when nothing older is queued, so this turn can never overtake earlier ops.
+            if (wasEmpty && flush() == FlushResult.RETRY) schedule() // re-arm in case a running worker ignored the KEEP enqueue
         } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Swallowed by contract: memory recording must never break the chat.
+            if (!currentCoroutineContext().isActive) throw e
+        } catch (_: Throwable) {
+            // Swallowed by contract (see KDoc).
         }
     }
 
-    private suspend fun record(
+    /** Summarizes and queues the turn; returns whether the queue was empty before, or null when not configured. */
+    private suspend fun enqueueTurn(
         session: SessionRow, characterName: String, llmLabel: String, userText: String, assistantText: String, now: Instant,
-    ) {
-        val db = databaseId()?.trim().takeUnless { it.isNullOrEmpty() } ?: return
+    ): Boolean? {
+        val db = databaseId()?.trim().takeUnless { it.isNullOrEmpty() } ?: return null
         val current = chats.get(session.id) ?: session // the caller's row may predate a page created by an earlier turn
-        val needsCreate = current.notionPageId == null && !pending.hasPendingCreate(session.id)
-        val summary = summarizer.summarize(userText, assistantText, wantTitle = needsCreate)
+        // Whether a CREATE is really inserted is decided inside the enqueue transaction; ask for a title whenever
+        // the session has no page yet so a CREATE can always be built.
+        val needsPage = current.notionPageId == null
+        val summary = summarizer.summarize(userText, assistantText, wantTitle = needsPage)
         val text = summary?.text?.let(NotionText::summary)?.takeIf { it.isNotBlank() }
             ?: fallbackSummary(userText, assistantText)
         val created = clock.millis()
-        val ops = buildList {
-            if (needsCreate) {
-                val title = summary?.title?.let(NotionText::title)?.takeIf { it.isNotBlank() }
-                    ?: NotionText.title("$characterName ${TITLE_TIME.format(now.atZone(zone))}")
-                val payload = CreatePagePayload(
-                    databaseId = db, title = title, characterName = NotionText.title(characterName),
-                    llmLabel = NotionText.title(llmLabel), startedAt = current.startedAt.toEpochMilli(),
-                )
-                add(PendingOpEntity(sessionId = session.id, kind = PendingKind.CREATE_PAGE,
-                    payloadJson = JSON.encodeToString(payload), createdAt = created))
-            }
-            add(PendingOpEntity(sessionId = session.id, kind = PendingKind.APPEND,
-                payloadJson = JSON.encodeToString(AppendPayload(text, now.toEpochMilli())), createdAt = created))
+        val create = if (!needsPage) null else run {
+            val title = summary?.title?.let(NotionText::title)?.takeIf { it.isNotBlank() }
+                ?: NotionText.title("$characterName ${TITLE_TIME.format(now.atZone(zone))}")
+            val payload = CreatePagePayload(
+                databaseId = db, title = title, characterName = NotionText.title(characterName),
+                llmLabel = NotionText.title(llmLabel), startedAt = current.startedAt.toEpochMilli(),
+            )
+            PendingOpEntity(sessionId = session.id, kind = PendingKind.CREATE_PAGE,
+                payloadJson = JSON.encodeToString(payload), createdAt = created)
         }
-        val wasEmpty = pending.enqueue(ops)
-        schedule()
-        // Inline only when nothing older is queued, so this turn can never overtake earlier ops.
-        if (wasEmpty && flush() == FlushResult.RETRY) schedule() // re-arm in case a running worker ignored the KEEP enqueue
+        val append = PendingOpEntity(sessionId = session.id, kind = PendingKind.APPEND,
+            payloadJson = JSON.encodeToString(AppendPayload(text, now.toEpochMilli())), createdAt = created)
+        return pending.enqueueTurn(create, append)
     }
 
     private fun schedule() {
@@ -138,18 +152,24 @@ class MemoryRecorder(
             }
             return true
         } catch (e: CancellationException) {
-            throw e
+            if (!currentCoroutineContext().isActive) throw e // the caller was cancelled: leave the op untouched
+            return failed(op, e) // foreign (e.g. the writer's own timeout): transient
         } catch (e: Exception) {
-            val attempts = op.attempts + 1
-            val error = errorText(e)
-            val permanent = (e as? NotionWriteException)?.kind == NotionWriteException.Kind.PERMANENT || attempts >= MAX_ATTEMPTS
-            if (!permanent) {
-                pending.updateState(op.id, PendingStatus.PENDING, attempts, error)
-                return false
-            }
-            pending.fail(op.id, op.sessionId, attempts, error, cascade = op.kind == PendingKind.CREATE_PAGE, cascadeError = DEPENDENT_ERROR)
-            return true
+            return failed(op, e)
         }
+    }
+
+    /** Records a failed attempt; false when the op stays PENDING (transient), true when it is now FAILED. */
+    private suspend fun failed(op: PendingOpEntity, e: Exception): Boolean {
+        val attempts = op.attempts + 1
+        val error = errorText(e)
+        val permanent = (e as? NotionWriteException)?.kind == NotionWriteException.Kind.PERMANENT || attempts >= MAX_ATTEMPTS
+        if (!permanent) {
+            pending.updateState(op.id, PendingStatus.PENDING, attempts, error)
+            return false
+        }
+        pending.fail(op.id, op.sessionId, attempts, error, cascade = op.kind == PendingKind.CREATE_PAGE, cascadeError = DEPENDENT_ERROR)
+        return true
     }
 
     private inline fun <reified T> decode(op: PendingOpEntity): T = try {

@@ -84,6 +84,14 @@ class SummarizerTest {
     }
 
     @Test
+    fun foreignTimeoutCancellationIsNull() = runTest {
+        val c = FakeLlmClient { flow<LlmEvent> { kotlinx.coroutines.withTimeout(10) { kotlinx.coroutines.delay(5_000) } } }
+        assertNull(Summarizer({ c }, { "m" }).summarize("u", "a", wantTitle = false))
+        val c2 = FakeLlmClient { flow<LlmEvent> { throw CancellationException("foreign") } }
+        assertNull(Summarizer({ c2 }, { "m" }).summarize("u", "a", wantTitle = false))
+    }
+
+    @Test
     fun cancellationPropagates() = runTest {
         val c = FakeLlmClient { flow<LlmEvent> { awaitCancellation() } }
         var result: Any? = "unset"

@@ -147,18 +147,27 @@ interface PendingOpDao {
     @Query("DELETE FROM pending_ops WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("UPDATE sessions SET notionPageId = :pageId, title = :title WHERE id = :sessionId")
-    suspend fun setSessionPage(sessionId: Long, pageId: String, title: String)
+    /** Only a session WITHOUT a page gets one: a duplicate CREATE can never move a session to a second page. */
+    @Query("UPDATE sessions SET notionPageId = :pageId, title = :title WHERE id = :sessionId AND notionPageId IS NULL")
+    suspend fun setSessionPage(sessionId: Long, pageId: String, title: String): Int
 
-    /** Inserts [ops] in order; returns true when no PENDING op existed before (decided atomically). */
+    @Query("SELECT notionPageId FROM sessions WHERE id = :sessionId")
+    suspend fun sessionPageId(sessionId: Long): String?
+
+    /**
+     * Queues one turn atomically: [create] is inserted first only if the session still has no page and no
+     * PENDING CREATE_PAGE (decided here, not by the caller, so a CREATE that failed meanwhile is replaced and
+     * never duplicated); then [append]. Returns true when no PENDING op existed before.
+     */
     @Transaction
-    suspend fun enqueue(ops: List<PendingOpEntity>): Boolean {
+    suspend fun enqueueTurn(create: PendingOpEntity?, append: PendingOpEntity): Boolean {
         val wasEmpty = countPending() == 0
-        ops.forEach { insert(it) }
+        if (create != null && sessionPageId(append.sessionId) == null && !hasPendingCreate(append.sessionId)) insert(create)
+        insert(append)
         return wasEmpty
     }
 
-    /** CREATE_PAGE succeeded: store the page id + title on the session and drop the op, atomically. */
+    /** CREATE_PAGE succeeded: store the page id + title on the session (if it has none yet) and drop the op, atomically. */
     @Transaction
     suspend fun completeCreatePage(opId: Long, sessionId: Long, pageId: String, title: String) {
         setSessionPage(sessionId, pageId, title)

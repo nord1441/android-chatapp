@@ -1,6 +1,8 @@
 package uk.nordtek.characterchat.memory
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmEvent
@@ -11,8 +13,9 @@ import uk.nordtek.characterchat.llm.LlmRequest
 data class Summary(val title: String, val text: String)
 
 /**
- * Summarizes ONE exchange with a single tool-less LLM call. Never throws except [CancellationException]:
- * no client, timeout, any error or blank output -> null (the caller then uses its fallback).
+ * Summarizes ONE exchange with a single tool-less LLM call. Never throws except [CancellationException] when the
+ * CALLER is cancelled: no client, timeout, any error (including a foreign CancellationException) or blank output
+ * -> null (the caller then uses its fallback).
  */
 class Summarizer(private val client: () -> LlmClient?, private val model: () -> String) {
 
@@ -37,7 +40,9 @@ class Summarizer(private val client: () -> LlmClient?, private val model: () -> 
             out?.let { parse(it, wantTitle) }
         }
     } catch (e: CancellationException) {
-        throw e
+        // Only the caller's own cancellation propagates; a client-internal timeout/cancellation is just a failure.
+        if (!currentCoroutineContext().isActive) throw e
+        null
     } catch (_: Throwable) {
         null
     }
