@@ -336,6 +336,87 @@ class GeminiClientTest {
         assertEquals(setOf("name", "description"), decl.keys)
     }
 
+    private fun props(schema: String) = declaredParams(schema)!!["properties"]!!.jsonObject
+    private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.content
+
+    @Test fun anyOfNullableString() {
+        val a = props("""{"type":"object","properties":{"a":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"x"}}}""")["a"]!!.jsonObject
+        assertEquals("string", a.str("type")); assertEquals("true", a.str("nullable")); assertEquals("x", a.str("description"))
+        assertFalse(a.containsKey("anyOf"))
+    }
+
+    @Test fun oneOfFirstNonNullBranchWinsAndSiblingDescriptionWins() {
+        val a = props("""{"type":"object","properties":{"a":{"oneOf":[{"type":"integer","description":"b"},{"type":"string"}],"description":"sib"}}}""")["a"]!!.jsonObject
+        assertEquals("integer", a.str("type")); assertEquals("sib", a.str("description")); assertFalse(a.containsKey("nullable"))
+    }
+
+    @Test fun allOfMergesPropertiesAndUnionsRequired() {
+        val p = declaredParams("""{"allOf":[
+            {"type":"object","properties":{"a":{"type":"string"}},"required":["a"]},
+            {"properties":{"b":{"type":"integer"}},"required":["b"]}]}""")!!
+        assertEquals("object", p.str("type"))
+        assertEquals(setOf("a", "b"), p["properties"]!!.jsonObject.keys)
+        assertEquals(setOf("a", "b"), p["required"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet())
+    }
+
+    @Test fun anyOfInsideArrayItems() {
+        val l = props("""{"type":"object","properties":{"l":{"type":"array","items":{"anyOf":[{"type":"number"},{"type":"null"}]}}}}""")["l"]!!.jsonObject
+        val item = l["items"]!!.jsonObject
+        assertEquals("number", item.str("type")); assertEquals("true", item.str("nullable"))
+    }
+
+    @Test fun bareRefAndEmptySchemaBecomeString() {
+        val ps = props("""{"type":"object","properties":{"r":{"${'$'}ref":"#/x","description":"d"},"e":{}}}""")
+        assertEquals("string", ps["r"]!!.jsonObject.str("type")); assertEquals("d", ps["r"]!!.jsonObject.str("description"))
+        assertEquals("string", ps["e"]!!.jsonObject.str("type"))
+    }
+
+    @Test fun nestedEmptyObjectBecomesString() {
+        val ps = props("""{"type":"object","properties":{"o":{"type":"object","description":"d","properties":{}},"p":{"type":"object"}}}""")
+        assertEquals("string", ps["o"]!!.jsonObject.str("type")); assertEquals("d", ps["o"]!!.jsonObject.str("description"))
+        assertFalse(ps["o"]!!.jsonObject.containsKey("properties"))
+        assertEquals("string", ps["p"]!!.jsonObject.str("type"))
+    }
+
+    @Test fun requiredFilteredToExistingProperties() {
+        val p = declaredParams("""{"type":"object","properties":{"a":{"type":"string"},"n":{"type":"object","properties":{"x":{"type":"string"}},"required":["x","gone"]}},"required":["a","missing"]}""")!!
+        assertEquals(listOf("a"), p["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("x"), p["properties"]!!.jsonObject["n"]!!.jsonObject["required"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertFalse(declaredParams("""{"type":"object","properties":{"a":{"type":"string"}},"required":["zz"]}""")!!.containsKey("required"))
+    }
+
+    @Test fun numericEnumBecomesStringEnum() {
+        val a = props("""{"type":"object","properties":{"a":{"type":"integer","enum":[1,2]}}}""")["a"]!!.jsonObject
+        assertEquals("string", a.str("type")); assertEquals(listOf("1", "2"), a["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun topLevelStaysObjectAndEmptyToolStillOmitsParameters() {
+        assertEquals("object", declaredParams("""{"type":"object","properties":{"a":{}}}""")!!.str("type"))
+        assertNull(declaredParams("""{"anyOf":[{"type":"object"}]}"""))
+    }
+
+    @Test fun notionStyleSchemaEveryPropertyHasType() {
+        val p = declaredParams("""{"type":"object","properties":{
+          "query":{"anyOf":[{"type":"string"},{"type":"null"}],"description":"q"},
+          "filter":{"type":"object","properties":{
+             "property":{"type":"string"},
+             "value":{"anyOf":[{"${'$'}ref":"#/${'$'}defs/V"},{"type":"null"}]},
+             "and":{"type":"array","items":{"type":"object","properties":{"op":{"oneOf":[{"type":"string","enum":["a","b"]},{"type":"null"}]}},"required":["op","nope"]}}},
+             "additionalProperties":false},
+          "sorts":{"type":"array","items":{"type":"object","properties":{"dir":{"type":"string"},"cfg":{"type":"object","additionalProperties":true}}}},
+          "page_size":{"type":["integer","null"]}},
+          "required":["query"],"additionalProperties":false}""")!!
+        fun check(o: JsonObject, path: String) {
+            if (path != "top") assertTrue("no type at $path", o.containsKey("type"))
+            o["properties"]?.jsonObject?.forEach { (k, v) -> check(v.jsonObject, "$path.$k") }
+            o["items"]?.let { check(it.jsonObject, "$path[]") }
+        }
+        check(p, "top")
+        val s = p.toString()
+        for (bad in listOf("anyOf", "oneOf", "\$ref", "additionalProperties", "nope")) assertFalse("$bad in $s", s.contains(bad))
+        assertEquals("true", p["properties"]!!.jsonObject["query"]!!.jsonObject.str("nullable"))
+    }
+
     // ---- listModels ----
 
     @Test fun listModelsFiltersStripsPrefixAndFollowsPages() = runBlocking {

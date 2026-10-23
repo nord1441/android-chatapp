@@ -184,27 +184,78 @@ class GeminiClient(
         /**
          * Reduces a JSON Schema to the subset Gemini accepts, recursively through `properties` values and `items`.
          * - Only `type, properties, required, items, enum, description, format, nullable` are kept; everything else
-         *   (`$schema`, `additionalProperties`, `$ref`, `$defs`, `default`, `examples`, `title`, `anyOf`, ...) is dropped.
+         *   (`$schema`, `additionalProperties`, `$ref`, `$defs`, `default`, `examples`, `title`, ...) is dropped.
          *   Property *names* are never filtered (a property called "title" survives).
          * - A `type` array such as `["string","null"]` becomes the first non-null type plus `nullable: true`.
-         * Whether `parameters` is sent at all is decided by the caller (omitted when there are no properties).
+         * - `anyOf`/`oneOf` collapse to the first non-`null` branch (sanitized, merged with the sibling keys, where the
+         *   siblings win, e.g. `description`); a `{"type":"null"}` branch sets `nullable: true`.
+         * - `allOf` merges all branches (earlier keys win; `properties` maps are merged, `required` is unioned).
+         * - A nested schema that still has no `type` (bare `$ref`, `{}`) becomes `type: "string"`, and a nested
+         *   `object` without properties also becomes `string` (Gemini rejects both): a documented lossy fallback.
+         * - Integer/number `enum`s become string enums (Gemini only accepts string enums).
+         * - `required` entries naming absent properties are removed.
+         * The top-level schema is never given a default type. Whether `parameters` is sent at all is decided by the
+         * caller (omitted when there are no properties).
          */
         fun sanitizeSchema(el: JsonElement): JsonElement {
             val o = el as? JsonObject ?: return el
-            return buildJsonObject {
-                for ((k, v) in o) {
-                    if (k !in ALLOWED) continue
-                    when (k) {
-                        "type" -> if (v is JsonArray) {
-                            val types = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                            types.firstOrNull { it != "null" }?.let { put("type", it) }
-                            if ("null" in types) put("nullable", true)
-                        } else put(k, v)
-                        "properties" -> if (v is JsonObject) put(k, JsonObject(v.mapValues { sanitizeSchema(it.value) }))
-                        "items" -> put(k, sanitizeSchema(v))
-                        "nullable" -> if (!o.containsKey("type") || o["type"] !is JsonArray) put(k, v)
-                        else -> put(k, v)
-                    }
+            return node(o, top = true, finalize = true)
+        }
+
+        private fun node(o: JsonObject, top: Boolean, finalize: Boolean): JsonObject {
+            val m = LinkedHashMap<String, JsonElement>()
+            for ((k, v) in o) {
+                if (k !in ALLOWED) continue
+                when (k) {
+                    "type" -> if (v is JsonArray) {
+                        val types = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        types.firstOrNull { it != "null" }?.let { m["type"] = JsonPrimitive(it) }
+                        if ("null" in types) m["nullable"] = JsonPrimitive(true)
+                    } else m[k] = v
+                    "properties" -> if (v is JsonObject) m[k] = JsonObject(v.mapValues { node(it.value as? JsonObject ?: JsonObject(emptyMap()), false, true) })
+                    "items" -> m[k] = node(v as? JsonObject ?: JsonObject(emptyMap()), false, true)
+                    "nullable" -> if (!m.containsKey("nullable")) m[k] = v
+                    else -> m[k] = v
+                }
+            }
+            for (key in listOf("anyOf", "oneOf")) {
+                val branches = (o[key] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: continue
+                val isNull = { b: JsonObject -> (b["type"] as? JsonPrimitive)?.contentOrNull == "null" }
+                branches.firstOrNull { !isNull(it) }?.let { mergeInto(m, node(it, false, false)) }
+                if (branches.any(isNull)) m["nullable"] = JsonPrimitive(true)
+            }
+            (o["allOf"] as? JsonArray)?.forEach { b -> (b as? JsonObject)?.let { mergeInto(m, node(it, false, false)) } }
+            if (!finalize) return JsonObject(m)
+
+            if (!top) {
+                val enum = m["enum"] as? JsonArray
+                val type = (m["type"] as? JsonPrimitive)?.contentOrNull
+                if (enum != null && (type == "integer" || type == "number")) {
+                    m["enum"] = JsonArray(enum.map { JsonPrimitive((it as? JsonPrimitive)?.contentOrNull ?: it.toString()) })
+                    m["type"] = JsonPrimitive("string")
+                }
+                val noProps = (m["properties"] as? JsonObject).let { it == null || it.isEmpty() }
+                if (m["type"] == null || (type == "object" && noProps)) {
+                    m["type"] = JsonPrimitive("string")
+                    m.remove("properties"); m.remove("required"); m.remove("items")
+                }
+            }
+            val names = (m["properties"] as? JsonObject)?.keys.orEmpty()
+            (m["required"] as? JsonArray)?.let { req ->
+                val kept = req.filter { (it as? JsonPrimitive)?.contentOrNull in names }
+                if (kept.isEmpty()) m.remove("required") else m["required"] = JsonArray(kept)
+            }
+            return JsonObject(m)
+        }
+
+        /** Merges [src] into [m]; existing keys in [m] win, except `properties` (merged) and `required` (unioned). */
+        private fun mergeInto(m: MutableMap<String, JsonElement>, src: JsonObject) {
+            for ((k, v) in src) {
+                val cur = m[k]
+                when {
+                    cur == null -> m[k] = v
+                    k == "properties" && cur is JsonObject && v is JsonObject -> m[k] = JsonObject(v + cur)
+                    k == "required" && cur is JsonArray && v is JsonArray -> m[k] = JsonArray((cur + v).distinct())
                 }
             }
         }
