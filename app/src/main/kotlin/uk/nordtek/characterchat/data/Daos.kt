@@ -48,12 +48,20 @@ interface ChatDao {
     @Query("UPDATE sessions SET lastActivityAt = :at WHERE id = :id AND deletedLocally = 0")
     suspend fun touch(id: Long, at: Long): Int
 
-    @Query("UPDATE sessions SET notionPageId = :pageId WHERE id = :id")
-    suspend fun setNotionPage(id: Long, pageId: String)
+    @Query("UPDATE sessions SET notionPageId = :pageId, notionDatabaseId = :databaseId WHERE id = :id")
+    suspend fun setNotionPage(id: Long, pageId: String, databaseId: String?)
 
     /** Any session (locally deleted or not) that owns the page [pageId] (normalized 32-hex). */
     @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE notionPageId = :pageId)")
     suspend fun hasNotionPage(pageId: String): Boolean
+
+    /** Any session (locally deleted or not) that owns [pageId] AND recorded it as created in [databaseId] (both 32-hex). */
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE notionPageId = :pageId AND notionDatabaseId = :databaseId)")
+    suspend fun hasNotionPageIn(pageId: String, databaseId: String): Boolean
+
+    /** The database recorded for [pageId] by any session (null when unknown or legacy). */
+    @Query("SELECT notionDatabaseId FROM sessions WHERE notionPageId = :pageId AND notionDatabaseId IS NOT NULL LIMIT 1")
+    suspend fun notionDatabaseOf(pageId: String): String?
 
     @Query("UPDATE sessions SET title = :title WHERE id = :id")
     suspend fun setTitle(id: Long, title: String)
@@ -148,8 +156,11 @@ interface PendingOpDao {
     suspend fun delete(id: Long)
 
     /** Only a session WITHOUT a page gets one: a duplicate CREATE can never move a session to a second page. */
-    @Query("UPDATE sessions SET notionPageId = :pageId, title = :title WHERE id = :sessionId AND notionPageId IS NULL")
-    suspend fun setSessionPage(sessionId: Long, pageId: String, title: String): Int
+    @Query(
+        "UPDATE sessions SET notionPageId = :pageId, notionDatabaseId = :databaseId, title = :title " +
+            "WHERE id = :sessionId AND notionPageId IS NULL",
+    )
+    suspend fun setSessionPage(sessionId: Long, pageId: String, databaseId: String?, title: String): Int
 
     @Query("SELECT notionPageId FROM sessions WHERE id = :sessionId")
     suspend fun sessionPageId(sessionId: Long): String?
@@ -167,10 +178,13 @@ interface PendingOpDao {
         return wasEmpty
     }
 
-    /** CREATE_PAGE succeeded: store the page id + title on the session (if it has none yet) and drop the op, atomically. */
+    /**
+     * CREATE_PAGE succeeded: store the page id, the database it was created in ([databaseId], normalized) and the
+     * title on the session (if it has no page yet) and drop the op, atomically.
+     */
     @Transaction
-    suspend fun completeCreatePage(opId: Long, sessionId: Long, pageId: String, title: String) {
-        setSessionPage(sessionId, pageId, title)
+    suspend fun completeCreatePage(opId: Long, sessionId: Long, pageId: String, title: String, databaseId: String? = null) {
+        setSessionPage(sessionId, pageId, databaseId, title)
         delete(opId)
     }
 

@@ -37,12 +37,21 @@ class McpNotionWriter(
     @Suppress("unused") private val clock: Clock,
     private val callTimeout: Duration = 60.seconds,
     private val zone: ZoneId = ZoneId.systemDefault(),
+    /** The CURRENT configured dedicated database (null = no restriction, used by unit tests of the bare writer). */
+    private val currentDatabaseId: (() -> String?)? = null,
+    /** The database the app recorded for a page (null = unknown), to reject appends to pages of a previous database. */
+    private val pageDatabaseOf: suspend (pageId: String) -> String? = { null },
 ) : NotionWriter {
     private val createTool = "${serverId}__notion-create-pages"
     private val updateTool = "${serverId}__notion-update-page"
     private val ddlTool = "${serverId}__notion-update-data-source"
 
     override suspend fun createSessionPage(databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant): String {
+        // A CREATE queued before the user switched databases must not touch (or fetch) the old database.
+        currentDatabaseId?.let { current ->
+            val wanted = NotionIds.normalize(databaseId)
+            if (wanted == null || current()?.let { NotionIds.normalize(it) } != wanted) throw databaseChanged()
+        }
         val db = info.get(databaseId)
         val props = buildJsonObject {
             put(db.titleProperty, NotionText.title(title))
@@ -73,6 +82,11 @@ class McpNotionWriter(
     override suspend fun appendSummary(pageId: String, text: String, at: Instant) {
         val id = NotionIds.normalize(pageId)
             ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "ページIDが正しくありません")
+        // An APPEND to a page the app created in a previous database fails for good (not "unverifiable" -> retried).
+        currentDatabaseId?.let { current ->
+            val recorded = pageDatabaseOf(id)?.let { NotionIds.normalize(it) }
+            if (recorded != null && recorded != current()?.let { NotionIds.normalize(it) }) throw databaseChanged()
+        }
         val args = buildJsonObject {
             put("page_id", NotionIds.dashed(id))
             put("command", "insert_content")
@@ -82,6 +96,8 @@ class McpNotionWriter(
         }
         NotionToolCall.call(policyHost, updateTool, args.toString(), callTimeout)
     }
+
+    private fun databaseChanged() = NotionWriteException(NotionWriteException.Kind.PERMANENT, "データベースが変更されました")
 
     /** `- yyyy-MM-dd HH:mm  first line` with every further non-blank line indented by two spaces (one bullet). */
     private fun bullet(text: String, at: Instant): String {

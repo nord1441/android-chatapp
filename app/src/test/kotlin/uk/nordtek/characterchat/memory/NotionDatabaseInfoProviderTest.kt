@@ -56,7 +56,7 @@ class NotionDatabaseInfoProviderTest {
         assertEquals(listOf(ds), info.dataSourceIds)
         assertEquals("名前", info.titleProperty)
         assertEquals(NotionPropType.DATE, info.properties["日時"])
-        assertEquals(setOf("担当", "関連", "添付", "合計"), info.deniedForLlm)
+        assertEquals(setOf("担当", "関連", "添付", "合計", "場所"), info.deniedForLlm)
         // exactly: fetch(db) then fetch(collection://ds), through the raw host with the server prefix
         assertEquals(listOf("notion1__notion-fetch", "notion1__notion-fetch"), world.host.calls.map { it.name })
         assertEquals(NotionIds.dashed(db), world.host.calls[0].args["id"]!!.jsonPrimitive.content)
@@ -148,6 +148,29 @@ class NotionDatabaseInfoProviderTest {
             override suspend fun clear() {}
         }
         assertEquals("名前", provider(broken).get(db).titleProperty)
+    }
+
+    @Test fun otherDatabaseNeverReplacesCurrentOrPersists() = runTest {
+        val dbB = "e".repeat(32)
+        world.override = { _, args ->
+            val id = args["id"]!!.jsonPrimitive.content
+            if (NotionIds.normalize(id) == dbB) ToolResult(NotionSchemaParserTest.DDL_COLLECTION.replace("collection://", "t:"), false) else null
+        }
+        var current: String? = db
+        val p = NotionDatabaseInfoProvider(world.host, world.serverId, store, ttl = 6.hours, clock = clock, currentDatabaseId = { current })
+        val a = p.get(db)
+        assertEquals(1, store.saves)
+        val calls = world.host.calls.size
+        val b = p.get(dbB)
+        assertEquals("Name", b.titleProperty)
+        assertEquals(1, store.saves) // B (not current) is never persisted
+        assertEquals(a, store.saved)
+        assertEquals(a, p.get(db)) // A is still cached in memory
+        assertEquals(calls + 1, world.host.calls.size)
+        // once B becomes current it is persisted
+        current = dbB
+        p.get(dbB, forceRefresh = true)
+        assertEquals(dbB, store.saved!!.databaseId)
     }
 
     @Test fun ttlDefaultIsSixHours() {

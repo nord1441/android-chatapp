@@ -25,19 +25,36 @@ class NotionAccess(
     zone: ZoneId = ZoneId.systemDefault(),
 ) {
     val parentResolver: FetchParentResolver = FetchParentResolver(rawHub, "${serverId}__")
-    val infoProvider: NotionDatabaseInfoProvider = NotionDatabaseInfoProvider(rawHub, serverId, infoStore, clock = clock)
+    val infoProvider: NotionDatabaseInfoProvider =
+        NotionDatabaseInfoProvider(rawHub, serverId, infoStore, clock = clock, currentDatabaseId = databaseId)
 
     val policy: NotionScopePolicy = NotionScopePolicy(
         databaseIdProvider = { databaseId() },
         parentOf = parentResolver::parentOf,
         dataSourceIds = { infoProvider.get(currentDb()).dataSourceIds.toSet() },
-        isKnownInScope = { id -> chats.hasNotionPage(id) },
+        isKnownInScope = { id -> isKnownInScope(chats, id) },
         deniedPropertyNames = { infoProvider.get(currentDb()).deniedForLlm },
     )
 
     val llmToolHost: ToolHost = PolicyToolHost(rawHub, policy, serverId)
 
-    val writer: NotionWriter = McpNotionWriter(llmToolHost, rawHub, serverId, infoProvider, clock, zone = zone)
+    val writer: NotionWriter = McpNotionWriter(
+        llmToolHost, rawHub, serverId, infoProvider, clock, zone = zone,
+        currentDatabaseId = databaseId, pageDatabaseOf = { chats.notionDatabaseOf(it) },
+    )
+
+    /**
+     * Fast path for pages the app created: known only when recorded as created in the CURRENT database (read once
+     * here), and not when its parent now resolves OUTSIDE that database (page moved away). An unresolvable parent
+     * keeps the fast path (fetch flakiness must not block the app's own appends).
+     */
+    private suspend fun isKnownInScope(chats: ChatRepository, id: String): Boolean {
+        val db = databaseId()?.let { NotionIds.normalize(it) } ?: return false
+        if (!chats.hasNotionPageIn(id, db)) return false
+        val parent = parentResolver.parentOf(id) ?: return true
+        if (parent == db) return true
+        return parent in infoProvider.get(db).dataSourceIds
+    }
 
     /** B3: forget resolved parents and the in-memory schema (database changed, logout). */
     fun invalidateCaches() {

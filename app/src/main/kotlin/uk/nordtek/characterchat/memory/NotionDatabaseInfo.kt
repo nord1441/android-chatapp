@@ -31,11 +31,16 @@ data class DatabaseInfo(
     val titleProperty: String,
     val properties: Map<String, NotionPropType>,
 ) {
-    /** Properties the LLM may never write (spec B1): people, files, relation and rollup typed ones. */
+    /**
+     * Properties the LLM may never write (spec B1): people, files, relation and rollup typed ones, plus every property
+     * whose type was not recognised ([NotionPropType.OTHER]; writability is a positive match).
+     */
     val deniedForLlm: Set<String> get() = properties.filterValues { it in DENIED_FOR_LLM }.keys
 }
 
-private val DENIED_FOR_LLM = setOf(NotionPropType.PEOPLE, NotionPropType.FILES, NotionPropType.RELATION, NotionPropType.ROLLUP)
+private val DENIED_FOR_LLM = setOf(
+    NotionPropType.PEOPLE, NotionPropType.FILES, NotionPropType.RELATION, NotionPropType.ROLLUP, NotionPropType.OTHER,
+)
 
 /** Persistent cache of the last discovered [DatabaseInfo] (one database). */
 interface DatabaseInfoStore {
@@ -85,13 +90,28 @@ class NotionDatabaseInfoProvider(
     private val ttl: Duration = DEFAULT_TTL,
     private val clock: Clock,
     private val callTimeout: Duration = 60.seconds,
+    /** The current dedicated database: only its info is persisted (null = no restriction). */
+    private val currentDatabaseId: (() -> String?)? = null,
 ) {
     private class Entry(val info: DatabaseInfo, val validUntil: Instant)
 
     private val fetchTool = "${serverId}__notion-fetch"
     private val mutex = Mutex()
     private val generation = AtomicLong()
-    @Volatile private var entry: Entry? = null
+    /** Keyed by database id, so looking up another database never evicts the current one. Guarded by [entries]. */
+    private val entries = object : LinkedHashMap<String, Entry>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > MAX_ENTRIES
+    }
+
+    private fun entry(db: String): Entry? = synchronized(entries) { entries[db] }
+
+    private fun remember(db: String, gen: Long, e: Entry) = synchronized(entries) { if (gen == generation.get()) entries[db] = e }
+
+    /** Only the CURRENT database's info is persisted (R18a); without a current-id source there is no restriction. */
+    private fun isCurrent(db: String): Boolean {
+        val source = currentDatabaseId ?: return true
+        return source()?.let { NotionIds.normalize(it) } == db
+    }
 
     suspend fun get(databaseId: String, forceRefresh: Boolean = false): DatabaseInfo {
         val db = NotionIds.normalize(databaseId)
@@ -102,13 +122,13 @@ class NotionDatabaseInfoProvider(
             val gen = generation.get()
             try {
                 val info = discover(db)
-                if (gen == generation.get()) entry = Entry(info, clock.instant().plus(ttl.toJavaDuration()))
-                quietly { store.save(info) }
+                remember(db, gen, Entry(info, clock.instant().plus(ttl.toJavaDuration())))
+                if (isCurrent(db)) quietly { store.save(info) }
                 info
             } catch (e: NotionWriteException) {
                 if (forceRefresh || e.kind != NotionWriteException.Kind.TRANSIENT) throw e
-                val stale = entry?.info?.takeIf { it.databaseId == db } ?: quietly { store.load(db) } ?: throw e
-                if (gen == generation.get()) entry = Entry(stale, clock.instant().plus(STALE_RETRY.toJavaDuration()))
+                val stale = entry(db)?.info ?: quietly { store.load(db) } ?: throw e
+                remember(db, gen, Entry(stale, clock.instant().plus(STALE_RETRY.toJavaDuration())))
                 stale
             }
         }
@@ -116,12 +136,14 @@ class NotionDatabaseInfoProvider(
 
     /** Drops the in-memory cache (B3: database change, logout). An in-flight refresh will not repopulate it. */
     fun invalidate() {
-        generation.incrementAndGet()
-        entry = null
+        synchronized(entries) {
+            generation.incrementAndGet()
+            entries.clear()
+        }
     }
 
     private fun fresh(db: String): DatabaseInfo? =
-        entry?.takeIf { it.info.databaseId == db && clock.instant().isBefore(it.validUntil) }?.info
+        entry(db)?.takeIf { clock.instant().isBefore(it.validUntil) }?.info
 
     private suspend fun discover(db: String): DatabaseInfo {
         val dbOut = fetch(NotionIds.dashed(db))
@@ -161,5 +183,6 @@ class NotionDatabaseInfoProvider(
         val DEFAULT_TTL: Duration = 6.hours
         val STALE_RETRY: Duration = 1.minutes
         private const val MAX_DATA_SOURCES = 8
+        private const val MAX_ENTRIES = 4
     }
 }

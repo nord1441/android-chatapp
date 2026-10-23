@@ -332,7 +332,9 @@ class NotionScopePolicy(
         private val CUSTOM_EMOJI = Regex(":[A-Za-z0-9_-]{1,64}:")
         private val NOTION_ICON = Regex("icons/[A-Za-z0-9_-]{1,64}(?:\\.svg)?")
 
-        private const val GENERIC = "安全性を確認できませんでした"
+        /** Deny reason for internal errors (also used by PolicyToolHost); writers treat it as TRANSIENT. */
+        const val GENERIC_REASON = "安全性を確認できませんでした"
+        private const val GENERIC = GENERIC_REASON
         private const val BAD_ARGS = "引数の形式が正しくありません"
         private const val OUT_OF_SCOPE = "専用データベースの外は操作できません"
         private const val RELATION = "プロパティにページ・ユーザーへの参照やURLは使用できません"

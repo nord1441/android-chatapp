@@ -228,10 +228,19 @@ class NotionSchemaParserTest {
         permanent { NotionSchemaParser.schema("<properties>\n{}\n</properties>\n${JSON_COLLECTION}") }
     }
 
+    @Test fun unrecognizedColumnIsOtherAndDenied() {
+        val s = NotionSchemaParser.schema("<sqlite-table>\nCREATE TABLE t (\n\"Name\" TEXT, -- title\n\"Press\" BUTTON,\n\"Blob\" BLOB,\n\"Note\" TEXT\n)\n</sqlite-table>")
+        assertEquals(NotionPropType.OTHER, s.properties["Press"])
+        assertEquals(NotionPropType.OTHER, s.properties["Blob"])
+        val info = DatabaseInfo(DB, listOf(DS), s.titleProperty, s.properties)
+        assertEquals(setOf("Press", "Blob"), info.deniedForLlm)
+    }
+
     @Test fun deniedForLlm() {
         val s = NotionSchemaParser.schema(SQLITE_COLLECTION)
         val info = DatabaseInfo(DB, listOf(DS), s.titleProperty, s.properties)
-        assertEquals(setOf("担当", "関連", "添付", "合計"), info.deniedForLlm)
+        // 場所 (place) resolves to OTHER: unknown types are never writable by the LLM
+        assertEquals(setOf("担当", "関連", "添付", "合計", "場所"), info.deniedForLlm)
         assertTrue(DatabaseInfo(DB, emptyList(), "t", mapOf("t" to NotionPropType.TITLE)).deniedForLlm.isEmpty())
     }
 }

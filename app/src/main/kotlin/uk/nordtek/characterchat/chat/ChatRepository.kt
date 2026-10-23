@@ -49,11 +49,25 @@ class ChatRepository(private val dao: ChatDao) {
         ))
     }
 
-    /** Stores the page id in canonical dashless lowercase form; [IllegalArgumentException] if it is not a Notion id. */
-    suspend fun setNotionPage(sessionId: Long, pageId: String) {
+    /**
+     * Stores the page id (and the database it lives in, null = unknown/legacy) in canonical dashless lowercase form;
+     * [IllegalArgumentException] if either is not a Notion id.
+     */
+    suspend fun setNotionPage(sessionId: Long, pageId: String, databaseId: String? = null) {
         val id = requireNotNull(NotionIds.normalize(pageId)) { "Not a Notion page id" }
-        dao.setNotionPage(sessionId, id)
+        val db = databaseId?.let { requireNotNull(NotionIds.normalize(it)) { "Not a Notion database id" } }
+        dao.setNotionPage(sessionId, id, db)
     }
+
+    /** True when a session (deleted ones included) created [pageId] in [databaseId]; legacy rows without a database never match. */
+    suspend fun hasNotionPageIn(pageId: String, databaseId: String): Boolean {
+        val p = NotionIds.normalize(pageId) ?: return false
+        val d = NotionIds.normalize(databaseId) ?: return false
+        return dao.hasNotionPageIn(p, d)
+    }
+
+    /** The database recorded for [pageId], or null when unknown / legacy. */
+    suspend fun notionDatabaseOf(pageId: String): String? = NotionIds.normalize(pageId)?.let { dao.notionDatabaseOf(it) }
 
     /** The session row, including locally deleted ones (their notionPageId is still needed by pending ops). */
     suspend fun get(sessionId: Long): SessionRow? = dao.getSession(sessionId)?.toRow()

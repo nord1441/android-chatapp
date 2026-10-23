@@ -35,6 +35,8 @@ data class SessionEntity(
     val notionPageId: String?,
     val title: String,
     val deletedLocally: Boolean = false,
+    /** Dedicated database the page was created in (dashless 32-hex); null for legacy rows = never "known in scope". */
+    val notionDatabaseId: String? = null,
 )
 
 @Entity(

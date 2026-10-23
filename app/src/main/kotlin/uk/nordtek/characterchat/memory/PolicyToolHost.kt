@@ -50,6 +50,6 @@ class PolicyToolHost(
 
     private companion object {
         val SERVER_ID = Regex("[a-zA-Z0-9_-]{1,40}")
-        const val GENERIC = "安全性を確認できませんでした"
+        const val GENERIC = NotionScopePolicy.GENERIC_REASON
     }
 }

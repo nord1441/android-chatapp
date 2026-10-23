@@ -140,7 +140,7 @@ class MemoryRecorder(
                     val id = writer.createSessionPage(p.databaseId, p.title, p.characterName, p.llmLabel, Instant.ofEpochMilli(p.startedAt))
                     val pageId = NotionIds.normalize(id)
                         ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "invalid page id")
-                    pending.completeCreatePage(op.id, op.sessionId, pageId, p.title)
+                    pending.completeCreatePage(op.id, op.sessionId, pageId, p.title, NotionIds.normalize(p.databaseId))
                 }
                 PendingKind.APPEND -> {
                     val p = decode<AppendPayload>(op)

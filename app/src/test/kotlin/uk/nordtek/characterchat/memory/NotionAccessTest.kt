@@ -126,14 +126,112 @@ class NotionAccessTest {
         assertEquals(1, writes().size)
     }
 
-    @Test fun llmUpdateOfAppCreatedPageNeedsNoParentLookup() = runBlocking {
-        val page = "9".repeat(32) // not known to the fake's fetch at all
+    // ---------------- known pages are bound to their database (fix round 1) ----------------
+
+    private val dbB = "e".repeat(32)
+    private val dsB = "f".repeat(32)
+
+    /** A second database B with its own data source, answered by the fake. */
+    private fun enableSecondDatabase() {
+        world.override = { bare, args ->
+            val id = args["id"]?.jsonPrimitive?.content
+            when {
+                bare != "notion-fetch" || id == null -> null
+                NotionIds.normalize(id) == dbB && !id.startsWith("collection://") ->
+                    ToolResult(NotionSchemaParserTest.DB_FETCH.replace(dsDashed, NotionIds.dashed(dsB)).replace(dbId, dbB), false)
+                id.startsWith("collection://") && NotionIds.normalize(id) == dsB ->
+                    ToolResult(FULL_SCHEMA.replace(dsDashed, NotionIds.dashed(dsB)), false)
+                else -> null
+            }
+        }
+    }
+
+    private fun updateArgs(page: String) =
+        """{"page_id":"$page","command":"insert_content","content":"追記","position":{"type":"end"}}"""
+
+    @Test fun knownPageInCurrentDatabaseAllowedEvenIfParentUnresolvable() = runBlocking {
+        val page = "9".repeat(32) // the fake cannot resolve its parent
         val s = chats.startSession(1, clock.instant())
-        chats.setNotionPage(s.id, page)
-        val r = llm("notion-update-page", """{"page_id":"$page","command":"insert_content","content":"追記","position":{"type":"end"}}""")
+        chats.setNotionPage(s.id, page, dbId)
+        val r = llm("notion-update-page", updateArgs(page))
         assertFalse(r.content, r.isError)
-        assertTrue(world.host.calls.none { it.name.endsWith("notion-fetch") && it.args.str("id").replace("-", "") == page })
         assertEquals(1, writes().size)
+    }
+
+    @Test fun knownPageDeniedAfterDatabaseSwitch() = runBlocking {
+        enableSecondDatabase()
+        val page = "9".repeat(32)
+        val s = chats.startSession(1, clock.instant())
+        chats.setNotionPage(s.id, page, dbId)
+        assertFalse(llm("notion-update-page", updateArgs(page)).isError)
+        configuredDb = NotionIds.dashed(dbB)
+        access.invalidateCaches()
+        assertTrue(llm("notion-update-page", updateArgs(page)).content.startsWith(denied))
+        assertTrue(llm("notion-fetch", """{"id":"$page"}""").content.startsWith(denied))
+        // also when the page's parent resolves (to the OLD database's data source)
+        world.parents[page] = "collection://$dsDashed"
+        assertTrue(llm("notion-update-page", updateArgs(page)).content.startsWith(denied))
+        assertEquals(1, writes().size)
+    }
+
+    @Test fun knownPageMovedOutOfDatabaseDeniedAfterInvalidate() = runBlocking {
+        val page = "9".repeat(32)
+        val s = chats.startSession(1, clock.instant())
+        chats.setNotionPage(s.id, page, dbId)
+        world.parents[page] = "collection://$dsDashed"
+        assertFalse(llm("notion-update-page", updateArgs(page)).isError)
+        world.parents[page] = "https://www.notion.so/${"c".repeat(32)}" // moved to a private page
+        access.invalidateCaches()
+        assertTrue(llm("notion-update-page", updateArgs(page)).content.startsWith(denied))
+        assertTrue(llm("notion-fetch", """{"id":"$page"}""").content.startsWith(denied))
+    }
+
+    @Test fun legacyRowWithoutDatabaseIsNotKnown() = runBlocking {
+        val page = "9".repeat(32)
+        val s = chats.startSession(1, clock.instant())
+        chats.setNotionPage(s.id, page) // no database recorded
+        assertFalse(chats.hasNotionPageIn(page, dbId))
+        assertTrue(llm("notion-update-page", updateArgs(page)).content.startsWith(denied))
+    }
+
+    @Test fun hasNotionPageInRepository() = runBlocking {
+        val page = "9".repeat(32)
+        val s = chats.startSession(1, clock.instant())
+        chats.setNotionPage(s.id, NotionIds.dashed(page), NotionIds.dashed(dbId))
+        assertTrue(chats.hasNotionPageIn(page, dbId))
+        assertTrue(chats.hasNotionPageIn(NotionIds.dashed(page), "https://www.notion.so/x-$dbId"))
+        assertFalse(chats.hasNotionPageIn(page, dbB))
+        assertFalse(chats.hasNotionPageIn("x", dbId))
+        chats.deleteLocal(s.id)
+        assertTrue(chats.hasNotionPageIn(page, dbId)) // soft-deleted sessions still count
+        assertEquals(dbId, chats.notionDatabaseOf(page))
+    }
+
+    @Test fun writerRejectsOldDatabaseAfterSwitchWithoutTouchingCaches() = runBlocking {
+        enableSecondDatabase()
+        val page = "9".repeat(32)
+        val s = chats.startSession(1, clock.instant())
+        chats.setNotionPage(s.id, page, dbId)
+        configuredDb = dbB
+        access.invalidateCaches()
+        val infoB = access.infoProvider.get(dbB)
+        val fetchesBefore = world.host.calls.size
+
+        for (call in listOf<suspend () -> Unit>(
+            { access.writer.appendSummary(page, "x", clock.instant()) },
+            { access.writer.createSessionPage(dbId, "t", "c", "l", clock.instant()) },
+        )) {
+            try {
+                call()
+                error("expected failure")
+            } catch (e: NotionWriteException) {
+                assertEquals(NotionWriteException.Kind.PERMANENT, e.kind)
+                assertEquals("データベースが変更されました", e.message)
+            }
+        }
+        assertEquals(fetchesBefore, world.host.calls.size) // nothing sent, nothing fetched
+        assertEquals(infoB, access.infoProvider.get(dbB))
+        assertEquals(fetchesBefore, world.host.calls.size) // current database still cached
     }
 
     @Test fun llmUpdateOfUnknownPageUsesParentLookup() = runBlocking {
@@ -266,5 +364,7 @@ class NotionAccessTest {
         assertEquals(FlushResult.DONE, recorder.flush())
         assertTrue(room.pendingOpDao().listAll().isEmpty())
         assertTrue(chats.get(s2.id)!!.notionPageId != null)
+        // pages created by the recorder are bound to the database they were created in
+        assertTrue(chats.hasNotionPageIn(page, dbId))
     }
 }

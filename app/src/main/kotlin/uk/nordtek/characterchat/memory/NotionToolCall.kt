@@ -16,6 +16,7 @@ import kotlin.time.Duration
  * | policy Deny ("この操作は許可されていません…") whose reason has "確認できません" | TRANSIENT |
  * | any other policy Deny                                                 | PERMANENT |
  * | isError with "認証が必要です" or "unauthorized"                         | TRANSIENT |
+ * | hub/client transport or timeout text ("MCPサーバーとの通信に失敗しました…", "ツールがタイムアウトしました…", "ツールの実行に失敗しました…") | TRANSIENT |
  * | isError matching validation / invalid / object_not_found / could not find / does not exist | PERMANENT |
  * | any other isError                                                     | TRANSIENT |
  * | our own timeout                                                       | TRANSIENT ("タイムアウト") |
@@ -28,6 +29,8 @@ internal object NotionToolCall {
     const val DENIED_PREFIX = "この操作は許可されていません"
     private const val MAX_ECHO = 80
     private val PERMANENT_PATTERNS = listOf("validation", "invalid", "object_not_found", "could not find", "does not exist")
+    /** Error texts produced by McpHub / McpClient themselves (transport, timeout): always TRANSIENT, never pattern-matched. */
+    private val TRANSPORT_PREFIXES = listOf("MCPサーバーとの通信に失敗しました", "ツールがタイムアウトしました", "ツールの実行に失敗しました")
 
     suspend fun call(host: ToolHost, name: String, argsJson: String, timeout: Duration): String {
         val result = try {
@@ -51,12 +54,17 @@ internal object NotionToolCall {
         val c = content.trim()
         if (c.startsWith(DENIED_PREFIX)) {
             val reason = c.removePrefix(DENIED_PREFIX).trimStart(':', ' ', '：')
-            val kind = if ("確認できません" in reason) NotionWriteException.Kind.TRANSIENT else NotionWriteException.Kind.PERMANENT
+            val kind = when {
+                reason == NotionScopePolicy.GENERIC_REASON -> NotionWriteException.Kind.TRANSIENT // internal error / offline
+                "確認できません" in reason -> NotionWriteException.Kind.TRANSIENT // scope could not be verified (yet)
+                else -> NotionWriteException.Kind.PERMANENT
+            }
             return NotionWriteException(kind, "許可されませんでした: ${echo(reason)}")
         }
         val lower = c.lowercase()
         val kind = when {
             "認証が必要です" in c || "unauthorized" in lower -> NotionWriteException.Kind.TRANSIENT
+            TRANSPORT_PREFIXES.any { c.startsWith(it) } -> NotionWriteException.Kind.TRANSIENT
             PERMANENT_PATTERNS.any { it in lower } -> NotionWriteException.Kind.PERMANENT
             else -> NotionWriteException.Kind.TRANSIENT
         }

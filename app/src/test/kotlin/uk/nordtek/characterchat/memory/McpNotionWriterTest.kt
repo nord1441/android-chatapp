@@ -39,7 +39,11 @@ class McpNotionWriterTest {
     /** Stands in for the policy-wrapped host: scripted, records calls. */
     private val policyHost = FakeRawHost()
 
-    private fun writer() = McpNotionWriter(policyHost, world.host, world.serverId, info, clock, callTimeout = 5.seconds, zone = zone)
+    private var current: String? = db
+    private fun writer() = McpNotionWriter(
+        policyHost, world.host, world.serverId, info, clock, callTimeout = 5.seconds, zone = zone,
+        currentDatabaseId = { current },
+    )
 
     private suspend fun expect(kind: NotionWriteException.Kind, block: suspend () -> Unit): NotionWriteException {
         try {
@@ -119,6 +123,32 @@ class McpNotionWriterTest {
         assertNull(NotionMarkup.violation(call.args.str("content")))
     }
 
+    @Test fun createForNonCurrentDatabaseIsPermanentUpFront() = runTest {
+        current = "e".repeat(32)
+        val e = expect(NotionWriteException.Kind.PERMANENT) { writer().createSessionPage(db, "t", "c", "l", clock.instant()) }
+        assertEquals("データベースが変更されました", e.message)
+        current = null
+        expect(NotionWriteException.Kind.PERMANENT) { writer().createSessionPage(db, "t", "c", "l", clock.instant()) }
+        assertTrue(policyHost.calls.isEmpty())
+        assertTrue(world.host.calls.isEmpty()) // not even a schema fetch
+        current = NotionIds.dashed(db) // any accepted id form of the same database
+        policyHost.handler = { _, _ -> ToolResult("""{"pages":[{"id":"$page"}]}""", false) }
+        assertEquals(page, writer().createSessionPage(db, "t", "c", "l", clock.instant()))
+    }
+
+    @Test fun appendToPageOfAnotherDatabaseIsPermanentUpFront() = runTest {
+        val w = McpNotionWriter(
+            policyHost, world.host, world.serverId, info, clock, zone = zone,
+            currentDatabaseId = { db }, pageDatabaseOf = { if (it == page) "e".repeat(32) else null },
+        )
+        val e = expect(NotionWriteException.Kind.PERMANENT) { w.appendSummary(page, "x", clock.instant()) }
+        assertEquals("データベースが変更されました", e.message)
+        assertTrue(policyHost.calls.isEmpty())
+        policyHost.handler = { _, _ -> ToolResult("{}", false) }
+        w.appendSummary("1".repeat(32), "x", clock.instant()) // unknown page: left to the policy
+        assertEquals(1, policyHost.calls.size)
+    }
+
     @Test fun appendRejectsBadPageId() = runTest {
         expect(NotionWriteException.Kind.PERMANENT) { writer().appendSummary("../etc", "x", clock.instant()) }
         assertTrue(policyHost.calls.isEmpty())
@@ -168,12 +198,25 @@ class McpNotionWriterTest {
             "ツールがタイムアウトしました" to NotionWriteException.Kind.TRANSIENT,
             "Rate limited" to NotionWriteException.Kind.TRANSIENT,
             "未知のツールです" to NotionWriteException.Kind.TRANSIENT,
+            // hub / client transport texts are always transient, whatever the embedded detail says
+            "MCPサーバーとの通信に失敗しました: invalid certificate (SSLHandshakeException)" to NotionWriteException.Kind.TRANSIENT,
+            "MCPサーバーとの通信に失敗しました: object_not_found" to NotionWriteException.Kind.TRANSIENT,
+            "ツールがタイムアウトしました: invalid" to NotionWriteException.Kind.TRANSIENT,
+            "ツールの実行に失敗しました: does not exist" to NotionWriteException.Kind.TRANSIENT,
+            // a JSON-RPC error from the server itself is still classified
+            "MCPエラー: Invalid params" to NotionWriteException.Kind.PERMANENT,
         )
         for ((text, kind) in table) {
             policyHost.handler = { _, _ -> ToolResult(text, true) }
             expect(kind) { writer().appendSummary(page, "x", clock.instant()) }
             expect(kind) { writer().createSessionPage(db, "t", "c", "l", clock.instant()) }
         }
+    }
+
+    @Test fun genericPolicyDenyIsTransientByName() {
+        val generic = NotionToolCall.failureOf("${NotionToolCall.DENIED_PREFIX}: ${NotionScopePolicy.GENERIC_REASON}")
+        assertEquals(NotionWriteException.Kind.TRANSIENT, generic.kind)
+        assertEquals("安全性を確認できませんでした", NotionScopePolicy.GENERIC_REASON)
     }
 
     @Test fun thrownExceptionsAreTransientAndSecretFree() = runTest {
