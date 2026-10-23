@@ -76,6 +76,7 @@ class AnthropicClient(
             }
             if (finished) break
         }
+        if (tools.isNotEmpty()) throw LlmException(LlmErrorKind.OTHER, "ストリームが途中で終了しました") // truncated tool_use
         emit(LlmEvent.Done(stopReason))
     }
 

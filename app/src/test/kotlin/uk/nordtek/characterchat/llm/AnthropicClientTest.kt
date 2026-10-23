@@ -118,6 +118,16 @@ class AnthropicClientTest {
         assertEquals(listOf(LlmEvent.TextDelta("a"), LlmEvent.Done(null)), client().stream(req()).toList())
     }
 
+    @Test fun streamEndingWithOpenToolUseIsError() {
+        server.enqueue(sse(start(), toolStart(0, "t1", "a"), jsonDelta(0, "{\"x\":")))
+        assertEquals(LlmErrorKind.OTHER, errorKind { client().stream(req()).toList() })
+    }
+
+    @Test fun messageStopWithOpenToolUseIsError() {
+        server.enqueue(sse(start(), toolStart(0, "t1", "a"), jsonDelta(0, "{}"), msgDelta("tool_use"), msgStop))
+        assertEquals(LlmErrorKind.OTHER, errorKind { client().stream(req()).toList() })
+    }
+
     @Test fun toleratesCrlf() = runBlocking {
         server.enqueue(MockResponse().setBody(
             "event: content_block_delta\r\ndata: ${textDelta(0, "a")}\r\n\r\nevent: message_stop\r\ndata: $msgStop\r\n\r\n"
@@ -166,7 +176,7 @@ class AnthropicClientTest {
         return m
     }
 
-    @Test fun errorMessageIncludesServerMessageAndNeverHeaderNames() {
+    @Test fun errorMessageIncludesServerMessageAndStatus() {
         val m = errorMessage(401, """{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}""")
         assertTrue(m, m.contains("invalid x-api-key"))
         assertTrue(m, m.contains("401"))
