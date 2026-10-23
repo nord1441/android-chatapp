@@ -197,4 +197,14 @@ class ChatRepositoryTest {
         assertEquals(listOf(s.id), repo.observeSessions().first().map { it.id })
         assertEquals(1, repo.observeMessages(s.id).first().size)
     }
+
+    @Test
+    fun liveSessionHidesDeletedAndUnknown() = runBlocking {
+        val s = repo.startSession(1, t0)
+        assertEquals(s, repo.liveSession(s.id))
+        repo.deleteLocal(s.id)
+        assertEquals(null, repo.liveSession(s.id))
+        assertEquals(s.id, repo.get(s.id)?.id) // the row itself is kept
+        assertEquals(null, repo.liveSession(9_999))
+    }
 }

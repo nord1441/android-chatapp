@@ -73,4 +73,19 @@ class SettingsStoreTest {
         ds.edit { it[stringPreferencesKey("background.path")] = "p" }
         assertEquals(BackgroundSetting("p", BackgroundType.IMAGE), store.background.first())
     }
+
+    @Test fun selectedCharacterIdDefaultsToNullAndRoundTrips() = runBlocking {
+        assertNull(store.selectedCharacterId.first())
+        store.setSelectedCharacterId(42L)
+        assertEquals(42L, store.selectedCharacterId.first())
+        store.setSelectedCharacterId(null)
+        assertNull(store.selectedCharacterId.first())
+    }
+
+    @Test fun selectedCharacterIdIsIndependentOfOtherSettings() = runBlocking {
+        store.setSelectedCharacterId(7L)
+        store.setLlmSelection(LlmSelection(Provider.OPENAI, "gpt"))
+        store.setNotionDatabaseId("db")
+        assertEquals(7L, store.selectedCharacterId.first())
+    }
 }

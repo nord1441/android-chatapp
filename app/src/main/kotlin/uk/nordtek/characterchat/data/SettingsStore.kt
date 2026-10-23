@@ -6,6 +6,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -57,6 +58,13 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { if (json == null) it.remove(NOTION_DB_INFO) else it[NOTION_DB_INFO] = json }
     }
 
+    /** The character shown in the chat (null = none chosen yet: the UI falls back to the first character). */
+    val selectedCharacterId: Flow<Long?> = data.map { it[SELECTED_CHARACTER] }
+
+    suspend fun setSelectedCharacterId(id: Long?) {
+        ds.edit { if (id == null) it.remove(SELECTED_CHARACTER) else it[SELECTED_CHARACTER] = id }
+    }
+
     val background: Flow<BackgroundSetting?> = data.map { p ->
         p[BG_PATH]?.let { path ->
             val type = p[BG_TYPE]?.let { n -> BackgroundType.values().firstOrNull { it.name == n } } ?: BackgroundType.IMAGE
@@ -78,5 +86,6 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val NOTION_DB_INFO = stringPreferencesKey("notion.databaseInfo")
         val BG_PATH = stringPreferencesKey("background.path")
         val BG_TYPE = stringPreferencesKey("background.type")
+        val SELECTED_CHARACTER = longPreferencesKey("chat.selectedCharacterId")
     }
 }

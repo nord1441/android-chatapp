@@ -72,6 +72,9 @@ class ChatRepository(private val dao: ChatDao) {
     /** The session row, including locally deleted ones (their notionPageId is still needed by pending ops). */
     suspend fun get(sessionId: Long): SessionRow? = dao.getSession(sessionId)?.toRow()
 
+    /** The session row only while it is not locally deleted (null for unknown or deleted sessions). */
+    suspend fun liveSession(sessionId: Long): SessionRow? = dao.getLiveSession(sessionId)?.toRow()
+
     /** True when any session (locally deleted or not) owns [pageId]; false for non-ids. */
     suspend fun hasNotionPage(pageId: String): Boolean =
         NotionIds.normalize(pageId)?.let { dao.hasNotionPage(it) } ?: false
