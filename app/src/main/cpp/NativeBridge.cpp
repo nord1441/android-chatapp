@@ -3,6 +3,7 @@
 #include <android/log.h>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "MmdRenderer.h"
@@ -193,6 +194,49 @@ Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativeLoadMotions(
             env->DeleteLocalRef(jStrs[i]);
         }
     }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// nativeSetMorphOverride(handle, name, weight, fadeSeconds)
+// Morph names are Japanese PMX names; GetStringUTFChars yields modified UTF-8,
+// identical to standard UTF-8 for BMP characters (all MMD morph names).
+// ---------------------------------------------------------------------------
+JNIEXPORT void JNICALL
+Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativeSetMorphOverride(
+        JNIEnv* env, jobject /*obj*/, jlong handle, jstring name,
+        jfloat weight, jfloat fadeSeconds) {
+    if (handle == 0L || name == nullptr) return;
+    const char* cName = env->GetStringUTFChars(name, nullptr);
+    if (cName == nullptr) return; // OOM: exception pending, nothing to release
+    std::string morphName(cName);
+    env->ReleaseStringUTFChars(name, cName);
+    renderer(handle)->setMorphOverride(morphName, weight, fadeSeconds);
+}
+
+// ---------------------------------------------------------------------------
+// nativeClearMorphOverrides(handle, fadeSeconds)
+// ---------------------------------------------------------------------------
+JNIEXPORT void JNICALL
+Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativeClearMorphOverrides(
+        JNIEnv* /*env*/, jobject /*obj*/, jlong handle, jfloat fadeSeconds) {
+    if (handle == 0L) return;
+    renderer(handle)->clearMorphOverrides(fadeSeconds);
+}
+
+// ---------------------------------------------------------------------------
+// nativePlayAction(handle, vmdPath, fadeSeconds) -> Int
+//   0 = playing; negative = error (see MmdRenderer::playAction; -1 also for a
+//   null handle/path). Returns to idle automatically when the action ends.
+// ---------------------------------------------------------------------------
+JNIEXPORT jint JNICALL
+Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativePlayAction(
+        JNIEnv* env, jobject /*obj*/, jlong handle, jstring vmdPath, jfloat fadeSeconds) {
+    if (handle == 0L || vmdPath == nullptr) return -1;
+    const char* path = env->GetStringUTFChars(vmdPath, nullptr);
+    if (path == nullptr) return -1;
+    int result = renderer(handle)->playAction(path, fadeSeconds);
+    env->ReleaseStringUTFChars(vmdPath, path);
     return result;
 }
 

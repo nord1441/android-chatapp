@@ -4,6 +4,19 @@ project(mmdchat CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# ---------------------------------------------------------------------------
+# Host-only unit tests for the pure blend logic (Blend.h). When ON, ONLY the
+# BlendTest executable is configured -- none of the Android/GL/Saba targets --
+# so it builds with any host C++17 compiler. See test/BlendTest.cpp for the
+# exact command line used on the dev machine.
+# ---------------------------------------------------------------------------
+option(BUILD_HOST_TESTS "Build host-side unit tests only (no Android targets)" OFF)
+if(BUILD_HOST_TESTS)
+    add_executable(BlendTest test/BlendTest.cpp)
+    target_include_directories(BlendTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    return()
+endif()
+
 # Force optimization for ALL native code (ours + Bullet + Saba), even in the
 # Android "debug" variant. The default debug build is -O0, which makes Bullet
 # physics + Saba CPU skinning of a full MMD model run at only a few fps (choppy).

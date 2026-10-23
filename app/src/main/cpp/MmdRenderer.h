@@ -22,6 +22,7 @@
 #include <GLES3/gl3.h>
 
 #include "BackgroundQuad.h"
+#include "Blend.h"
 
 namespace saba {
 class PMXModel;
@@ -68,6 +69,23 @@ public:
     //   -1 null/empty paths, -2 no model, -3 none could be applied,
     //   -4 VMDAnimation::Create failed.
     int loadMotions(const char* const* paths, int count);
+
+    // --- Expression morph overrides (Task 3) ---------------------------------
+    // Override a morph (by its Japanese PMX name, UTF-8) with `weight`, fading
+    // linearly from its current override value over fadeSeconds. Applied after
+    // the idle/action VMD evaluation each frame. Unknown names are ignored.
+    void setMorphOverride(const std::string& name, float weight, float fadeSeconds);
+    // Fade every override to 0 over fadeSeconds, then hand the morphs back to the VMD.
+    void clearMorphOverrides(float fadeSeconds);
+
+    // --- One-shot action VMD (Task 3) -----------------------------------------
+    // Play `vmdPath` once over the idle loop: crossfade in over fadeSeconds from
+    // the start, crossfade back to idle over fadeSeconds ending at the action's
+    // last frame, then drop it (idle continues). Replaces any running action.
+    // Returns 0 on success or a negative error code (nothing changes on error):
+    //   -1 null/empty path, -2 no model loaded, -3 VMD unreadable/unparsable,
+    //   -4 VMDAnimation::Create/Add failed, -5 motion has no length (max key 0).
+    int playAction(const char* vmdPath, float fadeSeconds);
 
     // Set model placement: screen-space offset (x, y), uniform scale, and
     // rotation about the Y axis in degrees. landscapeOffsetX/Y are extra NDC-like
@@ -119,6 +137,11 @@ private:
     GLuint defaultToonTexture();
 
     void releaseModelGl();
+    // Reset every node's animation TRS to identity, morph weights to 0 and IK to
+    // enabled, so each frame's pose is rebuilt only from this frame's VMDs.
+    void resetAnimationPose();
+    // Drop action + overrides (model reload / destroy).
+    void resetActionAndOverrides();
     void uploadVertices();
     void computeMatrices(float outWV[16], float outWVP[16]) const;
 
@@ -159,6 +182,19 @@ private:
     // VMD animation (Task 3.1). Null when no motion is loaded (bind-pose path).
     std::unique_ptr<saba::VMDAnimation> m_vmdAnim;
     float m_maxFrame = 0.0f; // max key time from GetMaxKeyTime(), in VMD frames
+
+    // One-shot action (Task 3). Null when no action is playing.
+    std::unique_ptr<saba::VMDAnimation> m_actionAnim;
+    double m_actionDuration = 0.0;   // seconds (max key / 30)
+    double m_actionFade = 0.0;       // seconds
+    double m_actionStart = 0.0;      // renderFrame clock at the action's first frame
+    bool m_actionStartPending = false; // start latched on the next renderFrame
+
+    // Morph overrides (Task 3), timed on m_clock.
+    MorphOverrides m_morphOverrides;
+    // Last elapsedSeconds seen by renderFrame(); timebase for overrides set
+    // between frames (JNI calls arrive on the render thread between frames).
+    double m_clock = 0.0;
 
     // Physics timestep tracking (Task 3.2).
     // Reset to 0 on model/motion (re)load so first frame delta is 0, not the

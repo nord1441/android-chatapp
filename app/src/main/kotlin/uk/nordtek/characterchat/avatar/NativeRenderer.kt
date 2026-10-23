@@ -9,6 +9,10 @@ object NativeRenderer {
     external fun nativeSetVideoMatrix(handle: Long, matrix: FloatArray)
     external fun nativeLoadModel(handle: Long, pmxPath: String): Int
     external fun nativeLoadMotions(handle: Long, vmdPaths: Array<String>): Int
+    external fun nativeSetMorphOverride(handle: Long, name: String, weight: Float, fadeSeconds: Float)
+    external fun nativeClearMorphOverrides(handle: Long, fadeSeconds: Float)
+    /** Plays [vmdPath] once over the idle loop, then returns to idle. 0 = ok, negative = error. */
+    external fun nativePlayAction(handle: Long, vmdPath: String, fadeSeconds: Float): Int
     external fun nativeSetTransform(
         handle: Long, x: Float, y: Float, scale: Float, rotYDeg: Float,
         landscapeOffsetX: Float, landscapeOffsetY: Float,

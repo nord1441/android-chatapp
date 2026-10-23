@@ -353,6 +353,7 @@ int MmdRenderer::loadModel(const char* pmxPath) {
 
     // Drop any previously loaded model + its GL objects, and any animation.
     releaseModelGl();
+    resetActionAndOverrides();
     m_vmdAnim.reset();
     m_maxFrame = 0.0f;
     m_model.reset();
@@ -545,6 +546,73 @@ int MmdRenderer::loadMotions(const char* const* paths, int count) {
     return loaded;
 }
 
+void MmdRenderer::setMorphOverride(const std::string& name, float weight, float fadeSeconds) {
+    if (name.empty()) return;
+    m_morphOverrides.set(name, weight, m_clock, fadeSeconds);
+}
+
+void MmdRenderer::clearMorphOverrides(float fadeSeconds) {
+    m_morphOverrides.clear(m_clock, fadeSeconds);
+}
+
+int MmdRenderer::playAction(const char* vmdPath, float fadeSeconds) {
+    if (vmdPath == nullptr || vmdPath[0] == '\0') {
+        MMDWALL_LOGE("playAction: null/empty path");
+        return -1;
+    }
+    if (m_model == nullptr) {
+        MMDWALL_LOGE("playAction: no model loaded");
+        return -2;
+    }
+    saba::VMDFile vmdFile;
+    if (!saba::ReadVMDFile(&vmdFile, vmdPath)) {
+        MMDWALL_LOGE("playAction: ReadVMDFile failed for '%s'", vmdPath);
+        return -3;
+    }
+    auto anim = std::make_unique<saba::VMDAnimation>();
+    if (!anim->Create(m_model) || !anim->Add(vmdFile)) {
+        MMDWALL_LOGE("playAction: VMDAnimation::Create/Add failed for '%s'", vmdPath);
+        return -4;
+    }
+    const int32_t maxKey = anim->GetMaxKeyTime();
+    if (maxKey <= 0) {
+        MMDWALL_LOGE("playAction: '%s' has no length (max key %d)", vmdPath, maxKey);
+        return -5;
+    }
+    m_actionAnim = std::move(anim);
+    m_actionDuration = static_cast<double>(maxKey) / 30.0;
+    m_actionFade = fadeSeconds > 0.0f ? static_cast<double>(fadeSeconds) : 0.0;
+    m_actionStartPending = true;
+    MMDWALL_LOGI("playAction: '%s' (%.2fs, fade %.2fs)", vmdPath, m_actionDuration, m_actionFade);
+    return 0;
+}
+
+void MmdRenderer::resetAnimationPose() {
+    auto* nodes = m_model->GetNodeManager();
+    for (size_t i = 0; i < nodes->GetNodeCount(); ++i) {
+        saba::MMDNode* n = nodes->GetMMDNode(i);
+        n->SetAnimationTranslate(glm::vec3(0.0f));
+        n->SetAnimationRotate(glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    }
+    auto* morphs = m_model->GetMorphManager();
+    for (size_t i = 0; i < morphs->GetMorphCount(); ++i) {
+        morphs->GetMorph(i)->SetWeight(0.0f);
+    }
+    auto* iks = m_model->GetIKManager();
+    for (size_t i = 0; i < iks->GetIKSolverCount(); ++i) {
+        iks->GetMMDIKSolver(i)->Enable(true);
+    }
+}
+
+void MmdRenderer::resetActionAndOverrides() {
+    m_actionAnim.reset();
+    m_actionDuration = 0.0;
+    m_actionFade = 0.0;
+    m_actionStart = 0.0;
+    m_actionStartPending = false;
+    m_morphOverrides = MorphOverrides();
+}
+
 void MmdRenderer::resetFrameClock() {
     m_resetFrameClock.store(true, std::memory_order_release);
 }
@@ -663,11 +731,48 @@ void MmdRenderer::renderFrame(double elapsedSeconds) {
     //   UpdateNodeAnimation(true)          <- after physics
     //   Update                             <- skins vertices
     //   EndAnimation
+    m_clock = elapsedSeconds;
     m_model->BeginAnimation();
+    // Saba's Evaluate() only writes the bones/morphs a VMD keys, and node
+    // animation TRS persist across frames. Start every frame from the neutral
+    // pose so bones keyed only by a (finished) action don't keep stale values
+    // and the action blend below has a clean idle-only base.
+    resetAnimationPose();
     if (m_vmdAnim != nullptr) {
         const float frame = std::fmod(
             static_cast<float>(elapsedSeconds) * 30.0f, m_maxFrame);
         m_vmdAnim->Evaluate(frame);
+    }
+
+    // One-shot action crossfade (Task 3). The idle pose just evaluated is saved
+    // as Saba's "base animation"; Evaluate(t, w) then sets every bone the action
+    // keys to slerp/mix(base, action, w) (morphs: mix; IK enable: base while
+    // w < 1). Bones/morphs the action doesn't key keep the idle value.
+    if (m_actionAnim != nullptr) {
+        if (m_actionStartPending) {
+            m_actionStart = elapsedSeconds;
+            m_actionStartPending = false;
+        }
+        const double t = elapsedSeconds - m_actionStart;
+        if (t >= m_actionDuration || t < 0.0) {
+            // Finished (or the clock went backwards, e.g. a renderer clock
+            // reset): drop the action and continue with idle only.
+            m_actionAnim.reset();
+        } else {
+            const float w = actionWeight(t, m_actionDuration, m_actionFade);
+            m_model->SaveBaseAnimation();
+            m_actionAnim->Evaluate(static_cast<float>(t * 30.0), w);
+        }
+    }
+
+    // Expression overrides win over whatever the VMDs produced.
+    {
+        auto* morphMan = m_model->GetMorphManager();
+        m_morphOverrides.forEachActive(elapsedSeconds,
+            [morphMan](const std::string& name, float value) {
+                saba::MMDMorph* morph = morphMan->GetMorph(name);
+                if (morph != nullptr) morph->SetWeight(value); // unknown: ignored
+            });
     }
     m_model->UpdateMorphAnimation();
     m_model->UpdateNodeAnimation(false);   // before physics
@@ -859,7 +964,8 @@ void MmdRenderer::releaseModelGl() {
 }
 
 void MmdRenderer::destroy() {
-    // Release VMD animation before the model (it holds a shared_ptr to m_model).
+    // Release VMD animations before the model (they hold a shared_ptr to m_model).
+    resetActionAndOverrides();
     m_vmdAnim.reset();
     m_maxFrame = 0.0f;
     releaseModelGl();
