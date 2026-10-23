@@ -51,3 +51,14 @@ data class MessageEntity(
     val emotion: String?,
     val createdAt: Long, // epoch millis
 )
+
+/** Non-secret MCP server config. The bearer token lives in the SecretStore (`mcp.bearer.<id>`), never here. */
+@Entity(tableName = "mcp_servers")
+data class McpServerEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val url: String,
+    val auth: String, // McpAuth name
+    val enabled: Boolean,
+    val disabledToolsJson: String, // JSON array of bare tool names
+)

@@ -6,6 +6,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import uk.nordtek.characterchat.mcp.McpServerRepository
 
 @Dao
 interface CharacterDao {
@@ -77,5 +78,34 @@ interface ChatDao {
     suspend fun resume(id: Long, at: Long): SessionEntity? {
         if (touch(id, at) == 0) return null
         return getLiveSession(id)
+    }
+}
+
+@Dao
+interface McpServerDao {
+    @Query("SELECT * FROM mcp_servers ORDER BY name, id")
+    fun observeAll(): Flow<List<McpServerEntity>>
+
+    @Query("SELECT * FROM mcp_servers WHERE id = :id")
+    suspend fun get(id: String): McpServerEntity?
+
+    @Upsert
+    suspend fun upsert(entity: McpServerEntity)
+
+    @Query("DELETE FROM mcp_servers WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("UPDATE mcp_servers SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
+
+    @Query("UPDATE mcp_servers SET disabledToolsJson = :json WHERE id = :id")
+    suspend fun setDisabledToolsJson(id: String, json: String)
+
+    @Transaction
+    suspend fun setToolEnabled(id: String, tool: String, enabled: Boolean) {
+        val current = get(id) ?: return
+        val set = McpServerRepository.decodeTools(current.disabledToolsJson)
+        val next = if (enabled) set - tool else set + tool
+        setDisabledToolsJson(id, McpServerRepository.encodeTools(next))
     }
 }
