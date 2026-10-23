@@ -45,7 +45,7 @@ class GeminiClient(
     baseUrl: String = "https://generativelanguage.googleapis.com",
 ) : LlmClient {
     override val capabilities = LlmCapabilities(streaming = true, tools = true)
-    private val base = baseUrl.trimEnd('/')
+    internal val base = baseUrl.trimEnd('/')
 
     private fun newRequest(url: HttpUrl): Request.Builder = Request.Builder().url(url).header("x-goog-api-key", apiKey)
 

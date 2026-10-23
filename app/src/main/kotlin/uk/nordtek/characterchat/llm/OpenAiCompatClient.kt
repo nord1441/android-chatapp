@@ -34,7 +34,7 @@ class OpenAiCompatClient(
     private val http: OkHttpClient,
     override val capabilities: LlmCapabilities,
 ) : LlmClient {
-    private val base = baseUrl.trimEnd('/')
+    internal val base = baseUrl.trimEnd('/')
 
     private fun newRequest(path: String): Request.Builder =
         Request.Builder().url(base + path).header("Authorization", "Bearer $apiKey")

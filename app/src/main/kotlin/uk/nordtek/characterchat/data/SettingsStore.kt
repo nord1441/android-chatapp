@@ -1,0 +1,61 @@
+package uk.nordtek.characterchat.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import uk.nordtek.characterchat.background.BackgroundType
+
+enum class Provider { OPENAI, SAKANA, ANTHROPIC, GEMINI }
+
+data class LlmSelection(val provider: Provider, val model: String)
+
+data class BackgroundSetting(val path: String, val type: BackgroundType)
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+
+class SettingsStore(private val ds: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.applicationContext.settingsDataStore)
+
+    val llmSelection: Flow<LlmSelection?> = ds.data.map { p ->
+        val provider = p[PROVIDER]?.let { n -> Provider.values().firstOrNull { it.name == n } }
+        val model = p[MODEL]
+        if (provider != null && model != null) LlmSelection(provider, model) else null
+    }
+
+    suspend fun setLlmSelection(s: LlmSelection) {
+        ds.edit { it[PROVIDER] = s.provider.name; it[MODEL] = s.model }
+    }
+
+    val notionDatabaseId: Flow<String?> = ds.data.map { it[NOTION_DB] }
+
+    suspend fun setNotionDatabaseId(id: String?) {
+        ds.edit { if (id == null) it.remove(NOTION_DB) else it[NOTION_DB] = id }
+    }
+
+    val background: Flow<BackgroundSetting?> = ds.data.map { p ->
+        p[BG_PATH]?.let { path ->
+            val type = p[BG_TYPE]?.let { n -> BackgroundType.values().firstOrNull { it.name == n } } ?: BackgroundType.IMAGE
+            BackgroundSetting(path, type)
+        }
+    }
+
+    suspend fun setBackground(b: BackgroundSetting?) {
+        ds.edit {
+            if (b == null) { it.remove(BG_PATH); it.remove(BG_TYPE) }
+            else { it[BG_PATH] = b.path; it[BG_TYPE] = b.type.name }
+        }
+    }
+
+    private companion object {
+        val PROVIDER = stringPreferencesKey("llm.provider")
+        val MODEL = stringPreferencesKey("llm.model")
+        val NOTION_DB = stringPreferencesKey("notion.databaseId")
+        val BG_PATH = stringPreferencesKey("background.path")
+        val BG_TYPE = stringPreferencesKey("background.type")
+    }
+}

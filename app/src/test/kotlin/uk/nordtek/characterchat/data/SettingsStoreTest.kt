@@ -1,0 +1,69 @@
+package uk.nordtek.characterchat.data
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import uk.nordtek.characterchat.background.BackgroundType
+
+class SettingsStoreTest {
+    private lateinit var scope: CoroutineScope
+    private lateinit var dsFile: File
+    private lateinit var ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>
+    private lateinit var store: SettingsStore
+
+    @Before fun setUp() {
+        scope = CoroutineScope(Dispatchers.IO)
+        dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }
+        ds = PreferenceDataStoreFactory.create(scope = scope, produceFile = { dsFile })
+        store = SettingsStore(ds)
+    }
+    @After fun tearDown() { scope.cancel(); dsFile.delete() }
+
+    @Test fun defaultsAreNull() = runBlocking {
+        assertNull(store.llmSelection.first()); assertNull(store.notionDatabaseId.first()); assertNull(store.background.first())
+    }
+
+    @Test fun llmSelectionRoundTrip() = runBlocking {
+        store.setLlmSelection(LlmSelection(Provider.SAKANA, "fugu"))
+        assertEquals(LlmSelection(Provider.SAKANA, "fugu"), store.llmSelection.first())
+    }
+
+    @Test fun unknownProviderGivesNullSelection() = runBlocking {
+        ds.edit { it[stringPreferencesKey("llm.provider")] = "BOGUS"; it[stringPreferencesKey("llm.model")] = "m" }
+        assertNull(store.llmSelection.first())
+    }
+
+    @Test fun notionDatabaseIdSetAndClear() = runBlocking {
+        store.setNotionDatabaseId("abc")
+        assertEquals("abc", store.notionDatabaseId.first())
+        store.setNotionDatabaseId(null)
+        assertNull(store.notionDatabaseId.first())
+    }
+
+    @Test fun backgroundRoundTripAndClear() = runBlocking {
+        store.setBackground(BackgroundSetting("content://x/y", BackgroundType.VIDEO))
+        assertEquals(BackgroundSetting("content://x/y", BackgroundType.VIDEO), store.background.first())
+        store.setBackground(null)
+        assertNull(store.background.first())
+    }
+
+    @Test fun unknownBackgroundTypeFallsBackToImage() = runBlocking {
+        ds.edit { it[stringPreferencesKey("background.path")] = "p"; it[stringPreferencesKey("background.type")] = "GIF" }
+        assertEquals(BackgroundSetting("p", BackgroundType.IMAGE), store.background.first())
+    }
+
+    @Test fun missingBackgroundTypeFallsBackToImage() = runBlocking {
+        ds.edit { it[stringPreferencesKey("background.path")] = "p" }
+        assertEquals(BackgroundSetting("p", BackgroundType.IMAGE), store.background.first())
+    }
+}

@@ -32,7 +32,7 @@ class AnthropicClient(
     baseUrl: String = "https://api.anthropic.com",
 ) : LlmClient {
     override val capabilities = LlmCapabilities(streaming = true, tools = true)
-    private val base = baseUrl.trimEnd('/')
+    internal val base = baseUrl.trimEnd('/')
 
     private fun newRequest(path: String): Request.Builder =
         Request.Builder().url(base + path).header("x-api-key", apiKey).header("anthropic-version", API_VERSION)

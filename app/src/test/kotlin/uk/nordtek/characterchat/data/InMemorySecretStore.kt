@@ -1,0 +1,9 @@
+package uk.nordtek.characterchat.data
+
+/** Test double for [SecretStore]; usable from any unit test. */
+class InMemorySecretStore : SecretStore {
+    private val map = mutableMapOf<String, String>()
+    override fun get(key: String): String? = map[key]
+    override fun put(key: String, value: String) { map[key] = value }
+    override fun remove(key: String) { map.remove(key) }
+}

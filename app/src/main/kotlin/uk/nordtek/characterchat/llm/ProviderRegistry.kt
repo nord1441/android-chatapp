@@ -1,0 +1,26 @@
+package uk.nordtek.characterchat.llm
+
+import okhttp3.OkHttpClient
+import uk.nordtek.characterchat.data.LlmSelection
+import uk.nordtek.characterchat.data.Provider
+import uk.nordtek.characterchat.data.SecretStore
+
+/**
+ * Sakana capabilities. UNVERIFIED default (needs a user API key): streaming=true, tools=false.
+ * See docs/superpowers/spikes/2026-10-23-sakana-notion.md and docs/superpowers/manual-checks.md.
+ * Change ONLY here after the manual check (and update the pinning test in ProviderRegistryTest).
+ */
+internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = false)
+
+class ProviderRegistry(private val secrets: SecretStore, private val http: OkHttpClient) {
+    /** Returns null when no (non-blank) API key is stored for the provider. */
+    fun client(selection: LlmSelection): LlmClient? {
+        val key = secrets.get("llm.key.${selection.provider.name}")?.takeIf { it.isNotBlank() } ?: return null
+        return when (selection.provider) {
+            Provider.OPENAI -> OpenAiCompatClient("https://api.openai.com", key, http, LlmCapabilities(streaming = true, tools = true))
+            Provider.SAKANA -> OpenAiCompatClient("https://api.sakana.ai", key, http, SAKANA_CAPABILITIES)
+            Provider.ANTHROPIC -> AnthropicClient(key, http)
+            Provider.GEMINI -> GeminiClient(key, http)
+        }
+    }
+}
