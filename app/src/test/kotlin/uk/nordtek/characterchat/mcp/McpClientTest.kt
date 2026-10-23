@@ -39,7 +39,7 @@ class McpClientTest {
     }
 
     private fun server() = McpServer("s1", "S", web.url("/mcp").toString(), McpAuth.NONE, null, true, emptySet())
-    private fun client(auth: McpAuthProvider = FakeAuth()) = McpClient(server(), http, auth)
+    private fun client(auth: McpAuthProvider = FakeAuth(), max: Long = 8L * 1024 * 1024) = McpClient(server(), http, auth, max)
 
     private fun json(body: String, vararg headers: Pair<String, String>) =
         MockResponse().setHeader("Content-Type", "application/json").setBody(body).also { r ->
@@ -257,11 +257,14 @@ class McpClientTest {
         val c = client(FakeAuth(evil))
         assertTrue(c.listTools().isEmpty())
         val r = c.callTool("a", "{}")
-        assertTrue(r.isError)
+        assertEquals(ToolResult("認証が必要です。設定からログインし直してください", true), r)
         assertFalse(r.content.contains("abc"))
         assertEquals(0, web.requestCount)
         // non-ASCII is rejected the same way
-        assertTrue(client(FakeAuth("Bearer é")).callTool("a", "{}").isError)
+        assertEquals(
+            ToolResult("認証が必要です。設定からログインし直してください", true),
+            client(FakeAuth("Bearer é")).callTool("a", "{}"),
+        )
         assertEquals(0, web.requestCount)
     }
 
@@ -275,6 +278,66 @@ class McpClientTest {
         assertTrue(r.isError)
         assertFalse(r.content.contains("TOPSECRET"))
         assertEquals("Token TOPSECRET", web.takeRequest().getHeader("Authorization"))
+    }
+
+    private val tooLarge = ToolResult("サーバーの応答が大きすぎます", true)
+
+    /** initialize/initialized answered normally; every other request gets [big]. */
+    private fun serveBig(big: () -> MockResponse) = serve { m, id, _ ->
+        when (m) {
+            "initialize" -> json(rpc(id!!, initResult))
+            "notifications/initialized" -> MockResponse().setResponseCode(202)
+            else -> big()
+        }
+    }
+
+    private fun assertConnectionsClosed() {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && http.dispatcher.runningCallsCount() > 0) Thread.sleep(20)
+        assertEquals(0, http.dispatcher.runningCallsCount())
+    }
+
+    @Test fun overLongSseLineWithoutNewlineFailsCleanly() = runBlocking {
+        serveBig {
+            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + "x".repeat(5_000))
+                .setSocketPolicy(SocketPolicy.KEEP_OPEN)
+        }
+        val c = client(max = 1_000)
+        assertTrue(c.listTools().isEmpty())
+        assertEquals(tooLarge, c.callTool("a", "{}"))
+        assertConnectionsClosed()
+    }
+
+    @Test fun sseTotalBytesCapStopsManySmallLines() = runBlocking {
+        serveBig {
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"jsonrpc\":\"2.0\",\"method\":\"n\"}\n\n".repeat(200)) // ~8 KB of notifications
+        }
+        val c = client(max = 1_000)
+        assertTrue(c.listTools().isEmpty())
+        assertEquals(tooLarge, c.callTool("a", "{}"))
+    }
+
+    @Test fun oversizedJsonBodyFailsCleanly() = runBlocking {
+        serveBig { json(rpc(1, """{"content":[{"type":"text","text":"${"y".repeat(3_000)}"}]}""")) }
+        assertEquals(tooLarge, client(max = 1_000).callTool("a", "{}"))
+    }
+
+    @Test fun sseLineExactlyAtLimitStillWorks() = runBlocking {
+        serve { m, id, _ ->
+            when (m) {
+                "initialize" -> json(rpc(id!!, initResult))
+                "notifications/initialized" -> MockResponse().setResponseCode(202)
+                else -> {
+                    val payload = rpc(id!!, """{"content":[{"type":"text","text":"${"o".repeat(300)}"}]}""")
+                    // "data: " + payload is exactly the limit
+                    MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: $payload\n\n")
+                }
+            }
+        }
+        val line = "data: " + rpc(2, """{"content":[{"type":"text","text":"${"o".repeat(300)}"}]}""")
+        assertEquals(ToolResult("o".repeat(300), false), client(max = line.length.toLong()).callTool("a", "{}"))
+        assertEquals(tooLarge, client(max = line.length - 1L).callTool("a", "{}"))
     }
 
     @Test fun cancellingCallerClosesConnection() = runBlocking {

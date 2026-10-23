@@ -140,6 +140,14 @@ class OpenAiCompatClientTest {
         assertTrue(m, m.contains("502"))
     }
 
+    @Test fun overLongSseLineIsOtherErrorNotOom() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+            .setBody("data: " + "x".repeat((SseReader.DEFAULT_MAX_LINE_BYTES + 1024).toInt())))
+        val e = try { runBlocking { client().stream(req()).toList() }; null } catch (e: LlmException) { e }
+        assertEquals(LlmErrorKind.OTHER, e!!.kind)
+        assertEquals("応答が大きすぎます", e.message)
+    }
+
     @Test fun connectionDropIsNetwork() {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
         assertEquals(LlmErrorKind.NETWORK, errorKind { client().stream(req()).toList() })

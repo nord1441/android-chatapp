@@ -38,6 +38,8 @@ internal fun streamCall(
                 val src = response.body?.source() ?: throw LlmException(LlmErrorKind.OTHER, "空のレスポンス")
                 readBody(src) { send(it) }
             }
+        } catch (_: SseLimitExceededException) {
+            throw LlmException(LlmErrorKind.OTHER, "応答が大きすぎます")
         } catch (e: IOException) {
             if (call.isCanceled()) throw CancellationException("cancelled")
             throw LlmErrors.network(e)

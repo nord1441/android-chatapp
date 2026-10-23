@@ -23,6 +23,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import uk.nordtek.characterchat.llm.SseLimitExceededException
 import uk.nordtek.characterchat.llm.SseReader
 import uk.nordtek.characterchat.llm.ToolDef
 import java.io.IOException
@@ -39,6 +40,8 @@ interface McpAuthProvider {
 /** Failure of an MCP exchange. Messages never contain header values or request bodies. */
 open class McpException(message: String) : Exception(message)
 class McpUnauthorizedException : McpException("認証が必要です")
+/** A response exceeded the configured size limit. */
+class McpResponseTooLargeException : McpException("サーバーの応答が大きすぎます")
 private class McpNotFoundException : McpException("HTTP 404")
 
 /**
@@ -50,6 +53,8 @@ open class McpClient(
     private val server: McpServer,
     private val http: OkHttpClient,
     private val auth: McpAuthProvider,
+    /** Byte cap for a JSON body, one SSE line, and the whole SSE stream of one response. */
+    private val maxResponseBytes: Long = DEFAULT_MAX_RESPONSE_BYTES,
 ) {
     private sealed interface Raw {
         data object Unauthorized : Raw
@@ -131,6 +136,8 @@ open class McpClient(
             ToolResult(text, (result["isError"] as? JsonPrimitive)?.booleanOrNull == true)
         } catch (e: CancellationException) {
             throw e
+        } catch (_: McpResponseTooLargeException) {
+            ToolResult("サーバーの応答が大きすぎます", true)
         } catch (_: McpUnauthorizedException) {
             ToolResult("認証が必要です。設定からログインし直してください", true)
         } catch (e: McpException) {
@@ -244,11 +251,16 @@ open class McpClient(
         if (expectId == null) return Raw.Ok(null, sid)
         val rbody = resp.body ?: throw McpException("空のレスポンス")
         val message: JsonObject? = if (rbody.contentType()?.subtype == "event-stream") {
-            SseReader.dataLines(rbody.source()).mapNotNull { parseObject(it) }.firstOrNull { isResponseFor(it, expectId) }
+            try {
+                SseReader.dataLines(rbody.source(), maxResponseBytes, maxResponseBytes * 2) // total cap: 2x the line cap
+                    .mapNotNull { parseObject(it) }.firstOrNull { isResponseFor(it, expectId) }
+            } catch (_: SseLimitExceededException) {
+                throw McpResponseTooLargeException()
+            }
         } else {
             val src = rbody.source()
-            src.request(MAX_BODY_BYTES + 1)
-            if (src.buffer.size > MAX_BODY_BYTES) throw McpException("応答が大きすぎます")
+            src.request(maxResponseBytes + 1)
+            if (src.buffer.size > maxResponseBytes) throw McpResponseTooLargeException()
             parseObject(src.readUtf8())?.takeIf { isResponseFor(it, expectId) }
         }
         return Raw.Ok(message ?: throw McpException("不正な応答"), sid)
@@ -269,7 +281,7 @@ open class McpClient(
         const val CLIENT_VERSION = "1.0"
         const val MAX_PAGES = 20
         const val MAX_ERROR_CHARS = 300
-        const val MAX_BODY_BYTES = 8L * 1024 * 1024
+        const val DEFAULT_MAX_RESPONSE_BYTES = 8L * 1024 * 1024
         const val DEFAULT_SCHEMA = """{"type":"object"}"""
         val JSON = "application/json".toMediaType()
     }
