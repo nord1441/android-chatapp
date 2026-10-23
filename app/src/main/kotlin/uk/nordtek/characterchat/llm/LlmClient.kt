@@ -41,6 +41,8 @@ internal object LlmErrors {
         val detail = raw?.let(::extractMessage)?.take(MAX_SERVER_MESSAGE)?.takeIf { it.isNotBlank() }
         val kind = when (code) {
             401, 403 -> LlmErrorKind.INVALID_KEY
+            // Gemini reports an invalid API key as HTTP 400 INVALID_ARGUMENT / API_KEY_INVALID
+            400 -> if (raw != null && (raw.contains("API_KEY_INVALID") || raw.contains("API key not valid"))) LlmErrorKind.INVALID_KEY else LlmErrorKind.OTHER
             429 -> LlmErrorKind.RATE_LIMIT
             else -> LlmErrorKind.OTHER
         }
