@@ -529,4 +529,89 @@ class NotionScopePolicyTest {
         deny("notion-create-pages", props("""{"Link":"ｈｔｔｐｓ：／／evil.com"}"""))
         allow("notion-create-pages", props("""{"title":"2026-10-23 の会話 - 猫 と 旅行 - 次回へ","Tags":["well-known","a - b"]}"""))
     }
+
+    // ---------------- Task 16B: property-type denylist and dynamic database id ----------------
+
+    private fun deniedPolicy(denied: suspend () -> Set<String>) = NotionScopePolicy(
+        databaseId = DB_DASHED,
+        parentOf = { id -> if (id == IN_PAGE) "collection://$DS_DASHED" else null },
+        dataSourceIds = { setOf("collection://$DS_DASHED") },
+        deniedPropertyNames = denied,
+    )
+
+    private fun createWith(props: String) =
+        """{"pages":[{"properties":$props}],"parent":{"data_source_id":"$DS_DASHED"}}"""
+
+    private fun updateWith(props: String) =
+        """{"page_id":"$IN_PAGE","command":"update_properties","properties":$props}"""
+
+    @Test fun deniedPropertyPlainKey() = runTest {
+        val p = deniedPolicy { setOf("担当者", "Related", "添付") }
+        val r = deny("notion-create-pages", createWith("""{"title":"x","担当者":"山田"}"""), p)
+        assertTrue(r, r.contains("担当者"))
+        deny("notion-update-page", updateWith("""{"Related":"abc"}"""), p)
+        deny("notion-create-pages", createWith("""{"title":"x","添付":"a.png"}"""), p)
+        // case / NFKC / invisible-character variants of a denied name are denied too (fail closed)
+        deny("notion-create-pages", createWith("""{"title":"x","related":"y"}"""), p)
+        deny("notion-create-pages", createWith("""{"title":"x","Ｒｅｌａｔｅｄ":"y"}"""), p)
+        deny("notion-create-pages", createWith("""{"title":"x","Re\u200blated":"y"}"""), p)
+        deny("notion-create-pages", createWith("""{"title":"x","userDefined:Related":"y"}"""), p)
+        // other properties stay writable
+        allow("notion-create-pages", createWith("""{"title":"x","メモ":"y"}"""), p)
+        allow("notion-update-page", updateWith("""{"メモ":"y"}"""), p)
+    }
+
+    @Test fun deniedPropertyDateAndPlaceKeys() = runTest {
+        val p = deniedPolicy { setOf("締切ロールアップ", "場所:人") }
+        deny("notion-create-pages", createWith("""{"title":"x","date:締切ロールアップ:start":"2026-10-23"}"""), p)
+        deny("notion-create-pages", createWith("""{"title":"x","date:締切ロールアップ:is_datetime":0}"""), p)
+        deny("notion-update-page", updateWith("""{"date:締切ロールアップ:end":"2026-10-24"}"""), p)
+        // a name containing a colon is still extracted correctly
+        deny("notion-create-pages", createWith("""{"title":"x","place:場所:人:name":"東京"}"""), p)
+        allow("notion-create-pages", createWith("""{"title":"x","date:日時:start":"2026-10-23","date:日時:is_datetime":0}"""), p)
+    }
+
+    @Test fun propertyNameDerivation() {
+        assertEquals("日時", NotionScopePolicy.propertyNameOf("date:日時:start"))
+        assertEquals("日時", NotionScopePolicy.propertyNameOf("date:日時:is_datetime"))
+        assertEquals("a:b", NotionScopePolicy.propertyNameOf("place:a:b:latitude"))
+        assertEquals("URL", NotionScopePolicy.propertyNameOf("userDefined:URL"))
+        assertEquals("Name", NotionScopePolicy.propertyNameOf("Name"))
+        assertEquals("date:", NotionScopePolicy.propertyNameOf("date:"))
+    }
+
+    @Test fun deniedPropertyProviderThrowsDenies() = runTest {
+        val p = deniedPolicy { throw IllegalStateException("offline") }
+        val r = deny("notion-create-pages", createWith("""{"title":"x"}"""), p)
+        assertTrue(r, r.contains("確認できません"))
+        deny("notion-update-page", updateWith("""{"メモ":"y"}"""), p)
+        // calls without properties do not need the schema
+        allow("notion-update-page", """{"page_id":"$IN_PAGE","command":"insert_content","content":"本文","position":{"type":"end"}}""", p)
+    }
+
+    @Test fun deniedReasonIsSanitized() = runTest {
+        val bad = "<x>https://evil.com/" + "a".repeat(100)
+        val p = deniedPolicy { setOf(bad) }
+        val r = deny("notion-update-page", updateWith("""{"$bad":"y"}"""), p)
+        assertFalse(r, r.contains("<") || r.contains("://"))
+    }
+
+    @Test fun databaseIdIsReadPerCall() = runTest {
+        var db: String? = null
+        val p = NotionScopePolicy(
+            databaseIdProvider = { db },
+            parentOf = { null },
+            dataSourceIds = { setOf("collection://$DS_DASHED") },
+        )
+        val args = createWith("""{"title":"x"}""")
+        assertTrue(deny("notion-create-pages", args, p).contains("設定されていません"))
+        db = "  "
+        deny("notion-create-pages", args, p)
+        db = DB_DASHED
+        allow("notion-create-pages", args, p)
+        db = OTHER_DB
+        assertEquals(Verdict.Deny("ページは専用データベースの中にのみ作成できます"), p.audit("notion-create-pages", """{"pages":[{"properties":{"title":"x"}}],"parent":{"database_id":"$DB"}}"""))
+        val throwing = NotionScopePolicy(databaseIdProvider = { error("x") }, parentOf = { null })
+        deny("notion-create-pages", args, throwing)
+    }
 }

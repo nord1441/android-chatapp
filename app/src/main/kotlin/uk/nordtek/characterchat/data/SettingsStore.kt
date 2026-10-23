@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 import uk.nordtek.characterchat.background.BackgroundType
@@ -49,6 +50,13 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { if (id == null) it.remove(NOTION_DB) else it[NOTION_DB] = id }
     }
 
+    /** Cached schema of the dedicated Notion database (JSON owned by memory.SettingsDatabaseInfoStore). */
+    suspend fun notionDatabaseInfoJson(): String? = data.first()[NOTION_DB_INFO]
+
+    suspend fun setNotionDatabaseInfoJson(json: String?) {
+        ds.edit { if (json == null) it.remove(NOTION_DB_INFO) else it[NOTION_DB_INFO] = json }
+    }
+
     val background: Flow<BackgroundSetting?> = data.map { p ->
         p[BG_PATH]?.let { path ->
             val type = p[BG_TYPE]?.let { n -> BackgroundType.values().firstOrNull { it.name == n } } ?: BackgroundType.IMAGE
@@ -67,6 +75,7 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val PROVIDER = stringPreferencesKey("llm.provider")
         val MODEL = stringPreferencesKey("llm.model")
         val NOTION_DB = stringPreferencesKey("notion.databaseId")
+        val NOTION_DB_INFO = stringPreferencesKey("notion.databaseInfo")
         val BG_PATH = stringPreferencesKey("background.path")
         val BG_TYPE = stringPreferencesKey("background.type")
     }

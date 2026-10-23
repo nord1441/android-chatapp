@@ -28,12 +28,20 @@ sealed interface Verdict {
  * ids (`collection://<uuid>` or bare uuid).
  */
 class NotionScopePolicy(
-    databaseId: String,
+    private val databaseIdProvider: suspend () -> String?,
     private val parentOf: suspend (pageId: String) -> String?,
     private val dataSourceIds: suspend () -> Set<String> = { emptySet() },
     private val isKnownInScope: suspend (pageId: String) -> Boolean = { false },
+    private val deniedPropertyNames: suspend () -> Set<String> = { emptySet() },
 ) {
-    private val dbId: String? = NotionIds.normalize(databaseId)
+    /** Fixed dedicated database (the Task 15 form). */
+    constructor(
+        databaseId: String,
+        parentOf: suspend (pageId: String) -> String?,
+        dataSourceIds: suspend () -> Set<String> = { emptySet() },
+        isKnownInScope: suspend (pageId: String) -> Boolean = { false },
+        deniedPropertyNames: suspend () -> Set<String> = { emptySet() },
+    ) : this({ databaseId }, parentOf, dataSourceIds, isKnownInScope, deniedPropertyNames)
 
     fun isExposed(toolName: String): Boolean = toolName in EXPOSED
 
@@ -49,7 +57,8 @@ class NotionScopePolicy(
 
     private suspend fun auditUnchecked(toolName: String, argsJson: String): Verdict {
         if (!isExposed(toolName)) return Verdict.Deny("このツールは使用できません（${safe(toolName)}）")
-        val db = dbId ?: return Verdict.Deny("専用データベースが設定されていません")
+        // Read per call: the user can change (or clear) the dedicated database at any time.
+        val db = databaseIdProvider()?.let { NotionIds.normalize(it) } ?: return Verdict.Deny("専用データベースが設定されていません")
         if (argsJson.length > MAX_ARGS_CHARS || nestingDepth(argsJson) > MAX_DEPTH) return Verdict.Deny(BAD_ARGS)
         val args = try {
             Json.parseToJsonElement(argsJson) as? JsonObject
@@ -140,7 +149,7 @@ class NotionScopePolicy(
         return Verdict.Allow(JsonObject(args + ("parent" to canonical)).toString())
     }
 
-    private fun checkNewPage(el: JsonElement): Verdict? {
+    private suspend fun checkNewPage(el: JsonElement): Verdict? {
         val page = el as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
         if ("template_id" in page) return Verdict.Deny("テンプレートは使用できません")
         if ("is_skill" in page && (page["is_skill"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull != false) {
@@ -203,17 +212,36 @@ class NotionScopePolicy(
         null
     }
 
-    private fun checkProperties(el: JsonElement?): Verdict? {
+    private suspend fun checkProperties(el: JsonElement?): Verdict? {
         val props = el as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
         if (props.keys.any { PARENT_LIKE.matches(it) }) return Verdict.Deny("親の変更は許可されていません")
         for (v in props.values) checkPropertyValue(v)?.let { return it }
+        if (props.isNotEmpty()) checkPropertyNames(props.keys)?.let { return it }
+        return null
+    }
+
+    /**
+     * People / files / relation / rollup properties of the dedicated DB (from its schema) may not be written by the
+     * LLM. A key names its property directly or through the expanded forms `date:NAME:start|end|is_datetime`,
+     * `place:NAME:…` and `userDefined:NAME`. If the denied set cannot be determined, deny (fail closed).
+     */
+    private suspend fun checkPropertyNames(keys: Set<String>): Verdict? {
+        val denied = guarded { deniedPropertyNames() }?.map(::propertyKey)?.toSet()
+            ?: return Verdict.Deny("プロパティの種類を確認できません")
+        if (denied.isEmpty()) return null
+        for (key in keys) {
+            val name = propertyNameOf(key)
+            if (propertyKey(key) in denied || propertyKey(name) in denied) {
+                return Verdict.Deny("このプロパティは変更できません（${safe(name).take(20)}）")
+            }
+        }
         return null
     }
 
     /**
      * Property values: every string goes through [NotionMarkup]; strings or array elements that look like
      * Notion ids, URLs or `scheme://` references (relation / person / link-to-outside attempts) are denied.
-     * Property NAMES are not checked against the DB schema here (Task 16).
+     * Property NAMES are checked separately against [deniedPropertyNames] (Task 16B).
      */
     private fun checkPropertyValue(el: JsonElement): Verdict? = when (el) {
         is JsonObject -> el.values.firstNotNullOfOrNull(::checkPropertyValue)
@@ -332,6 +360,20 @@ class NotionScopePolicy(
             }
             return prev != 0x200D
         }
+
+        private val EXPANDED_KEY = Regex("(?:date|place):(.+):[A-Za-z_]+", RegexOption.IGNORE_CASE)
+        private val USER_DEFINED = Regex("userDefined:(.+)", RegexOption.IGNORE_CASE)
+
+        /** The property NAME a `properties` key addresses (`date:NAME:start` -> `NAME`, `userDefined:NAME` -> `NAME`). */
+        internal fun propertyNameOf(key: String): String {
+            EXPANDED_KEY.matchEntire(key)?.let { return it.groupValues[1] }
+            USER_DEFINED.matchEntire(key)?.let { return it.groupValues[1] }
+            return key
+        }
+
+        /** Comparison form of a property name: NFKC, invisible characters dropped, trimmed, case-folded (fail closed). */
+        private fun propertyKey(name: String): String =
+            NotionMarkup.normalized(name).trim().lowercase()
 
         /** Echo-safe fragment of untrusted text: word characters only, at most 60 chars. */
         internal fun safe(s: String): String =
