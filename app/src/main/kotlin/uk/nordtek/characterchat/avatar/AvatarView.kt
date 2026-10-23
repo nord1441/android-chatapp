@@ -18,7 +18,7 @@ import uk.nordtek.characterchat.background.BackgroundType
  * (and physics/video are paused) while the UI is not visible. Rendering is considered
  * "started" until [onHostStop] is called, so a host that never calls either still renders.
  */
-class AvatarView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
+class AvatarView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, AvatarPort {
 
     /** Called on the main thread after each model/motion load. 0 = ok, negative = failure code. */
     var onLoadResult: ((model: Int, motion: Int) -> Unit)? = null
@@ -49,16 +49,16 @@ class AvatarView(context: Context) : SurfaceView(context), SurfaceHolder.Callbac
     }
 
     // Morph/action commands are transient: dropped (not replayed) if there is no surface yet.
-    fun setMorph(name: String, weight: Float, fade: Float) {
+    override fun setMorph(name: String, weight: Float, fade: Float) {
         thread?.setMorph(name, weight, fade)
     }
 
-    fun clearMorphs(fade: Float) {
+    override fun clearMorphs(fade: Float) {
         thread?.clearMorphs(fade)
     }
 
-    fun playAction(vmdPath: String, fade: Float) {
-        thread?.playAction(vmdPath, fade)
+    override fun playAction(vmd: String, fade: Float) {
+        thread?.playAction(vmd, fade)
     }
 
     fun onHostStart() {
