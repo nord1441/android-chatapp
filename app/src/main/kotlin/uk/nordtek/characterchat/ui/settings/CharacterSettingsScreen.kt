@@ -59,11 +59,13 @@ fun CharacterSettingsScreen(
     modifier: Modifier = Modifier,
     /** Tells the chat screen's view model to switch (it also persists the choice). */
     onCharacterSelected: (Long) -> Unit = {},
+    /** Opens the editor for a new character first; closing it then leaves this screen ([onBack]) instead of showing the list. */
+    startWithNew: Boolean = false,
 ) {
     // null = list, 0 = new character, otherwise the id being edited
-    var editing by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editing by rememberSaveable { mutableStateOf<Long?>(if (startWithNew) 0L else null) }
     val holder: EditorStoreHolder = viewModel()
-    val close = { holder.reset(); editing = null }
+    val close = { holder.reset(); if (startWithNew) onBack() else editing = null }
     val id = editing
     if (id == null) {
         CharacterListScreen(container, onBack, onCharacterSelected, onNew = { editing = 0L }, onEdit = { editing = it }, modifier = modifier)

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -87,7 +88,23 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         }
     }
 
+    /** First-run checklist finished (or postponed after consent). Missing, corrupt or wrongly typed = false. */
+    val onboardingDone: Flow<Boolean> = data.map { p -> try { p[ONBOARDING_DONE] ?: false } catch (_: ClassCastException) { false } }
+
+    suspend fun setOnboardingDone(done: Boolean) {
+        ds.edit { it[ONBOARDING_DONE] = done }
+    }
+
+    /** Epoch millis when the one-time data notice was accepted; null = not accepted (or unreadable). */
+    val consentAcceptedAt: Flow<Long?> = data.map { p -> try { p[CONSENT_AT] } catch (_: ClassCastException) { null } }
+
+    suspend fun setConsentAcceptedAt(epochMillis: Long) {
+        ds.edit { it[CONSENT_AT] = epochMillis }
+    }
+
     private companion object {
+        val ONBOARDING_DONE = booleanPreferencesKey("onboarding.done")
+        val CONSENT_AT = longPreferencesKey("consent.acceptedAt")
         fun providerModelKey(p: Provider) = stringPreferencesKey("llm.model.${p.name}")
         val PROVIDER = stringPreferencesKey("llm.provider")
         val MODEL = stringPreferencesKey("llm.model")

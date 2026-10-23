@@ -556,6 +556,22 @@ class AppContainer(
         override suspend fun reset() = resetBackground()
     }
 
+    /** First-run checklist: consent / done flags in the settings, and the live status of each step. */
+    fun onboardingPort(): uk.nordtek.characterchat.ui.onboarding.OnboardingPort = object : uk.nordtek.characterchat.ui.onboarding.OnboardingPort {
+        override val consentAcceptedAt: Flow<Long?> get() = settings.consentAcceptedAt
+        override suspend fun acceptConsent(at: Instant) = settings.setConsentAcceptedAt(at.toEpochMilli())
+        override suspend fun markDone() = settings.setOnboardingDone(true)
+        override suspend fun status(): uk.nordtek.characterchat.ui.onboarding.OnboardingStatus {
+            val character = try { characters.observeAll().first().any { !it.modelPmx.isNullOrBlank() } } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            val llm = try { llmChoices.first().isNotEmpty() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            val notion = try {
+                val server = NotionServers.chooseNotionServer(servers.first())
+                server != null && !settings.notionDatabaseId.first().isNullOrBlank() && isMcpLoggedIn(server)
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            return uk.nordtek.characterchat.ui.onboarding.OnboardingStatus(character, llm, notion)
+        }
+    }
+
     fun licensesPort(): LicensesPort = object : LicensesPort {
         override suspend fun appVersion(): String? = withContext(dispatchers.io) {
             try { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName } catch (_: Exception) { null }

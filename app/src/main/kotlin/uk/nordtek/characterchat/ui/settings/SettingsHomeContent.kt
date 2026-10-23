@@ -19,9 +19,21 @@ import uk.nordtek.characterchat.R
 
 /** The settings list. Stateless: [onOpen] receives the tapped route. */
 @Composable
-fun SettingsHomeContent(onOpen: (SettingsRoute) -> Unit, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun SettingsHomeContent(
+    onOpen: (SettingsRoute) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenGuide: () -> Unit = {},
+) {
     SettingsScaffold(stringResource(R.string.settings_title), onBack, modifier) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clickable(onClickLabel = null, onClick = onOpenGuide)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { Text(stringResource(R.string.settings_item_guide)) }
+            HorizontalDivider()
             SettingsRoute.entries.filter { it != SettingsRoute.Home }.forEach { r ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)

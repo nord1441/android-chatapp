@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.AvatarController
 import uk.nordtek.characterchat.avatar.AvatarPort
 import uk.nordtek.characterchat.avatar.Emotion
@@ -394,21 +395,29 @@ class ChatViewModel(
         inAppScope { deps.settings.setLlmSelection(selection) }
     }
 
-    /** Explicitly resumes a past session: its character and messages; the next send skips the idle-gap rule. */
+    /** Explicitly resumes a past session (fire and forget; use [resumeSession] to learn the outcome). */
     fun resume(sessionId: Long) {
-        launch {
-            initJob.join()
-            val row = runCatchingNonCancel { chats.resume(sessionId, clock.instant()) } ?: return@launch
-            val c = runCatchingNonCancel { deps.characters.get(row.characterId) } ?: return@launch
-            resetConversation()
-            if (_state.value.character != c) {
-                setCharacter(c)
-                persistCharacter(c.id)
-            }
-            session.value = row.id
-            skipGapOnce = true
-            _state.update { it.copy(sessionId = row.id) }
+        launch { resumeSession(sessionId) }
+    }
+
+    /**
+     * Resumes a past session: its character and messages; the next send skips the idle-gap rule. Returns false (and
+     * changes nothing) when the session is gone or deleted, or its character no longer exists.
+     */
+    suspend fun resumeSession(sessionId: Long): Boolean = withContext(dispatcher) {
+        initJob.join()
+        val live = runCatchingNonCancel { chats.liveSession(sessionId) } ?: return@withContext false
+        val c = runCatchingNonCancel { deps.characters.get(live.characterId) } ?: return@withContext false
+        val row = runCatchingNonCancel { chats.resume(sessionId, clock.instant()) } ?: return@withContext false
+        resetConversation()
+        if (_state.value.character != c) {
+            setCharacter(c)
+            persistCharacter(c.id)
         }
+        session.value = row.id
+        skipGapOnce = true
+        _state.update { it.copy(sessionId = row.id) }
+        true
     }
 
     fun deleteSession(id: Long) {

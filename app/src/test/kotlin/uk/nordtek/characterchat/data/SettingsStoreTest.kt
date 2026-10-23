@@ -97,4 +97,27 @@ class SettingsStoreTest {
         store.setNotionDatabaseId("db")
         assertEquals(7L, store.selectedCharacterId.first())
     }
+
+    @Test fun onboardingFlagsDefaultToFalseAndNull() = runBlocking {
+        assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
+    }
+
+    @Test fun onboardingFlagsPersist() = runBlocking {
+        store.setConsentAcceptedAt(1_700_000_000_000L); store.setOnboardingDone(true)
+        assertEquals(1_700_000_000_000L, store.consentAcceptedAt.first()); assertTrue(store.onboardingDone.first())
+        val reopened = SettingsStore(ds)
+        assertTrue(reopened.onboardingDone.first())
+        store.setOnboardingDone(false)
+        assertFalse(store.onboardingDone.first())
+    }
+
+    @Test fun corruptFileMeansOnboardingNotDone() = runBlocking {
+        dsFile.writeBytes(ByteArray(64) { (it * 5 + 1).toByte() })
+        assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
+    }
+
+    @Test fun wrongTypedValuesFallBackToDefaults() = runBlocking {
+        ds.edit { it[stringPreferencesKey("onboarding.done")] = "yes"; it[stringPreferencesKey("consent.acceptedAt")] = "x" }
+        assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
+    }
 }

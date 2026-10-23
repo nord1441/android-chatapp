@@ -28,16 +28,25 @@ fun SettingsHomeScreen(
     modifier: Modifier = Modifier,
     /** The chat's view model switches to the character chosen in the character list. */
     onCharacterSelected: (Long) -> Unit = {},
+    /** Re-opens the first-run checklist. */
+    onOpenGuide: () -> Unit = {},
+    /**
+     * Deep link from the onboarding checklist: start inside this sub-screen and leave settings ([onBack]) instead of
+     * showing the list when it is closed.
+     */
+    entry: SettingsRoute? = null,
+    /** With [entry] = Characters: open the editor for a new character right away. */
+    newCharacter: Boolean = false,
 ) {
-    var route by rememberSaveable { mutableStateOf(SettingsRoute.Home) }
-    val toHome = { route = SettingsRoute.Home }
+    var route by rememberSaveable { mutableStateOf(entry ?: SettingsRoute.Home) }
+    val toHome = { if (entry != null) onBack() else route = SettingsRoute.Home }
     BackHandler(enabled = route != SettingsRoute.Home) { toHome() }
     when (route) {
-        SettingsRoute.Home -> SettingsHomeContent(onOpen = { route = it }, onBack = onBack, modifier = modifier)
+        SettingsRoute.Home -> SettingsHomeContent(onOpen = { route = it }, onBack = onBack, onOpenGuide = onOpenGuide, modifier = modifier)
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
-        SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected)
+        SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected, startWithNew = entry == SettingsRoute.Characters && newCharacter)
         SettingsRoute.Background -> BackgroundSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Licenses -> LicensesScreen(container, onBack = toHome, modifier = modifier)
     }

@@ -286,4 +286,43 @@
     <string name="licenses_third_party_title">ネイティブライブラリ等</string>
     <string name="licenses_missing">ライセンス文書を読み込めませんでした</string>
     <string name="licenses_loading">読み込み中…</string>
+
+    <!-- Guide / onboarding -->
+    <string name="settings_item_guide">はじめに（ガイド）</string>
+    <string name="onboarding_title">はじめに</string>
+    <string name="onboarding_notice_title">データの扱いについて</string>
+    <string name="onboarding_notice">会話の内容は、選んだAIサービス（OpenAI / Sakana / Anthropic / Google）のサーバーに送信されます。Notionを使う場合は、要約がNotionに保存されます。APIキーはこの端末内で暗号化して保存され、開発者には送られません。モデルやモーションなどのデータはアプリに含まれていません。ご自身が利用できるものを取り込んでください。</string>
+    <string name="onboarding_consent_button">同意して始める</string>
+    <string name="onboarding_consent_done">同意済みです</string>
+    <string name="onboarding_steps_title">準備のチェックリスト</string>
+    <string name="onboarding_locked_hint">上の内容に同意すると、各項目を設定できます。</string>
+    <string name="onboarding_step_character">キャラクターを取り込む</string>
+    <string name="onboarding_step_character_desc">モデルやモーションを取り込んで、キャラクターを作ります。</string>
+    <string name="onboarding_step_llm">LLMのAPIキーを設定する</string>
+    <string name="onboarding_step_llm_desc">会話に使うAIサービスのAPIキーとモデルを選びます。</string>
+    <string name="onboarding_step_notion">Notionに接続する（任意）</string>
+    <string name="onboarding_step_notion_desc">会話の要約をNotionに記録します。つながなくてもチャットはできます。</string>
+    <string name="onboarding_optional_badge">任意</string>
+    <string name="onboarding_mark_done">✓ 完了</string>
+    <string name="onboarding_mark_todo">未完了</string>
+    <string name="onboarding_status_done">完了</string>
+    <string name="onboarding_status_todo">未完了</string>
+    <string name="onboarding_start">はじめる</string>
+    <string name="onboarding_later">あとで設定する</string>
+    <string name="onboarding_save_failed">保存できませんでした。もう一度お試しください。</string>
+
+    <!-- Past conversations -->
+    <string name="sessions_new">新しい会話</string>
+    <string name="sessions_empty">まだ会話がありません</string>
+    <string name="sessions_untitled">（無題）</string>
+    <string name="sessions_character_deleted">（削除されたキャラクター）</string>
+    <string name="sessions_cannot_resume">キャラクターが削除されているため、この会話は再開できません。</string>
+    <string name="sessions_dates">開始 %1$s ・ 最終 %2$s</string>
+    <string name="sessions_current">表示中の会話</string>
+    <string name="sessions_notion_recorded">Notion記録あり</string>
+    <string name="sessions_menu">%1$sの操作メニュー</string>
+    <string name="sessions_delete">削除</string>
+    <string name="sessions_cancel">キャンセル</string>
+    <string name="sessions_delete_confirm">この端末の会話履歴を削除します。Notionに記録したページは削除されません。</string>
+    <string name="sessions_resume_failed">この会話を再開できませんでした</string>
 </resources>

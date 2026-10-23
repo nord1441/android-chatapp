@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -488,6 +489,52 @@ class ChatViewModelTest {
         clock.now = t0.plus(Duration.ofMinutes(90))
         vm.sendAndWait("また後で")
         assertNotEquals(old.id, vm.uiState.value.sessionId)
+    }
+
+    @Test
+    fun resumeSessionReportsSuccess() {
+        saveCharacters(miku, rin)
+        val old = runBlocking { chats.startSession(rin.id, t0.minus(Duration.ofHours(5))) }
+        val vm = newVm()
+        var ok: Boolean? = null
+        val job = CoroutineScope(dispatcher).launch { ok = vm.resumeSession(old.id) }
+        awaitUntil { ok != null }
+        job.cancel()
+        assertEquals(true, ok)
+        assertEquals(old.id, vm.uiState.value.sessionId)
+    }
+
+    @Test
+    fun resumeSessionFailsForDeletedOrUnknownSessionsAndKeepsTheCurrentOne() {
+        saveCharacters(miku)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        val current = vm.uiState.value.sessionId!!
+        val gone = runBlocking { chats.startSession(miku.id, t0).also { chats.deleteLocal(it.id) } }
+        val results = mutableListOf<Boolean>()
+        val job = CoroutineScope(dispatcher).launch {
+            results += vm.resumeSession(gone.id)
+            results += vm.resumeSession(98765)
+        }
+        awaitUntil { results.size == 2 }
+        job.cancel()
+        assertEquals(listOf(false, false), results)
+        assertEquals(current, vm.uiState.value.sessionId)
+        assertEquals(1, messagesOf(current).count { it.role == "user" })
+    }
+
+    @Test
+    fun resumeSessionFailsWhenItsCharacterIsGone() {
+        saveCharacters(miku)
+        val orphan = runBlocking { chats.startSession(77, t0.minus(Duration.ofHours(1))) }
+        val vm = newVm()
+        var ok: Boolean? = null
+        val job = CoroutineScope(dispatcher).launch { ok = vm.resumeSession(orphan.id) }
+        awaitUntil { ok != null }
+        job.cancel()
+        assertEquals(false, ok)
+        assertNotEquals(orphan.id, vm.uiState.value.sessionId)
+        assertEquals(t0.minus(Duration.ofHours(1)), runBlocking { chats.get(orphan.id) }!!.lastActivityAt)
     }
 
     @Test
