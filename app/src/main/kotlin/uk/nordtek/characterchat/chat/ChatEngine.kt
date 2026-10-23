@@ -1,0 +1,149 @@
+package uk.nordtek.characterchat.chat
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import uk.nordtek.characterchat.avatar.Emotion
+import uk.nordtek.characterchat.character.Character
+import uk.nordtek.characterchat.llm.LlmClient
+import uk.nordtek.characterchat.llm.LlmErrorKind
+import uk.nordtek.characterchat.llm.LlmEvent
+import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmMessage
+import uk.nordtek.characterchat.llm.LlmRequest
+import uk.nordtek.characterchat.llm.ToolDef
+import uk.nordtek.characterchat.mcp.ToolHost
+import uk.nordtek.characterchat.mcp.ToolResult
+
+sealed interface ChatEvent {
+    data class EmotionDetected(val emotion: Emotion) : ChatEvent
+    data class Text(val delta: String) : ChatEvent
+    data class ToolRunning(val name: String) : ChatEvent
+    data class ToolFinished(val name: String, val isError: Boolean) : ChatEvent
+    data class TurnComplete(val assistantText: String, val emotion: Emotion) : ChatEvent
+    data class Failed(val error: LlmException) : ChatEvent
+}
+
+/**
+ * Runs one conversation turn: LLM streaming plus the tool-execution loop.
+ *
+ * Event contract: [ChatEvent.EmotionDetected] (at most once per turn) precedes the first
+ * [ChatEvent.Text]; text never contains the emotion tag; the flow ends with exactly one of
+ * [ChatEvent.TurnComplete] or [ChatEvent.Failed] and never throws (except cancellation).
+ *
+ * Emotion: every LLM round gets its own [EmotionTagStream], so a leading tag is stripped in
+ * any round, but only the first emotion of the turn is reported (a confirmed tag, or NEUTRAL
+ * when untagged text is shown first). Text written before a tool call is shown and is part of
+ * the turn's assistant text.
+ *
+ * Round cap: at most [MAX_ROUNDS] LLM calls per turn. If the last one still requests tools,
+ * they are not executed and the turn completes with the text shown so far (no extra notice).
+ *
+ * Nothing is persisted here; the caller persists from [ChatEvent.TurnComplete].
+ */
+class ChatEngine(
+    private val client: () -> LlmClient?,
+    private val tools: ToolHost,
+    private val historyTurns: Int = 20,
+    private val notionDatabaseId: () -> String? = { null },
+) {
+    init {
+        require(historyTurns >= 0) { "historyTurns must be >= 0" }
+    }
+
+    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent> = flow {
+        val llm = client() ?: throw LlmException(LlmErrorKind.INVALID_KEY, "APIキーが設定されていません")
+        val offered = if (llm.capabilities.tools) listToolsSafely() else emptyList()
+        val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty())
+        val messages = (trimHistory(history) + LlmMessage.User(userText)).toMutableList()
+        val turn = TurnState(this)
+
+        for (round in 1..MAX_ROUNDS) {
+            val tagStream = EmotionTagStream()
+            val roundText = StringBuilder()
+            val calls = mutableListOf<LlmEvent.ToolCall>()
+            llm.stream(LlmRequest(model, system, messages.toList(), offered)).collect { event ->
+                when (event) {
+                    is LlmEvent.TextDelta -> turn.show(tagStream.push(event.text), roundText, fromFinish = false)
+                    is LlmEvent.ToolCall -> calls += event
+                    is LlmEvent.Done -> Unit
+                }
+            }
+            turn.show(tagStream.finish(), roundText, fromFinish = true)
+
+            if (calls.isEmpty() || offered.isEmpty() || round == MAX_ROUNDS) break
+            messages += LlmMessage.Assistant(roundText.toString(), calls.toList())
+            for (call in calls) { // ids may repeat across rounds: results are paired per call, never via a map
+                emit(ChatEvent.ToolRunning(call.name))
+                val result = execute(call, offered)
+                emit(ChatEvent.ToolFinished(call.name, result.isError))
+                messages += LlmMessage.ToolResult(call.id, call.name, result.content, result.isError)
+            }
+        }
+        emit(ChatEvent.TurnComplete(turn.text.toString(), turn.emotion ?: Emotion.NEUTRAL))
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(ChatEvent.Failed(sanitize(e)))
+    }
+
+    private class TurnState(private val out: FlowCollector<ChatEvent>) {
+        val text = StringBuilder()
+        var emotion: Emotion? = null
+
+        suspend fun show(o: EmotionTagStream.Output, roundText: StringBuilder, fromFinish: Boolean) {
+            // finish() reports NEUTRAL even for an empty round; only count it when text comes with it
+            val candidate = o.emotion?.takeIf { !fromFinish || o.text.isNotEmpty() }
+            if (emotion == null && (candidate != null || o.text.isNotEmpty())) {
+                val e = candidate ?: Emotion.NEUTRAL
+                emotion = e
+                out.emit(ChatEvent.EmotionDetected(e))
+            }
+            if (o.text.isNotEmpty()) {
+                out.emit(ChatEvent.Text(o.text))
+                roundText.append(o.text)
+                text.append(o.text)
+            }
+        }
+    }
+
+    private suspend fun listToolsSafely(): List<ToolDef> = try {
+        tools.listTools()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        emptyList() // MCP trouble must not stop the chat: continue without tools
+    }
+
+    private suspend fun execute(call: LlmEvent.ToolCall, offered: List<ToolDef>): ToolResult {
+        if (offered.none { it.name == call.name }) return ToolResult("未知のツールです", isError = true)
+        if (!isJsonObject(call.argsJson)) return ToolResult("引数が不正です", isError = true)
+        return try {
+            tools.call(call.name, call.argsJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            ToolResult("ツールの実行に失敗しました", isError = true) // exception text may carry secrets
+        }
+    }
+
+    private fun isJsonObject(s: String): Boolean =
+        try { Json.parseToJsonElement(s) is JsonObject } catch (_: Exception) { false }
+
+    /** Keeps the last [historyTurns] turns; a turn starts at a User message, so orphans before the first User are dropped. */
+    private fun trimHistory(history: List<LlmMessage>): List<LlmMessage> {
+        val starts = history.indices.filter { history[it] is LlmMessage.User }
+        val from = starts.takeLast(historyTurns).firstOrNull() ?: return emptyList()
+        return history.subList(from, history.size)
+    }
+
+    private fun sanitize(e: Throwable): LlmException =
+        e as? LlmException ?: LlmException(LlmErrorKind.OTHER, "予期しないエラー") // never the original message/cause
+
+    companion object {
+        const val MAX_ROUNDS = 8
+    }
+}
