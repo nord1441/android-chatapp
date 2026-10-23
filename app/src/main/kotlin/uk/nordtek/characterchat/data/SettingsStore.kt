@@ -2,12 +2,16 @@ package uk.nordtek.characterchat.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import java.io.IOException
 import uk.nordtek.characterchat.background.BackgroundType
 
 enum class Provider { OPENAI, SAKANA, ANTHROPIC, GEMINI }
@@ -16,12 +20,20 @@ data class LlmSelection(val provider: Provider, val model: String)
 
 data class BackgroundSetting(val path: String, val type: BackgroundType)
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+/** A corrupt settings file is replaced by empty defaults. Shared by production and tests. */
+internal val settingsCorruptionHandler = ReplaceFileCorruptionHandler<Preferences> { emptyPreferences() }
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = settingsCorruptionHandler,
+)
 
 class SettingsStore(private val ds: DataStore<Preferences>) {
+    private val data: Flow<Preferences> = ds.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+
     constructor(context: Context) : this(context.applicationContext.settingsDataStore)
 
-    val llmSelection: Flow<LlmSelection?> = ds.data.map { p ->
+    val llmSelection: Flow<LlmSelection?> = data.map { p ->
         val provider = p[PROVIDER]?.let { n -> Provider.values().firstOrNull { it.name == n } }
         val model = p[MODEL]
         if (provider != null && model != null) LlmSelection(provider, model) else null
@@ -31,13 +43,13 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { it[PROVIDER] = s.provider.name; it[MODEL] = s.model }
     }
 
-    val notionDatabaseId: Flow<String?> = ds.data.map { it[NOTION_DB] }
+    val notionDatabaseId: Flow<String?> = data.map { it[NOTION_DB] }
 
     suspend fun setNotionDatabaseId(id: String?) {
         ds.edit { if (id == null) it.remove(NOTION_DB) else it[NOTION_DB] = id }
     }
 
-    val background: Flow<BackgroundSetting?> = ds.data.map { p ->
+    val background: Flow<BackgroundSetting?> = data.map { p ->
         p[BG_PATH]?.let { path ->
             val type = p[BG_TYPE]?.let { n -> BackgroundType.values().firstOrNull { it.name == n } } ?: BackgroundType.IMAGE
             BackgroundSetting(path, type)

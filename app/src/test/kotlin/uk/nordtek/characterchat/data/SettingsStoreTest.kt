@@ -24,9 +24,16 @@ class SettingsStoreTest {
     @Before fun setUp() {
         scope = CoroutineScope(Dispatchers.IO)
         dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }
-        ds = PreferenceDataStoreFactory.create(scope = scope, produceFile = { dsFile })
+        ds = PreferenceDataStoreFactory.create(corruptionHandler = settingsCorruptionHandler, scope = scope, produceFile = { dsFile })
         store = SettingsStore(ds)
     }
+    @Test fun corruptFileYieldsDefaults() = runBlocking {
+        dsFile.writeBytes(ByteArray(64) { (it * 7 + 3).toByte() })
+        assertNull(store.llmSelection.first()); assertNull(store.background.first())
+        store.setNotionDatabaseId("x")
+        assertEquals("x", store.notionDatabaseId.first())
+    }
+
     @After fun tearDown() { scope.cancel(); dsFile.delete() }
 
     @Test fun defaultsAreNull() = runBlocking {

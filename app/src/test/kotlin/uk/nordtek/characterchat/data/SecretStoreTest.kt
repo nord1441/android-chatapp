@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -14,17 +13,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** Test-only AES-GCM cipher with an in-memory key (AndroidKeyStore is unavailable on the JVM). */
-class TestAesGcmCipher(keyBytes: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) }) : SecretCipher {
+/** Test-only AES-GCM cipher with an in-memory key; the Cipher picks a random 12-byte IV, like the Keystore one. */
+class TestAesGcmCipher(keyBytes: ByteArray = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }) : SecretCipher {
     private val key = SecretKeySpec(keyBytes, "AES")
-    override fun encrypt(plain: ByteArray): ByteArray {
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv)) }
-        return iv + c.doFinal(plain)
+    override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(aad) }
+        check(c.iv.size == 12)
+        return c.iv + c.doFinal(plain)
     }
-    override fun decrypt(blob: ByteArray): ByteArray {
+    override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
+        require(blob.size > 12)
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12)))
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12))); updateAAD(aad)
         }
         return c.doFinal(blob, 12, blob.size - 12)
     }
@@ -91,5 +91,64 @@ class SecretStoreTest {
         store.put("k", secret)
         val other = EncryptedPrefsSecretStore(prefs, TestAesGcmCipher())
         assertNull(other.get("k"))
+    }
+
+    @Test fun movingCiphertextToAnotherNameFails() {
+        store.put("a", secret)
+        prefs.edit().putString("b", prefs.getString("a", null)).commit()
+        assertNull(store.get("b"))
+        assertEquals(secret, store.get("a"))
+    }
+
+    private fun storeWith(decrypt: (ByteArray) -> ByteArray): EncryptedPrefsSecretStore {
+        val real = TestAesGcmCipher()
+        return EncryptedPrefsSecretStore(prefs, object : SecretCipher {
+            override fun encrypt(plain: ByteArray, aad: ByteArray) = real.encrypt(plain, aad)
+            override fun decrypt(blob: ByteArray, aad: ByteArray) = decrypt(blob).let { real.decrypt(blob, aad) }
+        })
+    }
+
+    @Test fun authFailureRemovesEntry() {
+        val s = storeWith { throw javax.crypto.AEADBadTagException("bad") }
+        s.put("k", secret)
+        assertNull(s.get("k")); assertFalse(prefs.contains("k"))
+    }
+
+    @Test fun malformedBlobRemovesEntry() {
+        val s = storeWith { throw IllegalArgumentException("short") }
+        s.put("k", secret)
+        assertNull(s.get("k")); assertFalse(prefs.contains("k"))
+    }
+
+    @Test fun shortBlobRemovesEntry() {
+        prefs.edit().putString("k", java.util.Base64.getEncoder().encodeToString(ByteArray(5))).commit()
+        assertNull(store.get("k")); assertFalse(prefs.contains("k"))
+    }
+
+    @Test fun transientKeystoreFailureKeepsEntryAndRetrySucceeds() {
+        var fail = true
+        val s = storeWith { if (fail) throw java.security.ProviderException("Keystore operation failed") else it }
+        s.put("k", secret)
+        assertNull(s.get("k")); assertTrue(prefs.contains("k"))
+        fail = false
+        assertEquals(secret, s.get("k"))
+        fail = true
+        val s2 = storeWith { throw java.security.KeyStoreException("x") }
+        assertNull(s2.get("k")); assertTrue(prefs.contains("k"))
+    }
+
+    @Test fun keyLockCreatesKeyOnceUnderRace() {
+        val created = java.util.concurrent.atomic.AtomicInteger()
+        val stored = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val start = java.util.concurrent.CountDownLatch(1)
+        val results = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val threads = (1..8).map {
+            Thread {
+                start.await()
+                results += KeyLock.getOrCreate({ stored.get() }, { Thread.sleep(20); created.incrementAndGet(); "key".also { k -> stored.set(k) } })
+            }.also { it.start() }
+        }
+        start.countDown(); threads.forEach { it.join() }
+        assertEquals(1, created.get()); assertEquals(8, results.size)
     }
 }

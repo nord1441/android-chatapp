@@ -7,68 +7,94 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
-import java.security.SecureRandom
 import java.security.UnrecoverableKeyException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Stores small secrets (API keys, tokens). Keys are named e.g. `llm.key.<PROVIDER>`. */
+/**
+ * Stores small secrets (API keys, tokens). Keys are named e.g. `llm.key.<PROVIDER>`.
+ * [get] never throws (null = absent or unreadable). [put] may throw (e.g. KeyStoreException, ProviderException,
+ * GeneralSecurityException) if the Keystore is unavailable; callers (settings UI) must catch and report it.
+ */
 interface SecretStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
     fun remove(key: String)
 }
 
-/** Encrypts/decrypts opaque blobs. The blob is self-contained (IV included). */
+/** Encrypts/decrypts opaque blobs. The blob is self-contained (IV included); [aad] is authenticated but not stored. */
 interface SecretCipher {
-    fun encrypt(plain: ByteArray): ByteArray
-    /** Throws on tampered/invalid data or a missing key. */
-    fun decrypt(blob: ByteArray): ByteArray
+    fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray
+    /** Throws on tampered/invalid data, wrong [aad] or a missing key. */
+    fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray
 }
 
-/** Storage logic: ciphertext (Base64) in [prefs]. Any decrypt failure yields null and drops the entry. */
+/**
+ * Storage logic: ciphertext (Base64) in [prefs]; the entry name is bound as AAD so blobs can't be moved between names.
+ * An entry is deleted only when it is definitively unreadable (auth/format failure or lost key). Transient
+ * Keystore errors make [get] return null but keep the entry so a retry can succeed.
+ */
 class EncryptedPrefsSecretStore(private val prefs: SharedPreferences, private val cipher: SecretCipher) : SecretStore {
     override fun get(key: String): String? {
         val stored = prefs.getString(key, null) ?: return null
         return try {
-            String(cipher.decrypt(Base64.decode(stored, Base64.NO_WRAP)), Charsets.UTF_8)
-        } catch (_: Exception) {
-            prefs.edit().remove(key).apply()
+            String(cipher.decrypt(Base64.decode(stored, Base64.NO_WRAP), key.toByteArray(Charsets.UTF_8)), Charsets.UTF_8)
+        } catch (_: BadPaddingException) { // includes AEADBadTagException
+            drop(key)
+        } catch (_: IllegalArgumentException) { // bad Base64 / malformed blob
+            drop(key)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            drop(key)
+        } catch (_: UnrecoverableKeyException) {
+            drop(key)
+        } catch (_: Exception) { // transient Keystore failure: keep the entry
             null
         }
     }
 
+    private fun drop(key: String): String? { prefs.edit().remove(key).apply(); return null }
+
     override fun put(key: String, value: String) {
-        val blob = cipher.encrypt(value.toByteArray(Charsets.UTF_8))
+        val blob = cipher.encrypt(value.toByteArray(Charsets.UTF_8), key.toByteArray(Charsets.UTF_8))
         prefs.edit().putString(key, Base64.encodeToString(blob, Base64.NO_WRAP)).apply()
     }
 
     override fun remove(key: String) { prefs.edit().remove(key).apply() }
 }
 
+/** Process-wide lock serialising Keystore key creation/replacement (several store instances may exist). */
+internal object KeyLock {
+    fun <T> locked(block: () -> T): T = synchronized(this) { block() }
+    /** Returns the existing key, or creates it exactly once even under concurrent callers. */
+    fun <K : Any> getOrCreate(load: () -> K?, create: () -> K): K = locked { load() ?: create() }
+}
+
 /**
- * AES-256-GCM with a non-exportable Android Keystore key (no user authentication). Blob = 12-byte IV || ciphertext+tag.
- * If the key is permanently invalidated/unrecoverable it is regenerated; old ciphertext then fails to decrypt
- * (the store reports that as "no key stored").
+ * AES-256-GCM with a non-exportable Android Keystore key (no user authentication, randomized encryption required:
+ * the Cipher picks the IV). Blob = 12-byte IV || ciphertext+tag. If the key is permanently invalidated/unrecoverable
+ * it is regenerated; old ciphertext then fails to decrypt (the store reports that as "no key stored").
  */
 class KeystoreSecretCipher : SecretCipher {
-    override fun encrypt(plain: ByteArray): ByteArray {
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+    override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray {
         val c = Cipher.getInstance(TRANSFORM)
         try {
-            c.init(Cipher.ENCRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, iv))
+            c.init(Cipher.ENCRYPT_MODE, key())
         } catch (_: KeyPermanentlyInvalidatedException) {
-            c.init(Cipher.ENCRYPT_MODE, regenerate(), GCMParameterSpec(TAG_BITS, iv))
+            c.init(Cipher.ENCRYPT_MODE, regenerate())
         } catch (_: UnrecoverableKeyException) {
-            c.init(Cipher.ENCRYPT_MODE, regenerate(), GCMParameterSpec(TAG_BITS, iv))
+            c.init(Cipher.ENCRYPT_MODE, regenerate())
         }
+        c.updateAAD(aad)
+        val iv = c.iv
+        check(iv != null && iv.size == IV_BYTES) { "unexpected IV" }
         return iv + c.doFinal(plain)
     }
 
-    override fun decrypt(blob: ByteArray): ByteArray {
-        require(blob.size > IV_BYTES)
+    override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
+        require(blob.size > IV_BYTES) { "blob too short" }
         val c = Cipher.getInstance(TRANSFORM)
         try {
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob.copyOfRange(0, IV_BYTES)))
@@ -77,17 +103,18 @@ class KeystoreSecretCipher : SecretCipher {
         } catch (e: UnrecoverableKeyException) {
             regenerate(); throw e
         }
+        c.updateAAD(aad)
         return c.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
     }
 
-    private fun key(): SecretKey {
-        val ks = KeyStore.getInstance(PROVIDER).apply { load(null) }
-        return (ks.getKey(ALIAS, null) as? SecretKey) ?: generate()
-    }
+    private fun key(): SecretKey = KeyLock.getOrCreate(
+        load = { KeyStore.getInstance(PROVIDER).apply { load(null) }.getKey(ALIAS, null) as? SecretKey },
+        create = ::generate,
+    )
 
-    private fun regenerate(): SecretKey {
+    private fun regenerate(): SecretKey = KeyLock.locked {
         KeyStore.getInstance(PROVIDER).apply { load(null) }.deleteEntry(ALIAS)
-        return generate()
+        generate()
     }
 
     private fun generate(): SecretKey {
@@ -96,7 +123,6 @@ class KeystoreSecretCipher : SecretCipher {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setUserAuthenticationRequired(false)
-            .setRandomizedEncryptionRequired(false) // we supply our own random IV
             .build()
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).apply { init(spec) }.generateKey()
     }
