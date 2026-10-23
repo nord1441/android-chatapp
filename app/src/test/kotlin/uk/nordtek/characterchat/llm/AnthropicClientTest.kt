@@ -273,9 +273,22 @@ class AnthropicClientTest {
         server.enqueue(MockResponse().setBody("""{"data":[{"id":"a"},{"id":"b"}]}"""))
         assertEquals(listOf("a", "b"), client().listModels())
         val r = server.takeRequest()
-        assertEquals("/v1/models", r.path)
+        assertEquals("/v1/models?limit=1000", r.path)
         assertEquals("sk-ant-test", r.getHeader("x-api-key"))
         assertEquals("2023-06-01", r.getHeader("anthropic-version"))
+    }
+
+    @Test fun listModelsOrThrowMapsFailureKinds() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"invalid x-api-key"}}"""))
+        val e = runCatching { client().listModelsOrThrow() }.exceptionOrNull() as LlmException
+        assertEquals(LlmErrorKind.INVALID_KEY, e.kind)
+        val n = runCatching { AnthropicClient("k", http, "http://127.0.0.1:1").listModelsOrThrow() }.exceptionOrNull() as LlmException
+        assertEquals(LlmErrorKind.NETWORK, n.kind)
+        server.enqueue(MockResponse().setBody("not json"))
+        val o = runCatching { client().listModelsOrThrow() }.exceptionOrNull() as LlmException
+        assertEquals(LlmErrorKind.OTHER, o.kind)
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"a"}]}"""))
+        assertEquals(listOf("a"), client().listModelsOrThrow())
     }
 
     @Test fun listModelsEmptyOnFailure() = runBlocking {

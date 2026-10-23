@@ -67,3 +67,26 @@ internal suspend fun OkHttpClient.fetchText(request: Request): String? {
         })
     }
 }
+
+/**
+ * Like [fetchText] but failures are reported: a non-2xx status becomes [LlmErrors.fromResponse] and an I/O failure
+ * [LlmErrors.network] (neither contains request headers). Cancellation cancels the OkHttp call.
+ */
+internal suspend fun OkHttpClient.fetchTextOrThrow(request: Request): String {
+    val call = newCall(request)
+    return suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { cont.resumeWith(Result.failure(LlmErrors.network(e))) }
+            override fun onResponse(call: Call, response: Response) {
+                val result: Result<String> = response.use { r ->
+                    if (!r.isSuccessful) Result.failure(LlmErrors.fromResponse(r))
+                    else try { Result.success(r.body?.string().orEmpty()) } catch (e: IOException) { Result.failure(LlmErrors.network(e)) }
+                }
+                cont.resumeWith(result)
+            }
+        })
+    }
+}
+
+internal fun modelListUnreadable(cause: Throwable) = LlmException(LlmErrorKind.OTHER, "モデル一覧を読み取れませんでした", cause)

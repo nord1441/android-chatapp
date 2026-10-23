@@ -442,6 +442,12 @@ class GeminiClientTest {
         assertEquals(5, server.requestCount)
     }
 
+    @Test fun listModelsOrThrowReportsInvalidKey() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"status":"INVALID_ARGUMENT","message":"API key not valid"}}"""))
+        val e = runCatching { client().listModelsOrThrow() }.exceptionOrNull() as uk.nordtek.characterchat.llm.LlmException
+        assertEquals(LlmErrorKind.INVALID_KEY, e.kind)
+    }
+
     @Test fun listModelsEmptyOnFailure() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(500))
         assertEquals(emptyList<String>(), client().listModels())

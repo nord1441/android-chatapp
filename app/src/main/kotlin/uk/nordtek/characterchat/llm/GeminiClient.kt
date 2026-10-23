@@ -101,25 +101,34 @@ class GeminiClient(
 
     /** Lists models supporting `generateContent` (ids without the `models/` prefix); empty on any failure. */
     override suspend fun listModels(): List<String> = try {
+        listModelsOrThrow()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    override suspend fun listModelsOrThrow(): List<String> {
         val out = ArrayList<String>()
         var token: String? = null
         for (page in 0 until MAX_PAGES) {
             val url = base.toHttpUrl().newBuilder().addPathSegments("v1beta/models").addQueryParameter("pageSize", "1000")
                 .apply { token?.let { addQueryParameter("pageToken", it) } }.build()
-            val text = http.fetchText(newRequest(url).get().build()) ?: return emptyList()
-            val root = Json.parseToJsonElement(text).jsonObject
-            root["models"]!!.jsonArray.forEach { m ->
-                val o = m.jsonObject
-                val methods = (o["supportedGenerationMethods"] as? JsonArray)?.mapNotNull { it.str() }.orEmpty()
-                if ("generateContent" in methods) o["name"].str()?.let { out.add(it.removePrefix("models/")) }
+            val text = http.fetchTextOrThrow(newRequest(url).get().build())
+            try {
+                val root = Json.parseToJsonElement(text).jsonObject
+                root["models"]!!.jsonArray.forEach { m ->
+                    val o = m.jsonObject
+                    val methods = (o["supportedGenerationMethods"] as? JsonArray)?.mapNotNull { it.str() }.orEmpty()
+                    if ("generateContent" in methods) o["name"].str()?.let { out.add(it.removePrefix("models/")) }
+                }
+                token = root["nextPageToken"].str()?.takeIf { it.isNotEmpty() }
+            } catch (e: Exception) {
+                throw modelListUnreadable(e)
             }
-            token = root["nextPageToken"].str()?.takeIf { it.isNotEmpty() } ?: break
+            if (token == null) break
         }
-        out
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
+        return out
     }
 
     private fun buildBody(r: LlmRequest): JsonObject = buildJsonObject {

@@ -28,7 +28,11 @@ class LlmException(val kind: LlmErrorKind, message: String, cause: Throwable? = 
 interface LlmClient {
     val capabilities: LlmCapabilities
     fun stream(request: LlmRequest): Flow<LlmEvent>
+    /** Model ids; empty on any failure (the chat falls back to a typed model name). */
     suspend fun listModels(): List<String>
+
+    /** Like [listModels] but failures are thrown as [LlmException] (settings: connection test). Default = [listModels]. */
+    suspend fun listModelsOrThrow(): List<String> = listModels()
 }
 
 /** Shared HTTP-error to [LlmException] mapping for all provider clients. Never includes request headers. */

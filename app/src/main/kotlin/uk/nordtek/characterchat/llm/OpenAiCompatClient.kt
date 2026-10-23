@@ -96,14 +96,21 @@ class OpenAiCompatClient(
     }
 
     override suspend fun listModels(): List<String> = try {
-        val text = http.fetchText(newRequest("/v1/models").get().build())
-        if (text == null) emptyList()
-        else Json.parseToJsonElement(text).jsonObject["data"]!!.jsonArray
-            .mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+        listModelsOrThrow()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
         emptyList()
+    }
+
+    override suspend fun listModelsOrThrow(): List<String> {
+        val text = http.fetchTextOrThrow(newRequest("/v1/models").get().build())
+        return try {
+            Json.parseToJsonElement(text).jsonObject["data"]!!.jsonArray
+                .mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
+        } catch (e: Exception) {
+            throw modelListUnreadable(e)
+        }
     }
 
     private fun buildBody(r: LlmRequest): JsonObject = buildJsonObject {
