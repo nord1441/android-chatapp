@@ -1,0 +1,183 @@
+package uk.nordtek.characterchat.memory
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.chat.SessionRow
+import uk.nordtek.characterchat.data.PendingOpDao
+import uk.nordtek.characterchat.data.PendingOpEntity
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+enum class FlushResult { DONE, RETRY } // RETRY = something transient is left in the queue
+
+/**
+ * Long-term memory (spec §10): one Notion page per session, one summary bullet appended per turn, through a
+ * persistent queue so a failure never blocks the chat and ops are replayed in order.
+ *
+ * Design:
+ * - A session's first turn queues CREATE_PAGE (creates an EMPTY page) followed by a normal APPEND carrying the
+ *   first summary; every later turn queues one APPEND. The APPEND resolves its page id from the session row when
+ *   it runs (rows are only soft-deleted, so a locally deleted session's ops still complete).
+ * - Delivery is AT-LEAST-ONCE: if the process dies after Notion accepted an op but before its row is removed,
+ *   the op runs again (a duplicate bullet or page is possible; a lost one is not).
+ * - [flush] is serialized by a [Mutex]: a concurrent caller waits for the running pass and then runs its own
+ *   pass (usually finding nothing to do), so no op ever executes twice concurrently.
+ */
+class MemoryRecorder(
+    private val writer: NotionWriter,
+    private val summarizer: Summarizer,
+    private val chats: ChatRepository,
+    private val pending: PendingOpDao,
+    private val databaseId: () -> String?,
+    private val scheduler: FlushScheduler,
+    private val clock: Clock = Clock.systemUTC(),
+    private val zone: ZoneId = ZoneId.systemDefault(),
+) {
+    private val mutex = Mutex()
+
+    /**
+     * Records one finished turn. Never throws (except [CancellationException]). It suspends on the summarizer
+     * and, when the queue was empty, on one inline flush attempt, so callers launch it off the chat's path.
+     */
+    suspend fun onTurnComplete(
+        session: SessionRow, characterName: String, llmLabel: String, userText: String, assistantText: String, now: Instant,
+    ) {
+        try {
+            record(session, characterName, llmLabel, userText, assistantText, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Swallowed by contract: memory recording must never break the chat.
+        }
+    }
+
+    private suspend fun record(
+        session: SessionRow, characterName: String, llmLabel: String, userText: String, assistantText: String, now: Instant,
+    ) {
+        val db = databaseId()?.trim().takeUnless { it.isNullOrEmpty() } ?: return
+        val current = chats.get(session.id) ?: session // the caller's row may predate a page created by an earlier turn
+        val needsCreate = current.notionPageId == null && !pending.hasPendingCreate(session.id)
+        val summary = summarizer.summarize(userText, assistantText, wantTitle = needsCreate)
+        val text = summary?.text?.let(NotionText::summary)?.takeIf { it.isNotBlank() }
+            ?: fallbackSummary(userText, assistantText)
+        val created = clock.millis()
+        val ops = buildList {
+            if (needsCreate) {
+                val title = summary?.title?.let(NotionText::title)?.takeIf { it.isNotBlank() }
+                    ?: NotionText.title("$characterName ${TITLE_TIME.format(now.atZone(zone))}")
+                val payload = CreatePagePayload(
+                    databaseId = db, title = title, characterName = NotionText.title(characterName),
+                    llmLabel = NotionText.title(llmLabel), startedAt = current.startedAt.toEpochMilli(),
+                )
+                add(PendingOpEntity(sessionId = session.id, kind = PendingKind.CREATE_PAGE,
+                    payloadJson = JSON.encodeToString(payload), createdAt = created))
+            }
+            add(PendingOpEntity(sessionId = session.id, kind = PendingKind.APPEND,
+                payloadJson = JSON.encodeToString(AppendPayload(text, now.toEpochMilli())), createdAt = created))
+        }
+        val wasEmpty = pending.enqueue(ops)
+        schedule()
+        // Inline only when nothing older is queued, so this turn can never overtake earlier ops.
+        if (wasEmpty && flush() == FlushResult.RETRY) schedule() // re-arm in case a running worker ignored the KEEP enqueue
+    }
+
+    private fun schedule() {
+        try {
+            scheduler.schedule()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // WorkManager unavailable: the queue is persisted and the next turn / app start reschedules.
+        }
+    }
+
+    private fun fallbackSummary(userText: String, assistantText: String): String {
+        val raw = "ユーザー: ${userText.ellipsize(FALLBACK_PART)}\nキャラ: ${assistantText.ellipsize(FALLBACK_PART)}"
+        val n = NotionText.summary(raw)
+        return if (n.codePointCount(0, n.length) <= FALLBACK_MAX) n else n.substring(0, n.offsetByCodePoints(0, FALLBACK_MAX - 1)) + "…"
+    }
+
+    /** Runs PENDING ops in id order (see class doc). DONE when nothing PENDING is left that could still run. */
+    suspend fun flush(): FlushResult = mutex.withLock {
+        val blocked = HashSet<Long>() // sessions with a transient failure: their later ops wait (order kept)
+        val seen = HashSet<Long>()
+        while (true) {
+            // Re-read each step: ops enqueued meanwhile are picked up, and cascaded FAILED ops are never stale.
+            val op = pending.listPending().firstOrNull { it.sessionId !in blocked && it.id !in seen } ?: break
+            seen += op.id
+            if (!execute(op)) blocked += op.sessionId
+        }
+        if (blocked.isEmpty()) FlushResult.DONE else FlushResult.RETRY
+    }
+
+    /** False when the op stays PENDING after a transient failure (its session must stop for this pass). */
+    private suspend fun execute(op: PendingOpEntity): Boolean {
+        try {
+            when (op.kind) {
+                PendingKind.CREATE_PAGE -> {
+                    val p = decode<CreatePagePayload>(op)
+                    val id = writer.createSessionPage(p.databaseId, p.title, p.characterName, p.llmLabel, Instant.ofEpochMilli(p.startedAt))
+                    val pageId = NotionIds.normalize(id)
+                        ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "invalid page id")
+                    pending.completeCreatePage(op.id, op.sessionId, pageId, p.title)
+                }
+                PendingKind.APPEND -> {
+                    val p = decode<AppendPayload>(op)
+                    val pageId = chats.get(op.sessionId)?.notionPageId
+                        ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "page not created")
+                    writer.appendSummary(pageId, p.summaryText, Instant.ofEpochMilli(p.at))
+                    pending.delete(op.id)
+                }
+            }
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val attempts = op.attempts + 1
+            val error = errorText(e)
+            val permanent = (e as? NotionWriteException)?.kind == NotionWriteException.Kind.PERMANENT || attempts >= MAX_ATTEMPTS
+            if (!permanent) {
+                pending.updateState(op.id, PendingStatus.PENDING, attempts, error)
+                return false
+            }
+            pending.fail(op.id, op.sessionId, attempts, error, cascade = op.kind == PendingKind.CREATE_PAGE, cascadeError = DEPENDENT_ERROR)
+            return true
+        }
+    }
+
+    private inline fun <reified T> decode(op: PendingOpEntity): T = try {
+        JSON.decodeFromString<T>(op.payloadJson)
+    } catch (e: Exception) {
+        throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "corrupt payload", e)
+    }
+
+    fun pendingCount(): Flow<Int> = pending.observeCount()
+
+    fun failedOps(): Flow<List<PendingOpEntity>> = pending.observeFailed()
+
+    companion object {
+        const val MAX_ATTEMPTS = 8
+        private const val FALLBACK_PART = 120
+        private const val FALLBACK_MAX = 300
+        private const val ERROR_MAX = 160
+        private const val DEPENDENT_ERROR = "ページを作成できなかったため実行できません"
+        private val TITLE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        private val JSON = Json { ignoreUnknownKeys = true }
+
+        /** Short, inert error text. Messages of foreign exceptions are never stored (they may carry secrets). */
+        private fun errorText(e: Exception): String = when (e) {
+            is NotionWriteException -> NotionText.title("${e.kind}: ${e.message.orEmpty()}").take(ERROR_MAX)
+            else -> e.javaClass.simpleName.ifEmpty { "Exception" }.take(ERROR_MAX)
+        }
+
+        private fun String.ellipsize(max: Int): String =
+            if (codePointCount(0, length) <= max) this else substring(0, offsetByCodePoints(0, max)) + "…"
+    }
+}

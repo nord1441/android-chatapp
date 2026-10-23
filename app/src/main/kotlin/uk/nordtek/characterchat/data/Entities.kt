@@ -4,6 +4,8 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import uk.nordtek.characterchat.memory.PendingKind
+import uk.nordtek.characterchat.memory.PendingStatus
 
 @Entity(tableName = "characters")
 data class CharacterEntity(
@@ -61,4 +63,21 @@ data class McpServerEntity(
     val auth: String, // McpAuth name
     val enabled: Boolean,
     val disabledToolsJson: String, // JSON array of bare tool names
+)
+
+/**
+ * A queued Notion write (spec §10). [payloadJson] is self-contained (see memory/PendingOps.kt) except for the
+ * target page id of an APPEND, which is resolved from the session row at execution time. No foreign key:
+ * sessions are only ever soft-deleted, and a deleted session's ops must still complete.
+ */
+@Entity(tableName = "pending_ops", indices = [Index("status", "id"), Index("sessionId")])
+data class PendingOpEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val kind: PendingKind,
+    val payloadJson: String,
+    val createdAt: Long, // epoch millis
+    val attempts: Int = 0,
+    val status: PendingStatus = PendingStatus.PENDING,
+    val lastError: String? = null,
 )

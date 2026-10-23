@@ -7,6 +7,7 @@ import uk.nordtek.characterchat.data.ChatDao
 import uk.nordtek.characterchat.data.MessageEntity
 import uk.nordtek.characterchat.data.SessionEntity
 import uk.nordtek.characterchat.llm.LlmMessage
+import uk.nordtek.characterchat.memory.NotionIds
 import java.time.Instant
 
 data class SessionRow(
@@ -48,7 +49,18 @@ class ChatRepository(private val dao: ChatDao) {
         ))
     }
 
-    suspend fun setNotionPage(sessionId: Long, pageId: String) = dao.setNotionPage(sessionId, pageId)
+    /** Stores the page id in canonical dashless lowercase form; [IllegalArgumentException] if it is not a Notion id. */
+    suspend fun setNotionPage(sessionId: Long, pageId: String) {
+        val id = requireNotNull(NotionIds.normalize(pageId)) { "Not a Notion page id" }
+        dao.setNotionPage(sessionId, id)
+    }
+
+    /** The session row, including locally deleted ones (their notionPageId is still needed by pending ops). */
+    suspend fun get(sessionId: Long): SessionRow? = dao.getSession(sessionId)?.toRow()
+
+    /** True when any session (locally deleted or not) owns [pageId]; false for non-ids. */
+    suspend fun hasNotionPage(pageId: String): Boolean =
+        NotionIds.normalize(pageId)?.let { dao.hasNotionPage(it) } ?: false
 
     suspend fun setTitle(sessionId: Long, title: String) = dao.setTitle(sessionId, title)
 

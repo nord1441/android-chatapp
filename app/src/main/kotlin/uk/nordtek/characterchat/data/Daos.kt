@@ -7,6 +7,7 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import uk.nordtek.characterchat.mcp.McpServerRepository
+import uk.nordtek.characterchat.memory.PendingStatus
 
 @Dao
 interface CharacterDao {
@@ -49,6 +50,10 @@ interface ChatDao {
 
     @Query("UPDATE sessions SET notionPageId = :pageId WHERE id = :id")
     suspend fun setNotionPage(id: Long, pageId: String)
+
+    /** Any session (locally deleted or not) that owns the page [pageId] (normalized 32-hex). */
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE notionPageId = :pageId)")
+    suspend fun hasNotionPage(pageId: String): Boolean
 
     @Query("UPDATE sessions SET title = :title WHERE id = :id")
     suspend fun setTitle(id: Long, title: String)
@@ -107,5 +112,63 @@ interface McpServerDao {
         val set = McpServerRepository.decodeTools(current.disabledToolsJson)
         val next = if (enabled) set - tool else set + tool
         setDisabledToolsJson(id, McpServerRepository.encodeTools(next))
+    }
+}
+
+@Dao
+interface PendingOpDao {
+    @Insert
+    suspend fun insert(op: PendingOpEntity): Long
+
+    @Query("SELECT COUNT(*) FROM pending_ops WHERE status = 'PENDING'")
+    suspend fun countPending(): Int
+
+    @Query("SELECT COUNT(*) FROM pending_ops WHERE status = 'PENDING'")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT * FROM pending_ops WHERE status = 'FAILED' ORDER BY id")
+    fun observeFailed(): Flow<List<PendingOpEntity>>
+
+    @Query("SELECT * FROM pending_ops WHERE status = 'PENDING' ORDER BY id")
+    suspend fun listPending(): List<PendingOpEntity>
+
+    @Query("SELECT * FROM pending_ops ORDER BY id")
+    suspend fun listAll(): List<PendingOpEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM pending_ops WHERE sessionId = :sessionId AND kind = 'CREATE_PAGE' AND status = 'PENDING')")
+    suspend fun hasPendingCreate(sessionId: Long): Boolean
+
+    @Query("UPDATE pending_ops SET status = :status, attempts = :attempts, lastError = :lastError WHERE id = :id")
+    suspend fun updateState(id: Long, status: PendingStatus, attempts: Int, lastError: String?)
+
+    @Query("UPDATE pending_ops SET status = 'FAILED', lastError = :lastError WHERE sessionId = :sessionId AND status = 'PENDING' AND id > :afterId")
+    suspend fun failLaterOps(sessionId: Long, afterId: Long, lastError: String)
+
+    @Query("DELETE FROM pending_ops WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("UPDATE sessions SET notionPageId = :pageId, title = :title WHERE id = :sessionId")
+    suspend fun setSessionPage(sessionId: Long, pageId: String, title: String)
+
+    /** Inserts [ops] in order; returns true when no PENDING op existed before (decided atomically). */
+    @Transaction
+    suspend fun enqueue(ops: List<PendingOpEntity>): Boolean {
+        val wasEmpty = countPending() == 0
+        ops.forEach { insert(it) }
+        return wasEmpty
+    }
+
+    /** CREATE_PAGE succeeded: store the page id + title on the session and drop the op, atomically. */
+    @Transaction
+    suspend fun completeCreatePage(opId: Long, sessionId: Long, pageId: String, title: String) {
+        setSessionPage(sessionId, pageId, title)
+        delete(opId)
+    }
+
+    /** Marks [opId] FAILED; when [cascade] (a failed CREATE_PAGE) the session's later PENDING ops fail too. */
+    @Transaction
+    suspend fun fail(opId: Long, sessionId: Long, attempts: Int, lastError: String, cascade: Boolean, cascadeError: String) {
+        updateState(opId, PendingStatus.FAILED, attempts, lastError)
+        if (cascade) failLaterOps(sessionId, opId, cascadeError)
     }
 }

@@ -28,6 +28,7 @@ class ChatRepositoryTest {
     private lateinit var db: AppDatabase
     private lateinit var repo: ChatRepository
     private val t0 = Instant.parse("2026-01-01T12:00:00Z")
+    private val PAGE = "11111111111111111111111111111111"
 
     @Before
     fun setUp() {
@@ -86,12 +87,46 @@ class ChatRepositoryTest {
         val s = repo.startSession(1, t0)
         repo.append(s.id, "user", "x", null, t0)
         repo.setTitle(s.id, "Trip")
-        repo.setNotionPage(s.id, "page-1")
+        repo.setNotionPage(s.id, PAGE)
         val row = repo.observeSessions().first().single()
         assertEquals("Trip", row.title)
-        assertEquals("page-1", row.notionPageId)
+        assertEquals(PAGE, row.notionPageId)
         assertEquals(s.startedAt, row.startedAt)
         assertEquals(1, repo.observeMessages(s.id).first().size)
+    }
+
+    @Test
+    fun setNotionPageStoresNormalizedId() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.setNotionPage(s.id, "1429989F-E8AC-4EFF-BC8F-57F56486DB54")
+        assertEquals("1429989fe8ac4effbc8f57f56486db54", repo.get(s.id)!!.notionPageId)
+    }
+
+    @Test
+    fun setNotionPageRejectsNonIds() = runBlocking {
+        val s = repo.startSession(1, t0)
+        for (bad in listOf("page-1", "", "https://evil.example/1429989fe8ac4effbc8f57f56486db54")) {
+            try { repo.setNotionPage(s.id, bad); fail(bad) } catch (_: IllegalArgumentException) {}
+        }
+        assertNull(repo.get(s.id)!!.notionPageId)
+    }
+
+    @Test
+    fun hasNotionPageIncludesDeletedSessions() = runBlocking {
+        val s = repo.startSession(1, t0)
+        assertFalse(repo.hasNotionPage(PAGE))
+        repo.setNotionPage(s.id, PAGE)
+        assertTrue(repo.hasNotionPage(PAGE))
+        assertTrue(repo.hasNotionPage("11111111-1111-1111-1111-111111111111"))
+        repo.deleteLocal(s.id)
+        assertTrue(repo.hasNotionPage(PAGE))
+        assertFalse(repo.hasNotionPage("22222222222222222222222222222222"))
+        assertFalse(repo.hasNotionPage("not-an-id"))
+    }
+
+    @Test
+    fun getUnknownIsNull() = runBlocking {
+        assertNull(repo.get(404))
     }
 
     @Test
@@ -127,7 +162,7 @@ class ChatRepositoryTest {
     fun deleteLocalIsSoft() = runBlocking {
         val keep = repo.startSession(1, t0)
         val s = repo.startSession(1, t0.plusSeconds(1))
-        repo.setNotionPage(s.id, "page-9")
+        repo.setNotionPage(s.id, PAGE)
         repo.append(s.id, "user", "x", null, t0.plusSeconds(2))
         repo.deleteLocal(s.id)
 
@@ -137,7 +172,8 @@ class ChatRepositoryTest {
         val retained = db.chatDao().getSession(s.id)
         assertNotNull(retained)
         assertTrue(retained!!.deletedLocally)
-        assertEquals("page-9", retained.notionPageId)
+        assertEquals(PAGE, retained.notionPageId)
+        assertEquals(PAGE, repo.get(s.id)!!.notionPageId)
         try { repo.resume(s.id, t0.plusSeconds(5)); fail() } catch (_: IllegalArgumentException) {}
     }
 
