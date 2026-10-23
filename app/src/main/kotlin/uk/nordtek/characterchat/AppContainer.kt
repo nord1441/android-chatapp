@@ -1,0 +1,357 @@
+package uk.nordtek.characterchat
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.room.Room
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import uk.nordtek.characterchat.character.CharacterRepository
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.data.AppDatabase
+import uk.nordtek.characterchat.data.KeystoreSecretStore
+import uk.nordtek.characterchat.data.LlmSelection
+import uk.nordtek.characterchat.data.PendingOpDao
+import uk.nordtek.characterchat.data.SecretStore
+import uk.nordtek.characterchat.data.SettingsStore
+import uk.nordtek.characterchat.llm.ProviderRegistry
+import uk.nordtek.characterchat.mcp.BearerAuthProvider
+import uk.nordtek.characterchat.mcp.McpAuthProvider
+import uk.nordtek.characterchat.mcp.McpAuthRouter
+import uk.nordtek.characterchat.mcp.McpClient
+import uk.nordtek.characterchat.mcp.McpHub
+import uk.nordtek.characterchat.mcp.McpOAuth
+import uk.nordtek.characterchat.mcp.McpOAuthException
+import uk.nordtek.characterchat.mcp.McpServer
+import uk.nordtek.characterchat.mcp.McpServerRepository
+import uk.nordtek.characterchat.mcp.TokenStore
+import uk.nordtek.characterchat.mcp.ToolHost
+import uk.nordtek.characterchat.memory.DatabaseInfoStore
+import uk.nordtek.characterchat.memory.FlushScheduler
+import uk.nordtek.characterchat.memory.MemoryFlushHolder
+import uk.nordtek.characterchat.memory.MemoryRecorder
+import uk.nordtek.characterchat.memory.NotionAccess
+import uk.nordtek.characterchat.memory.NotionRoutedToolHost
+import uk.nordtek.characterchat.memory.NotionServers
+import uk.nordtek.characterchat.memory.NotionWriteException
+import uk.nordtek.characterchat.memory.NotionWriter
+import uk.nordtek.characterchat.memory.SettingsDatabaseInfoStore
+import uk.nordtek.characterchat.memory.Summarizer
+import uk.nordtek.characterchat.memory.SwitchingToolHost
+import uk.nordtek.characterchat.memory.WorkManagerFlushScheduler
+import uk.nordtek.characterchat.ui.ChatDeps
+import uk.nordtek.characterchat.ui.TurnRecorder
+import java.time.Clock
+import java.time.Instant
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class AppDispatchers(
+    val main: CoroutineDispatcher = Dispatchers.Main,
+    val io: CoroutineDispatcher = Dispatchers.IO,
+    val default: CoroutineDispatcher = Dispatchers.Default,
+)
+
+/** Builds the [NotionAccess] for one Notion server (a seam for wiring tests). */
+fun interface NotionAccessFactory {
+    fun create(
+        rawHub: ToolHost, serverId: String, databaseId: () -> String?, chats: ChatRepository, infoStore: DatabaseInfoStore, clock: Clock,
+    ): NotionAccess
+}
+
+/**
+ * Manual dependency container (one per process, owned by [CharacterChatApp]). Construction is cheap and does no I/O;
+ * heavy members are lazy and [start] launches the background work.
+ *
+ * Security wiring (B2): the only [ToolHost] given to the chat is [llmToolHost]. It resolves the current server list on
+ * every call: the single Notion server ([NotionServers.chooseNotionServer]) is reachable only through
+ * [NotionAccess.llmToolHost] (policy-wrapped, own hub that contains only that server), every other Notion-like server
+ * is excluded, and the remaining servers go through a hub that by construction never contains a Notion-like server.
+ */
+class AppContainer(
+    context: Context,
+    secretStoreFactory: (Context) -> SecretStore = { KeystoreSecretStore(it) },
+    val dispatchers: AppDispatchers = AppDispatchers(),
+    val clock: Clock = Clock.systemUTC(),
+    httpClient: OkHttpClient? = null,
+    private val inMemoryDatabase: Boolean = false,
+    settingsFactory: (Context) -> SettingsStore = { SettingsStore(it) },
+    flushSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerFlushScheduler(it) },
+    mcpClientFactory: ((McpServer) -> McpClient)? = null,
+    notionAccessFactory: NotionAccessFactory? = null,
+    oauthCompleter: (suspend (Uri) -> String)? = null,
+) {
+    private val appContext: Context = context.applicationContext ?: context
+
+    /** Application-lifetime scope: work that must survive rotation and screen changes (memory recording, OAuth). */
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.default)
+
+    /** The one HTTP client for LLM and MCP. No interceptors of any kind: OkHttp logging does not mask API-key headers. */
+    val http: OkHttpClient = httpClient ?: OkHttpClient.Builder()
+        .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
+        .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
+        .writeTimeout(WRITE_TIMEOUT_S, TimeUnit.SECONDS)
+        .build() // no callTimeout: streaming replies may legitimately take long
+
+    val secrets: SecretStore by lazy { secretStoreFactory(appContext) }
+
+    private val databaseLazy = lazy {
+        if (inMemoryDatabase) Room.inMemoryDatabaseBuilder(appContext, AppDatabase::class.java).build()
+        else AppDatabase.getInstance(appContext)
+    }
+    val database: AppDatabase by databaseLazy
+
+    val settings: SettingsStore = settingsFactory(appContext)
+    val characters: CharacterRepository by lazy { CharacterRepository(database.characterDao()) }
+    val chats: ChatRepository by lazy { ChatRepository(database.chatDao()) }
+    val mcpServers: McpServerRepository by lazy { McpServerRepository(database.mcpServerDao(), secrets) }
+    val pendingOps: PendingOpDao by lazy { database.pendingOpDao() }
+    val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, http) }
+    val databaseInfoStore: DatabaseInfoStore by lazy { SettingsDatabaseInfoStore(settings) }
+    val oauth: McpOAuth by lazy { McpOAuth(http, TokenStore(secrets), clock) }
+    val mcpAuth: McpAuthProvider by lazy { McpAuthRouter(BearerAuthProvider(secrets)) { oauth } }
+    val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
+
+    private val clientFactory: (McpServer) -> McpClient = mcpClientFactory ?: { s -> McpClient(s, http, mcpAuth) }
+    private val notionFactory: NotionAccessFactory = notionAccessFactory
+        ?: NotionAccessFactory { raw, id, db, chats, info, clk -> NotionAccess(raw, id, db, chats, info, clk) }
+    private val completeAuthorization: suspend (Uri) -> String = oauthCompleter ?: { oauth.completeAuthorization(it) }
+
+    // ---- live state (filled by start()) -------------------------------------------------------------------------
+
+    private val servers: Flow<List<McpServer>> get() = mcpServers.observeAll()
+
+    private val _llmSelection = MutableStateFlow<LlmSelection?>(null)
+    /** Last persisted LLM selection (used by the summarizer). */
+    val llmSelection: StateFlow<LlmSelection?> = _llmSelection.asStateFlow()
+
+    private val _notionDatabaseId = MutableStateFlow<String?>(null)
+    val notionDatabaseId: StateFlow<String?> = _notionDatabaseId.asStateFlow()
+
+    private val _notionServerId = MutableStateFlow<String?>(null)
+    /** Id of the single policy-wrapped Notion server, null when none is configured. */
+    val notionServerId: StateFlow<String?> = _notionServerId.asStateFlow()
+
+    private val _notionAccess = MutableStateFlow<NotionAccess?>(null)
+    /** Access for the current Notion server (UI: schema status via [NotionAccess.infoProvider]). */
+    val notionAccess: StateFlow<NotionAccess?> = _notionAccess.asStateFlow()
+
+    private val databaseIdLoaded = CompletableDeferred<Unit>()
+    private val serversLoaded = CompletableDeferred<Unit>()
+    private val started = AtomicBoolean(false)
+
+    /** Start-up flush check (exposed for tests). */
+    @Volatile internal var startupWork: Job? = null
+        private set
+
+    // ---- MCP / Notion wiring ------------------------------------------------------------------------------------
+
+    /** Hub over the servers the LLM may reach without the Notion policy (never a Notion-like server). */
+    private val othersHub: McpHub by lazy { McpHub(servers.map(NotionServers::unwrappedServers), clientFactory) }
+
+    private class Route(val serverId: String, val access: NotionAccess)
+
+    private val routeLock = Any()
+    private var route: Route? = null
+
+    /** Returns the access for [serverId] (rebuilt when the id changes; the replaced one's caches are dropped). */
+    private fun routeFor(serverId: String?): Route? {
+        val stale: NotionAccess?
+        val result: Route?
+        synchronized(routeLock) {
+            val current = route
+            if (current?.serverId == serverId) return current
+            result = serverId?.let { Route(it, createAccess(it)) }
+            stale = current?.access
+            route = result
+            _notionAccess.value = result?.access
+        }
+        stale?.invalidateCaches()
+        return result
+    }
+
+    private fun createAccess(serverId: String): NotionAccess {
+        // Its own hub containing only this server, and only while its URL is still the exact Notion MCP URL.
+        val notionHub = McpHub(
+            servers.map { list -> list.filter { it.id == serverId && NotionAccess.isNotionMcpUrl(it.url) } },
+            clientFactory,
+        )
+        return notionFactory.create(notionHub, serverId, { _notionDatabaseId.value }, chats, databaseInfoStore, clock)
+    }
+
+    /** The current Notion access, resolved from the server list right now (null = no Notion server). */
+    suspend fun currentNotionAccess(): NotionAccess? = currentRoute()?.access
+
+    private suspend fun currentRoute(): Route? = routeFor(NotionServers.chooseNotionServer(servers.first())?.id)
+
+    /** The ONLY tool host handed to the chat engine (see class doc). */
+    val llmToolHost: ToolHost = SwitchingToolHost {
+        val r = currentRoute()
+        if (r == null) othersHub else NotionRoutedToolHost(r.serverId, r.access.llmToolHost, othersHub)
+    }
+
+    /** Notion database id for memory and the system prompt: null unless a Notion server is configured. */
+    fun memoryDatabaseId(): String? {
+        if (_notionServerId.value == null) return null
+        return _notionDatabaseId.value?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Resolves the current Notion writer at call time; no Notion server = TRANSIENT (ops stay queued). */
+    val notionWriter: NotionWriter = object : NotionWriter {
+        private suspend fun current(): NotionWriter {
+            awaitLoaded()
+            return currentNotionAccess()?.writer
+                ?: throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "Notionが未接続です")
+        }
+
+        override suspend fun createSessionPage(
+            databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant,
+        ): String = current().createSessionPage(databaseId, title, characterName, llmLabel, startedAt)
+
+        override suspend fun appendSummary(pageId: String, text: String, at: Instant) = current().appendSummary(pageId, text, at)
+
+        override suspend fun ensureDatabaseProperties(databaseId: String) = current().ensureDatabaseProperties(databaseId)
+    }
+
+    val summarizer: Summarizer by lazy {
+        Summarizer({ _llmSelection.value?.let { registry.client(it) } }, { _llmSelection.value?.model.orEmpty() })
+    }
+
+    val recorder: MemoryRecorder by lazy {
+        MemoryRecorder(notionWriter, summarizer, chats, pendingOps, ::memoryDatabaseId, flushScheduler, clock)
+    }
+
+    /** Dependencies for the chat screen's view model. */
+    fun chatDeps(): ChatDeps = ChatDeps(
+        characters = characters,
+        chats = chats,
+        settings = settings,
+        clientFor = { registry.client(it) },
+        tools = llmToolHost,
+        notionDatabaseId = ::memoryDatabaseId,
+        recorder = TurnRecorder { s, name, label, user, reply, now -> recorder.onTurnComplete(s, name, label, user, reply, now) },
+        appScope = appScope,
+        ioDispatcher = dispatchers.io,
+    )
+
+    // ---- lifecycle ----------------------------------------------------------------------------------------------
+
+    /**
+     * Called once from Application.onCreate. Installs the background flush runner synchronously (before WorkManager
+     * can run a worker for this process), then loads settings / servers and schedules a flush when ops are pending
+     * (the KEEP policy could otherwise strand an op queued while the previous worker was finishing).
+     */
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        MemoryFlushHolder.runner = { awaitLoaded(); recorder.flush() }
+        appScope.launch {
+            quietly { settings.llmSelection.collect { _llmSelection.value = it } }
+        }
+        appScope.launch {
+            try { quietly {
+                settings.notionDatabaseId.collect { id ->
+                    val previous = _notionDatabaseId.value
+                    _notionDatabaseId.value = id
+                    if (!databaseIdLoaded.isCompleted) databaseIdLoaded.complete(Unit)
+                    if (previous != id) currentAccessOrNull()?.invalidateCaches() // B3
+                }
+            } } finally { databaseIdLoaded.complete(Unit) } // a failed load must not block writers forever
+        }
+        appScope.launch {
+            try { quietly {
+                servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->
+                    routeFor(id)
+                    _notionServerId.value = id
+                    serversLoaded.complete(Unit)
+                }
+            } } finally { serversLoaded.complete(Unit) }
+        }
+        startupWork = appScope.launch(dispatchers.io) {
+            quietly {
+                awaitLoaded()
+                if (pendingOps.countPending() > 0) flushScheduler.schedule()
+            }
+        }
+    }
+
+    private suspend fun awaitLoaded() {
+        databaseIdLoaded.await()
+        serversLoaded.await()
+    }
+
+    private fun currentAccessOrNull(): NotionAccess? = synchronized(routeLock) { route?.access }
+
+    /** B3: call after OAuth login/logout of the Notion server. */
+    fun onNotionAuthChanged() {
+        currentAccessOrNull()?.invalidateCaches()
+    }
+
+    /**
+     * Completes an OAuth redirect in [appScope] (survives the Activity being recreated mid-exchange). The result is a
+     * fixed user-facing message; nothing from the exception is shown except [McpOAuthException]'s sanitized text.
+     */
+    fun completeOAuth(redirect: Uri): Deferred<String> = appScope.async {
+        try {
+            completeAuthorization(redirect)
+            onNotionAuthChanged()
+            "ログインしました"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: McpOAuthException) {
+            e.message ?: LOGIN_FAILED
+        } catch (e: Exception) {
+            Log.w(TAG, "OAuth completion failed: ${e.javaClass.simpleName}")
+            LOGIN_FAILED
+        }
+    }
+
+    /** Logs out of an OAuth MCP server and drops Notion caches. */
+    suspend fun logoutMcp(serverId: String) {
+        oauth.logout(serverId)
+        onNotionAuthChanged()
+    }
+
+    /** Tests only: stops background work and closes an in-memory database. */
+    fun close() {
+        appScope.cancel()
+        if (inMemoryDatabase && databaseLazy.isInitialized()) database.close()
+    }
+
+    private suspend fun quietly(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "background task failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        private const val TAG = "AppContainer"
+        private const val LOGIN_FAILED = "ログインに失敗しました"
+        const val CONNECT_TIMEOUT_S = 20L
+        const val READ_TIMEOUT_S = 60L
+        const val WRITE_TIMEOUT_S = 60L
+
+        /** See [NotionServers.isNotionLike]. */
+        fun isNotionLike(url: String): Boolean = NotionServers.isNotionLike(url)
+    }
+}

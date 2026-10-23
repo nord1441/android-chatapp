@@ -14,8 +14,10 @@ import java.time.ZoneId
  *   app-initiated schema change and the schema / parent lookups use [rawHub] directly.
  * - [databaseId] is read on every call (the user can change or clear it): blank/unset denies every Notion call.
  *   Call [invalidateCaches] when it changes and on logout (B3).
+ *
+ * Open only so the app container's wiring tests can observe [invalidateCaches]; nothing else overrides it.
  */
-class NotionAccess(
+open class NotionAccess(
     rawHub: ToolHost,
     serverId: String,
     private val databaseId: () -> String?,
@@ -57,7 +59,7 @@ class NotionAccess(
     }
 
     /** B3: forget resolved parents and the in-memory schema (database changed, logout). */
-    fun invalidateCaches() {
+    open fun invalidateCaches() {
         parentResolver.clear()
         infoProvider.invalidate()
     }

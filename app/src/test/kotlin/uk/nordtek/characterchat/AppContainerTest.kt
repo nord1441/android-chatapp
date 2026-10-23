@@ -1,0 +1,373 @@
+package uk.nordtek.characterchat
+
+import android.content.Context
+import android.net.Uri
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.data.InMemorySecretStore
+import uk.nordtek.characterchat.data.PendingOpEntity
+import uk.nordtek.characterchat.data.SettingsStore
+import uk.nordtek.characterchat.data.settingsCorruptionHandler
+import uk.nordtek.characterchat.llm.ToolDef
+import uk.nordtek.characterchat.mcp.McpAuth
+import uk.nordtek.characterchat.mcp.McpAuthProvider
+import uk.nordtek.characterchat.mcp.McpClient
+import uk.nordtek.characterchat.mcp.McpServer
+import uk.nordtek.characterchat.mcp.ToolHost
+import uk.nordtek.characterchat.mcp.ToolResult
+import uk.nordtek.characterchat.memory.DatabaseInfoStore
+import uk.nordtek.characterchat.memory.FakeFlushScheduler
+import uk.nordtek.characterchat.memory.MemoryFlushHolder
+import uk.nordtek.characterchat.memory.NotionAccess
+import uk.nordtek.characterchat.memory.NotionWriteException
+import uk.nordtek.characterchat.memory.PendingKind
+import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+
+private object NoAuth : McpAuthProvider {
+    override suspend fun authorizationHeader(server: McpServer): String? = null
+    override suspend fun onUnauthorized(server: McpServer) = Unit
+}
+
+/** Stands in for a remote MCP server: lists [tools] and records every call that reaches it. */
+private class FakeMcpClient(
+    server: McpServer,
+    private val tools: List<String>,
+    private val calls: MutableList<String>,
+) : McpClient(server, OkHttpClient(), NoAuth) {
+    override suspend fun listTools(): List<ToolDef> = tools.map { ToolDef(it, "d", """{"type":"object"}""") }
+    override suspend fun callTool(name: String, argsJson: String): ToolResult {
+        calls += name
+        return ToolResult("ok:$name", false)
+    }
+}
+
+class SpyNotionAccess(
+    rawHub: ToolHost, serverId: String, databaseId: () -> String?, chats: ChatRepository, info: DatabaseInfoStore, clock: Clock,
+) : NotionAccess(rawHub, serverId, databaseId, chats, info, clock) {
+    val invalidations = AtomicInteger()
+    override fun invalidateCaches() {
+        invalidations.incrementAndGet()
+        super.invalidateCaches()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+class AppContainerTest {
+    private val notionTools = listOf(
+        "notion-search", "notion-fetch", "notion-create-pages", "notion-update-page",
+        "notion-delete-pages", "notion-move-pages", "notion-create-comment",
+    )
+    private val calls = ConcurrentHashMap<String, MutableList<String>>()
+    private val accesses = Collections.synchronizedList(mutableListOf<SpyNotionAccess>())
+    private val scheduler = FakeFlushScheduler()
+    private var oauthGate: CompletableDeferred<String>? = null
+    private lateinit var dsScope: CoroutineScope
+    private lateinit var dsFile: File
+    private lateinit var c: AppContainer
+
+    private fun callsTo(id: String) = calls.getOrPut(id) { Collections.synchronizedList(mutableListOf()) }
+
+    @Before
+    fun setUp() {
+        MemoryFlushHolder.runner = null
+        dsScope = CoroutineScope(Dispatchers.IO + Job())
+        dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }
+        val ds = PreferenceDataStoreFactory.create(corruptionHandler = settingsCorruptionHandler, scope = dsScope, produceFile = { dsFile })
+        c = AppContainer(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            secretStoreFactory = { InMemorySecretStore() },
+            clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
+            inMemoryDatabase = true,
+            settingsFactory = { SettingsStore(ds) },
+            flushSchedulerFactory = { scheduler },
+            mcpClientFactory = { s ->
+                val tools = if (NotionAccess.isNotionMcpUrl(s.url) || "notion" in s.url) notionTools else listOf("echo")
+                FakeMcpClient(s, tools, callsTo(s.id))
+            },
+            notionAccessFactory = { raw, id, db, chats, info, clock ->
+                SpyNotionAccess(raw, id, db, chats, info, clock).also { accesses += it }
+            },
+            oauthCompleter = { _ -> oauthGate?.await() ?: "notion" },
+        )
+    }
+
+    @After
+    fun tearDown() {
+        c.close()
+        dsScope.cancel()
+        dsFile.delete()
+        MemoryFlushHolder.runner = null
+    }
+
+    private fun server(id: String, url: String, enabled: Boolean = true) =
+        McpServer(id, id, url, McpAuth.NONE, null, enabled, emptySet())
+
+    private suspend fun save(vararg servers: McpServer) = servers.forEach { c.mcpServers.save(it, null) }
+
+    private suspend fun names(): Set<String> = c.llmToolHost.listTools().map { it.name }.toSet()
+
+    private suspend fun eventually(timeoutMs: Long = 5_000, check: suspend () -> Boolean) {
+        withTimeout(timeoutMs) { while (!check()) delay(10) }
+    }
+
+    private val allowedNotion = setOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")
+
+    // (a) one Notion server + one other server
+
+    @Test
+    fun notionServerIsPolicyWrappedAndOtherServersPassThrough() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"), server("other", "https://example.com/mcp"))
+
+        assertEquals(setOf("other__echo") + allowedNotion.map { "notion__$it" }, names())
+
+        val denied = c.llmToolHost.call("notion__notion-delete-pages", "{}")
+        assertTrue(denied.isError)
+        val deniedUpper = c.llmToolHost.call("NOTION__notion-delete-pages", "{}")
+        assertTrue(deniedUpper.isError)
+        assertTrue("hidden Notion tool reached the server: ${callsTo("notion")}", callsTo("notion").isEmpty())
+
+        assertEquals(ToolResult("ok:echo", false), c.llmToolHost.call("other__echo", "{}"))
+        assertEquals(listOf("echo"), callsTo("other").toList())
+    }
+
+    @Test
+    fun chatDepsUseTheWrappedHost() {
+        assertSame(c.llmToolHost, c.chatDeps().tools)
+    }
+
+    // (b) duplicates and look-alikes
+
+    @Test
+    fun onlyTheLowestIdNotionServerIsReachable() = runBlocking {
+        c.start()
+        save(
+            server("b-notion", "https://mcp.notion.com/mcp"),
+            server("a-notion", "https://mcp.notion.com/mcp"),
+            server("evil", "https://notion.evil.com/mcp"),
+            server("port", "https://mcp.notion.com:8443/mcp"),
+            server("other", "https://example.com/mcp"),
+        )
+
+        assertEquals(setOf("other__echo") + allowedNotion.map { "a-notion__$it" }, names())
+
+        assertTrue(c.llmToolHost.call("b-notion__notion-search", "{}").isError)
+        assertTrue(c.llmToolHost.call("evil__notion-search", "{}").isError)
+        assertTrue(c.llmToolHost.call("evil__notion-delete-pages", "{}").isError)
+        assertTrue(c.llmToolHost.call("port__notion-search", "{}").isError)
+        assertTrue(callsTo("b-notion").isEmpty())
+        assertTrue(callsTo("evil").isEmpty())
+        assertTrue(callsTo("port").isEmpty())
+        eventually { c.notionServerId.value == "a-notion" }
+    }
+
+    @Test
+    fun notionLikeServerIsExcludedEvenWithoutARealNotionServer() = runBlocking {
+        c.start()
+        save(server("evil", "https://Notion.Evil.com/mcp"), server("other", "https://example.com/mcp"))
+        assertEquals(setOf("other__echo"), names())
+        assertTrue(c.llmToolHost.call("evil__notion-delete-pages", "{}").isError)
+        assertTrue(callsTo("evil").isEmpty())
+    }
+
+    @Test
+    fun notionLikeRuleMatchesHostsOnly() {
+        assertTrue(AppContainer.isNotionLike("https://mcp.notion.com/mcp"))
+        assertTrue(AppContainer.isNotionLike("https://notion.so/x"))
+        assertTrue(AppContainer.isNotionLike("https://api.NOTION.example/x"))
+        assertTrue(AppContainer.isNotionLike("https://user@notion.evil.com/x"))
+        assertTrue(AppContainer.isNotionLike("not a url but notion"))
+        assertFalse(AppContainer.isNotionLike("https://example.com/notion-notes"))
+        assertFalse(AppContainer.isNotionLike("https://example.com/mcp"))
+    }
+
+    // (c) no Notion server
+
+    @Test
+    fun withoutNotionServerTheHubIsPlain() = runBlocking {
+        c.start()
+        save(server("other", "https://example.com/mcp"), server("two", "https://two.example/mcp"))
+        assertEquals(setOf("other__echo", "two__echo"), names())
+        assertEquals(ToolResult("ok:echo", false), c.llmToolHost.call("two__echo", "{}"))
+        assertNull(c.currentNotionAccess())
+        assertNull(c.memoryDatabaseId())
+    }
+
+    // (d) runtime changes
+
+    @Test
+    fun serverListChangesSwitchTheDelegate() = runBlocking {
+        c.start()
+        save(server("other", "https://example.com/mcp"))
+        assertEquals(setOf("other__echo"), names())
+
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        assertEquals(setOf("other__echo") + allowedNotion.map { "notion__$it" }, names())
+
+        save(server("a-first", "https://mcp.notion.com/mcp"))
+        assertEquals(setOf("other__echo") + allowedNotion.map { "a-first__$it" }, names())
+        assertTrue(c.llmToolHost.call("notion__notion-search", "{}").isError)
+        assertTrue(callsTo("notion").isEmpty())
+
+        c.mcpServers.setEnabled("a-first", false)
+        assertEquals(setOf("other__echo") + allowedNotion.map { "notion__$it" }, names())
+
+        c.mcpServers.setEnabled("notion", false)
+        assertEquals(setOf("other__echo"), names())
+        assertNull(c.currentNotionAccess())
+    }
+
+    // (e) flush runner and start-up scheduling
+
+    @Test
+    fun startInstallsFlushRunnerAndSchedulesPendingOps() = runBlocking {
+        c.pendingOps.insert(PendingOpEntity(sessionId = 1, kind = PendingKind.APPEND, payloadJson = "{}", createdAt = 0))
+        assertNull(MemoryFlushHolder.runner)
+        c.start()
+        assertNotNull(MemoryFlushHolder.runner)
+        c.startupWork!!.join()
+        assertEquals(1, scheduler.count)
+    }
+
+    @Test
+    fun startDoesNotScheduleWithEmptyQueue() = runBlocking {
+        c.start()
+        c.startupWork!!.join()
+        assertEquals(0, scheduler.count)
+    }
+
+    // (f) memory database id
+
+    @Test
+    fun memoryDatabaseIdIsNullUnlessNotionServerConfigured() = runBlocking {
+        c.start()
+        c.settings.setNotionDatabaseId("0123456789abcdef0123456789abcdef")
+        delay(100)
+        assertNull(c.memoryDatabaseId())
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.memoryDatabaseId() == "0123456789abcdef0123456789abcdef" }
+        c.mcpServers.setEnabled("notion", false)
+        eventually { c.memoryDatabaseId() == null }
+    }
+
+    @Test
+    fun writerWithoutNotionIsTransient() = runBlocking {
+        c.start()
+        try {
+            c.notionWriter.appendSummary("0123456789abcdef0123456789abcdef", "x", Instant.EPOCH)
+            fail("expected NotionWriteException")
+        } catch (e: NotionWriteException) {
+            assertEquals(NotionWriteException.Kind.TRANSIENT, e.kind)
+            assertEquals("Notionが未接続です", e.message)
+        }
+    }
+
+    // (g) cache invalidation
+
+    @Test
+    fun cachesInvalidatedOnDatabaseChangeAndAuthChange() = runBlocking {
+        c.start()
+        c.settings.setNotionDatabaseId("0123456789abcdef0123456789abcdef")
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.notionAccess.value != null }
+        val spy = accesses.single()
+        delay(100)
+        val before = spy.invalidations.get()
+
+        c.settings.setNotionDatabaseId("fedcba9876543210fedcba9876543210")
+        eventually { spy.invalidations.get() == before + 1 }
+
+        c.onNotionAuthChanged()
+        assertEquals(before + 2, spy.invalidations.get())
+    }
+
+    @Test
+    fun replacedNotionAccessIsInvalidated() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.notionAccess.value != null }
+        val first = accesses.single()
+        save(server("a-first", "https://mcp.notion.com/mcp"))
+        eventually { accesses.size == 2 && c.notionAccess.value === accesses[1] }
+        assertTrue(first.invalidations.get() >= 1)
+    }
+
+    // (h) OAuth completion survives the caller's scope
+
+    @Test
+    fun oauthCompletionRunsInAppScope() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.notionAccess.value != null }
+        val spy = accesses.single()
+        val before = spy.invalidations.get()
+        val gate = CompletableDeferred<String>().also { oauthGate = it }
+        val lifecycle = CoroutineScope(Dispatchers.Default + Job())
+        val started = CompletableDeferred<Deferred<String>>()
+        lifecycle.launch {
+            val d = c.completeOAuth(Uri.parse("uk.nordtek.characterchat://oauth?code=x&state=y"))
+            started.complete(d)
+            d.await()
+        }
+        val d = started.await()
+        lifecycle.cancel() // e.g. the Activity is destroyed by a rotation mid-exchange
+        gate.complete("notion")
+        assertEquals("ログインしました", d.await())
+        assertEquals(before + 1, spy.invalidations.get())
+    }
+
+    @Test
+    fun oauthFailureShowsFixedMessage() = runBlocking {
+        oauthGate = CompletableDeferred<String>().also { it.completeExceptionally(IllegalStateException("sk-secret")) }
+        assertEquals("ログインに失敗しました", c.completeOAuth(Uri.parse("uk.nordtek.characterchat://oauth?code=x")).await())
+    }
+
+    // (i) shared HTTP client
+
+    @Test
+    fun sharedHttpClientHasNoInterceptors() {
+        assertTrue(c.http.interceptors.isEmpty())
+        assertTrue(c.http.networkInterceptors.isEmpty())
+        assertEquals(60_000, c.http.readTimeoutMillis)
+        assertEquals(0, c.http.callTimeoutMillis)
+    }
+
+    @Test
+    fun authRouterPicksProviderByAuthType() = runBlocking {
+        c.secrets.put("mcp.bearer.b", "tok")
+        val bearer = McpServer("b", "b", "https://example.com", McpAuth.BEARER, null, true, emptySet())
+        assertEquals("Bearer tok", c.mcpAuth.authorizationHeader(bearer))
+        assertNull(c.mcpAuth.authorizationHeader(bearer.copy(auth = McpAuth.NONE)))
+        assertNull(c.mcpAuth.authorizationHeader(bearer.copy(auth = McpAuth.OAUTH))) // not logged in
+    }
+}

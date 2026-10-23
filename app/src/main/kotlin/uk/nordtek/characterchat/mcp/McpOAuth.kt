@@ -1,6 +1,5 @@
 package uk.nordtek.characterchat.mcp
 
-import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +27,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import uk.nordtek.characterchat.data.KeystoreSecretStore
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -492,12 +490,5 @@ class McpOAuth(
         private fun single(uri: Uri, name: String): String? = uri.getQueryParameters(name).singleOrNull()
 
         const val REDIRECT_URI = "uk.nordtek.characterchat://oauth"
-
-        @Volatile private var instance: McpOAuth? = null
-
-        /** Process-wide instance for activity code until an app container exists (Task 18). */
-        fun shared(context: Context): McpOAuth = instance ?: synchronized(this) {
-            instance ?: McpOAuth(OkHttpClient(), TokenStore(KeystoreSecretStore(context)), Clock.systemUTC()).also { instance = it }
-        }
     }
 }
