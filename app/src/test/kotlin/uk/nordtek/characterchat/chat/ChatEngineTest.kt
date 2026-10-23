@@ -164,8 +164,11 @@ class ChatEngineTest {
         assertEquals(8, host.calls.size)
         assertEquals(8, events.count { it is ChatEvent.ToolRunning })
         assertEquals(8, events.count { it is ChatEvent.ToolFinished })
-        for (i in 0 until 8) assertEquals(host.listTools(), client.requests[i].tools)
-        assertTrue(client.requests[8].tools.isEmpty())
+        val offered = host.listTools()
+        for (i in 0 until 9) assertEquals(offered, client.requests[i].tools)
+        for (i in 0 until 8) assertFalse(client.requests[i].system.contains(ChatEngine.FINAL_ANSWER_ADDENDUM))
+        assertTrue(client.requests[8].system.endsWith("\n\n" + ChatEngine.FINAL_ANSWER_ADDENDUM))
+        assertTrue(client.requests[8].system.startsWith(client.requests[0].system))
         assertEquals(8, client.requests[8].messages.count { it is LlmMessage.ToolResult })
         assertEquals(ChatEvent.TurnComplete("ごめん、見つからなかった", Emotion.SAD), events.last())
         assertFalse(events.any { it is ChatEvent.Failed })
@@ -177,6 +180,9 @@ class ChatEngineTest {
         val events = ChatEngine({ client }, host).run()
         assertEquals(9, client.requests.size)
         assertEquals(8, host.calls.size)
+        assertEquals(8, events.count { it is ChatEvent.ToolRunning })
+        assertEquals(client.requests[0].tools, client.requests[8].tools)
+        assertTrue(client.requests[8].system.endsWith(ChatEngine.FINAL_ANSWER_ADDENDUM))
         val fallback = ChatEngine.FALLBACK_REPLY
         assertTrue(fallback.isNotEmpty())
         assertEquals(

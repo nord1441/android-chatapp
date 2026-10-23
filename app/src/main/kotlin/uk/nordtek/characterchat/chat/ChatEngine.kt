@@ -41,8 +41,9 @@ sealed interface ChatEvent {
  * the turn's assistant text.
  *
  * Round cap: at most [MAX_TOOL_ROUNDS] tool-execution rounds per turn. If the model still asks
- * for tools after that, one final LLM call is made with no tools offered so it must answer in
- * text; tool calls in that final response are ignored. If the whole turn then has no text,
+ * for tools after that, one final LLM call is made with the same tools (strict providers such as
+ * Anthropic reject tool history without tool definitions) and [FINAL_ANSWER_ADDENDUM] appended to
+ * the system prompt; tool calls in that final response are ignored. If the whole turn then has no text,
  * [FALLBACK_REPLY] is shown (emotion TROUBLED unless one was already reported), so a capped
  * turn never completes with an empty reply.
  *
@@ -67,12 +68,12 @@ class ChatEngine(
 
         var toolRounds = 0
         while (true) {
-            val forced = toolRounds == MAX_TOOL_ROUNDS // final call: no tools, must answer in text
+            val forced = toolRounds == MAX_TOOL_ROUNDS // final call: tools kept, told to answer in text
             val tagStream = EmotionTagStream()
             val roundText = StringBuilder()
             val calls = mutableListOf<LlmEvent.ToolCall>()
-            val roundTools = if (forced) emptyList() else offered
-            llm.stream(LlmRequest(model, system, messages.toList(), roundTools)).collect { event ->
+            val roundSystem = if (forced) system + "\n\n" + FINAL_ANSWER_ADDENDUM else system
+            llm.stream(LlmRequest(model, roundSystem, messages.toList(), offered)).collect { event ->
                 when (event) {
                     is LlmEvent.TextDelta -> turn.show(tagStream.push(event.text), roundText, fromFinish = false)
                     is LlmEvent.ToolCall -> calls += event
@@ -166,6 +167,8 @@ class ChatEngine(
     companion object {
         /** Maximum tool-execution rounds per turn (LLM calls: up to this + 1). */
         const val MAX_TOOL_ROUNDS = 8
+        /** Appended to the system prompt of the final post-cap call only. */
+        const val FINAL_ANSWER_ADDENDUM = "これ以上ツールは使えません。ここまでの結果だけで、キャラクターとして返事を文章で答えてください。"
         /** Shown when a tool-capped turn produced no text at all. */
         const val FALLBACK_REPLY = "うまく答えを出せなかったよ。もう一度聞いてくれる？"
     }
