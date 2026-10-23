@@ -35,10 +35,20 @@ class MutableClock(var now: Instant, private val zoneId: ZoneId = ZoneOffset.UTC
     override fun instant(): Instant = now
 }
 
+/** Schema with every column the app writes plus denied-typed ones. */
+val FULL_SCHEMA = """
+    <data-source url="{{collection://${NotionSchemaParserTest.DS_DASHED}}">
+    <data-source-state>
+    {"schema":{"名前":{"type":"title"},"日時":{"type":"date"},"キャラ":{"type":"rich_text"},"LLM":{"type":"rich_text"},
+     "担当":{"type":"person"},"関連":{"type":"relation"},"メモ":{"type":"rich_text"}}}
+    </data-source-state>
+    </data-source>
+""".trimIndent()
+
 /** A scripted Notion world over [FakeRawHost]: one database with one data source, and pages with known parents. */
 class FakeNotion(
     val serverId: String = "notion1",
-    var schemaOutput: String = NotionSchemaParserTest.SQLITE_COLLECTION,
+    var schemaOutput: String = FULL_SCHEMA,
     var dbOutput: String = NotionSchemaParserTest.DB_FETCH,
 ) {
     /** page id (32 hex) -> parent url as notion-fetch would print it */
@@ -53,6 +63,7 @@ class FakeNotion(
             "notion-fetch" -> fetch(args["id"]!!.jsonPrimitive.content)
             "notion-create-pages" -> {
                 val id = "%032x".format(0xabc000 + nextPage++)
+                parents[id] = "collection://${NotionSchemaParserTest.DS_DASHED}"
                 ToolResult("""{"pages":[{"id":"${NotionIds.dashed(id)}","url":"https://www.notion.so/$id"}]}""", false)
             }
             "notion-update-page" -> ToolResult("""{"page_id":"${args["page_id"]!!.jsonPrimitive.content}"}""", false)

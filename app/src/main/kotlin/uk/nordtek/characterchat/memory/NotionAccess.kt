@@ -1,0 +1,65 @@
+package uk.nordtek.characterchat.memory
+
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.mcp.ToolHost
+import java.time.Clock
+import java.time.ZoneId
+
+/**
+ * Wires the Notion security policy (Task 15) and the app's writer (Task 16B) for one Notion MCP server.
+ *
+ * - [llmToolHost] is what ChatEngine must be given: every `<serverId>__…` call is audited by [policy].
+ * - [writer] (for MemoryRecorder) sends page creation / appends through that same [llmToolHost]; only its
+ *   app-initiated schema change and the schema / parent lookups use [rawHub] directly.
+ * - [databaseId] is read on every call (the user can change or clear it): blank/unset denies every Notion call.
+ *   Call [invalidateCaches] when it changes and on logout (B3).
+ */
+class NotionAccess(
+    rawHub: ToolHost,
+    serverId: String,
+    private val databaseId: () -> String?,
+    chats: ChatRepository,
+    infoStore: DatabaseInfoStore,
+    clock: Clock,
+    zone: ZoneId = ZoneId.systemDefault(),
+) {
+    val parentResolver: FetchParentResolver = FetchParentResolver(rawHub, "${serverId}__")
+    val infoProvider: NotionDatabaseInfoProvider = NotionDatabaseInfoProvider(rawHub, serverId, infoStore, clock = clock)
+
+    val policy: NotionScopePolicy = NotionScopePolicy(
+        databaseIdProvider = { databaseId() },
+        parentOf = parentResolver::parentOf,
+        dataSourceIds = { infoProvider.get(currentDb()).dataSourceIds.toSet() },
+        isKnownInScope = { id -> chats.hasNotionPage(id) },
+        deniedPropertyNames = { infoProvider.get(currentDb()).deniedForLlm },
+    )
+
+    val llmToolHost: ToolHost = PolicyToolHost(rawHub, policy, serverId)
+
+    val writer: NotionWriter = McpNotionWriter(llmToolHost, rawHub, serverId, infoProvider, clock, zone = zone)
+
+    /** B3: forget resolved parents and the in-memory schema (database changed, logout). */
+    fun invalidateCaches() {
+        parentResolver.clear()
+        infoProvider.invalidate()
+    }
+
+    private fun currentDb(): String =
+        databaseId()?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("database not configured")
+
+    companion object {
+        private const val HOST = "mcp.notion.com"
+
+        /** True only for `https://mcp.notion.com[:443]/…` (exact host, case-insensitive, no userinfo). Task 18 (B2). */
+        fun isNotionMcpUrl(url: String): Boolean {
+            val s = url.trim()
+            if (s.isEmpty() || s.any { it == '\\' || it.isWhitespace() || it.isISOControl() }) return false
+            if (!s.startsWith("https://", ignoreCase = true)) return false
+            val authority = s.substring("https://".length).takeWhile { it != '/' && it != '?' && it != '#' }
+            if ('@' in authority) return false
+            val u = s.toHttpUrlOrNull() ?: return false
+            return u.scheme == "https" && u.host == HOST && u.port == 443 && u.username.isEmpty() && u.password.isEmpty()
+        }
+    }
+}

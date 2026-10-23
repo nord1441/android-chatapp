@@ -33,7 +33,7 @@ class InMemoryDatabaseInfoStore : DatabaseInfoStore {
 class NotionDatabaseInfoProviderTest {
     private val db = NotionSchemaParserTest.DB
     private val ds = NotionSchemaParserTest.DS
-    private val world = FakeNotion()
+    private val world = FakeNotion(schemaOutput = NotionSchemaParserTest.SQLITE_COLLECTION)
     private val store = InMemoryDatabaseInfoStore()
     private val clock = MutableClock(Instant.parse("2026-10-23T07:00:00Z"))
 
