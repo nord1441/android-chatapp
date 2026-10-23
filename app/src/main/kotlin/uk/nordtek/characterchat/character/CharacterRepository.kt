@@ -9,7 +9,12 @@ import uk.nordtek.characterchat.data.CharacterEntity
 class CharacterRepository(private val dao: CharacterDao) {
     fun observeAll(): Flow<List<Character>> = dao.observeAll().map { list -> list.map { it.toDomain() } }
 
-    suspend fun save(c: Character): Long = dao.upsert(c.toEntity())
+    /** Inserts (id 0) or updates in place; returns the row id. */
+    suspend fun save(c: Character): Long {
+        val rowId = dao.upsert(c.toEntity())
+        // @Upsert returns -1 when it updated an existing row instead of inserting.
+        return if (rowId == -1L) c.id else rowId
+    }
 
     suspend fun delete(id: Long) = dao.delete(id)
 

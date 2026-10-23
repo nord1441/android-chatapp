@@ -62,6 +62,39 @@ class CharacterRepositoryTest {
     }
 
     @Test
+    fun editingExistingCharacterKeepsChildRowsAlive() = runBlocking {
+        val id = repo.save(sample())
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("PRAGMA foreign_keys=ON")
+        sql.execSQL(
+            "CREATE TABLE child_probe (id INTEGER PRIMARY KEY, characterId INTEGER NOT NULL " +
+                "REFERENCES characters(id) ON DELETE CASCADE)",
+        )
+        sql.execSQL("INSERT INTO child_probe (id, characterId) VALUES (1, $id)")
+
+        repo.save(sample(id).copy(displayName = "Edited"))
+
+        sql.query("SELECT COUNT(*) FROM child_probe").use {
+            it.moveToFirst()
+            assertEquals(1, it.getInt(0))
+        }
+    }
+
+    @Test
+    fun edgeValuesRoundTrip() = runBlocking {
+        val c = sample().copy(
+            modelPmx = null,
+            idleVmds = emptyList(),
+            emotionMap = mapOf(
+                Emotion.JOY to EmotionAction(listOf(MorphSpec("にこり", 0.7f)), null),
+                Emotion.SHY to EmotionAction(emptyList(), null),
+            ),
+        )
+        val id = repo.save(c)
+        assertEquals(c.copy(id = id), repo.get(id))
+    }
+
+    @Test
     fun corruptJsonFallsBackToEmpty() = runBlocking {
         val id = db.characterDao().upsert(
             CharacterEntity(
