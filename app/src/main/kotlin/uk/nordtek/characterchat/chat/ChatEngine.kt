@@ -40,8 +40,11 @@ sealed interface ChatEvent {
  * when untagged text is shown first). Text written before a tool call is shown and is part of
  * the turn's assistant text.
  *
- * Round cap: at most [MAX_ROUNDS] LLM calls per turn. If the last one still requests tools,
- * they are not executed and the turn completes with the text shown so far (no extra notice).
+ * Round cap: at most [MAX_TOOL_ROUNDS] tool-execution rounds per turn. If the model still asks
+ * for tools after that, one final LLM call is made with no tools offered so it must answer in
+ * text; tool calls in that final response are ignored. If the whole turn then has no text,
+ * [FALLBACK_REPLY] is shown (emotion TROUBLED unless one was already reported), so a capped
+ * turn never completes with an empty reply.
  *
  * Nothing is persisted here; the caller persists from [ChatEvent.TurnComplete].
  */
@@ -62,11 +65,14 @@ class ChatEngine(
         val messages = (trimHistory(history) + LlmMessage.User(userText)).toMutableList()
         val turn = TurnState(this)
 
-        for (round in 1..MAX_ROUNDS) {
+        var toolRounds = 0
+        while (true) {
+            val forced = toolRounds == MAX_TOOL_ROUNDS // final call: no tools, must answer in text
             val tagStream = EmotionTagStream()
             val roundText = StringBuilder()
             val calls = mutableListOf<LlmEvent.ToolCall>()
-            llm.stream(LlmRequest(model, system, messages.toList(), offered)).collect { event ->
+            val roundTools = if (forced) emptyList() else offered
+            llm.stream(LlmRequest(model, system, messages.toList(), roundTools)).collect { event ->
                 when (event) {
                     is LlmEvent.TextDelta -> turn.show(tagStream.push(event.text), roundText, fromFinish = false)
                     is LlmEvent.ToolCall -> calls += event
@@ -75,7 +81,12 @@ class ChatEngine(
             }
             turn.show(tagStream.finish(), roundText, fromFinish = true)
 
-            if (calls.isEmpty() || offered.isEmpty() || round == MAX_ROUNDS) break
+            if (forced) {
+                if (turn.text.isEmpty()) turn.fallback()
+                break
+            }
+            if (calls.isEmpty() || offered.isEmpty()) break
+            toolRounds++
             messages += LlmMessage.Assistant(roundText.toString(), calls.toList())
             for (call in calls) { // ids may repeat across rounds: results are paired per call, never via a map
                 emit(ChatEvent.ToolRunning(call.name))
@@ -107,6 +118,15 @@ class ChatEngine(
                 roundText.append(o.text)
                 text.append(o.text)
             }
+        }
+
+        suspend fun fallback() {
+            if (emotion == null) {
+                emotion = Emotion.TROUBLED
+                out.emit(ChatEvent.EmotionDetected(Emotion.TROUBLED))
+            }
+            out.emit(ChatEvent.Text(FALLBACK_REPLY))
+            text.append(FALLBACK_REPLY)
         }
     }
 
@@ -144,6 +164,9 @@ class ChatEngine(
         e as? LlmException ?: LlmException(LlmErrorKind.OTHER, "予期しないエラー") // never the original message/cause
 
     companion object {
-        const val MAX_ROUNDS = 8
+        /** Maximum tool-execution rounds per turn (LLM calls: up to this + 1). */
+        const val MAX_TOOL_ROUNDS = 8
+        /** Shown when a tool-capped turn produced no text at all. */
+        const val FALLBACK_REPLY = "うまく答えを出せなかったよ。もう一度聞いてくれる？"
     }
 }

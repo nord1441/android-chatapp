@@ -154,22 +154,46 @@ class ChatEngineTest {
         )
     }
 
-    @Test fun roundCapStopsAfterEightLlmCalls() = runTest {
-        val client = FakeLlmClient(script = { i -> flow { emit(call("c$i")); emit(done) } })
+    @Test fun eightToolRoundsThenForcedTextAnswer() = runTest {
+        val client = FakeLlmClient(script = { i ->
+            flow { if (i < 8) emit(call("c$i")) else emit(text("[emotion:sad]ごめん、見つからなかった")); emit(done) }
+        })
         val host = FakeToolHost()
         val events = ChatEngine({ client }, host).run()
-        assertEquals(8, client.requests.size)
-        assertEquals(7, host.calls.size)
-        assertEquals(ChatEvent.TurnComplete("", Emotion.NEUTRAL), events.last())
-        assertEquals(7, events.count { it is ChatEvent.ToolRunning })
+        assertEquals(9, client.requests.size)
+        assertEquals(8, host.calls.size)
+        assertEquals(8, events.count { it is ChatEvent.ToolRunning })
+        assertEquals(8, events.count { it is ChatEvent.ToolFinished })
+        for (i in 0 until 8) assertEquals(host.listTools(), client.requests[i].tools)
+        assertTrue(client.requests[8].tools.isEmpty())
+        assertEquals(8, client.requests[8].messages.count { it is LlmMessage.ToolResult })
+        assertEquals(ChatEvent.TurnComplete("ごめん、見つからなかった", Emotion.SAD), events.last())
         assertFalse(events.any { it is ChatEvent.Failed })
     }
 
-    @Test fun roundCapKeepsTextShownSoFar() = runTest {
+    @Test fun forcedFinalCallIgnoresToolCallsAndFallsBack() = runTest {
+        val client = FakeLlmClient(script = { i -> flow { emit(call("c$i")); emit(done) } })
+        val host = FakeToolHost()
+        val events = ChatEngine({ client }, host).run()
+        assertEquals(9, client.requests.size)
+        assertEquals(8, host.calls.size)
+        val fallback = ChatEngine.FALLBACK_REPLY
+        assertTrue(fallback.isNotEmpty())
+        assertEquals(
+            listOf(
+                ChatEvent.EmotionDetected(Emotion.TROUBLED), ChatEvent.Text(fallback),
+                ChatEvent.TurnComplete(fallback, Emotion.TROUBLED),
+            ),
+            events.takeLast(3),
+        )
+    }
+
+    @Test fun forcedFinalCallKeepsEarlierTextWithoutFallback() = runTest {
         val client = FakeLlmClient(script = { i ->
             flow { if (i == 0) emit(text("[emotion:troubled]えっと")); emit(call("c$i")); emit(done) }
         })
         val events = ChatEngine({ client }, FakeToolHost()).run()
+        assertEquals(9, client.requests.size)
         assertEquals(ChatEvent.TurnComplete("えっと", Emotion.TROUBLED), events.last())
     }
 
