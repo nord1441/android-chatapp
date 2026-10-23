@@ -5,14 +5,25 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.Text
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import uk.nordtek.characterchat.ui.AppRoot
+import uk.nordtek.characterchat.ui.ChatViewModel
+import uk.nordtek.characterchat.ui.ChatViewModelFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val container get() = (application as CharacterChatApp).container
+
+    private val chatViewModel: ChatViewModel by viewModels {
+        ChatViewModelFactory(container.chatDeps(), java.time.Clock.systemDefaultZone())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { Text("hello") }
+        setContent { AppRoot(container, chatViewModel) }
         if (savedInstanceState == null) handleOAuthRedirect(intent)
     }
 

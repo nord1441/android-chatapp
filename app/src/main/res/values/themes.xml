@@ -1,0 +1,7 @@
+<resources>
+    <!-- Follows the system dark/light setting; Compose draws everything. -->
+    <style name="Theme.CharacterChat" parent="android:Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+    </style>
+</resources>
