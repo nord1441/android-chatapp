@@ -1,6 +1,8 @@
 package uk.nordtek.characterchat.data
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "characters")
@@ -15,4 +17,37 @@ data class CharacterEntity(
     val y: Float,
     val scale: Float,
     val rotYDeg: Float,
+)
+
+/**
+ * No foreign key on [characterId] on purpose: deleting a character must neither cascade-delete nor be blocked by
+ * its chat history. [deletedLocally] is a soft-delete flag (see ChatRepository.deleteLocal); the row is kept so
+ * [notionPageId] stays resolvable for pending Notion operations.
+ */
+@Entity(tableName = "sessions", indices = [Index("characterId"), Index("lastActivityAt")])
+data class SessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val characterId: Long,
+    val startedAt: Long, // epoch millis
+    val lastActivityAt: Long, // epoch millis
+    val notionPageId: String?,
+    val title: String,
+    val deletedLocally: Boolean = false,
+)
+
+@Entity(
+    tableName = "messages",
+    foreignKeys = [ForeignKey(
+        entity = SessionEntity::class, parentColumns = ["id"], childColumns = ["sessionId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("sessionId", "createdAt", "id")],
+)
+data class MessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val role: String,
+    val text: String,
+    val emotion: String?,
+    val createdAt: Long, // epoch millis
 )

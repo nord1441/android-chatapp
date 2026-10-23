@@ -1,0 +1,85 @@
+package uk.nordtek.characterchat.chat
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import uk.nordtek.characterchat.avatar.Emotion
+import uk.nordtek.characterchat.data.ChatDao
+import uk.nordtek.characterchat.data.MessageEntity
+import uk.nordtek.characterchat.data.SessionEntity
+import uk.nordtek.characterchat.llm.LlmMessage
+import java.time.Instant
+
+data class SessionRow(
+    val id: Long,
+    val characterId: Long,
+    val startedAt: Instant,
+    val lastActivityAt: Instant,
+    val notionPageId: String?,
+    val title: String,
+)
+
+data class MessageRow(
+    val id: Long,
+    val sessionId: Long,
+    val role: String, // "user" | "assistant"
+    val text: String,
+    val emotion: String?,
+    val createdAt: Instant,
+)
+
+/**
+ * Persists chat sessions and messages. Only user/assistant texts are stored; tool-call turns are NOT persisted, so
+ * after a resume [toHistory] holds final texts only (valid for every provider).
+ */
+class ChatRepository(private val dao: ChatDao) {
+    suspend fun startSession(characterId: Long, now: Instant): SessionRow {
+        val e = SessionEntity(
+            characterId = characterId, startedAt = now.toEpochMilli(), lastActivityAt = now.toEpochMilli(),
+            notionPageId = null, title = "",
+        )
+        return e.copy(id = dao.insertSession(e)).toRow()
+    }
+
+    /** Appends a message and bumps the session's lastActivityAt. Ignored for unknown or locally deleted sessions. */
+    suspend fun append(sessionId: Long, role: String, text: String, emotion: Emotion?, now: Instant) {
+        require(role == "user" || role == "assistant") { "role must be user|assistant: $role" }
+        dao.appendAndTouch(MessageEntity(
+            sessionId = sessionId, role = role, text = text, emotion = emotion?.tag, createdAt = now.toEpochMilli(),
+        ))
+    }
+
+    suspend fun setNotionPage(sessionId: Long, pageId: String) = dao.setNotionPage(sessionId, pageId)
+
+    suspend fun setTitle(sessionId: Long, title: String) = dao.setTitle(sessionId, title)
+
+    /** Most recently active first; locally deleted sessions are hidden. */
+    fun observeSessions(): Flow<List<SessionRow>> = dao.observeSessions().map { l -> l.map { it.toRow() } }
+
+    /** Chronological (createdAt, then id). */
+    fun observeMessages(sessionId: Long): Flow<List<MessageRow>> =
+        dao.observeMessages(sessionId).map { l -> l.map { it.toRow() } }
+
+    /** Sets lastActivityAt = [now]. Throws [IllegalArgumentException] for unknown or locally deleted sessions. */
+    suspend fun resume(sessionId: Long, now: Instant): SessionRow =
+        requireNotNull(dao.resume(sessionId, now.toEpochMilli())) { "No resumable session $sessionId" }.toRow()
+
+    /**
+     * Soft delete: flags the session and removes its messages; the row (and its notionPageId) is kept so pending
+     * Notion operations can still resolve it.
+     */
+    suspend fun deleteLocal(sessionId: Long) = dao.softDelete(sessionId)
+
+    suspend fun toHistory(sessionId: Long): List<LlmMessage> = dao.getMessages(sessionId).mapNotNull {
+        when (it.role) {
+            "user" -> LlmMessage.User(it.text)
+            "assistant" -> LlmMessage.Assistant(it.text, emptyList())
+            else -> null
+        }
+    }
+}
+
+private fun SessionEntity.toRow() = SessionRow(
+    id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title,
+)
+
+private fun MessageEntity.toRow() = MessageRow(id, sessionId, role, text, emotion, Instant.ofEpochMilli(createdAt))
