@@ -26,7 +26,16 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import uk.nordtek.characterchat.avatar.PmxMorphNames
+import uk.nordtek.characterchat.character.AssetImportException
+import uk.nordtek.characterchat.character.Character
+import uk.nordtek.characterchat.character.CharacterAssets
 import uk.nordtek.characterchat.character.CharacterRepository
+import uk.nordtek.characterchat.importer.AssetImporter
+import uk.nordtek.characterchat.importer.FileNode
+import uk.nordtek.characterchat.ui.settings.CharacterEditorPort
+import uk.nordtek.characterchat.ui.settings.CharacterListPort
+import java.io.File
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.KeystoreSecretStore
@@ -344,6 +353,7 @@ class AppContainer(
                 }
             } } finally { serversLoaded.complete(Unit) }
         }
+        appScope.launch { quietly { characterAssets.sweepOrphans() } }
         startupWork = appScope.launch(dispatchers.io) {
             quietly {
                 awaitLoaded()
@@ -494,6 +504,40 @@ class AppContainer(
         override suspend fun hasBearerToken(server: McpServer): Boolean = hasMcpBearerToken(server)
         override suspend fun logout(serverId: String) = logoutMcp(serverId)
         override fun isExcludedFromLlm(server: McpServer): Boolean = this@AppContainer.isExcludedFromLlm(server)
+    }
+
+    // ---- characters, background, licenses (Task 19C-1) ----------------------------------------------------------------
+
+    val characterAssets: CharacterAssets by lazy { CharacterAssets(appContext, AssetImporter(appContext), dispatchers.io, characters, settings) }
+
+    /** Copies a picked PMX folder into app storage; returns the .pmx path. Throws [AssetImportException]; cleans up after itself. */
+    suspend fun importModel(tree: FileNode): String = characterAssets.importModel(tree)
+
+    /** Copies a picked VMD into app storage; returns its path. Throws [AssetImportException]. */
+    suspend fun importMotion(uri: Uri, displayName: String): String = characterAssets.importMotion(uri, displayName)
+
+    /** Deletes the character and its imported files; chat sessions of the character stay. */
+    suspend fun deleteCharacter(id: Long) = characterAssets.deleteCharacter(id)
+
+    /** Makes [id] the chat's character (the chat screen is told separately by the UI, which owns its view model). */
+    suspend fun selectCharacter(id: Long) = settings.setSelectedCharacterId(id)
+
+    fun characterListPort(): CharacterListPort = object : CharacterListPort {
+        override val characters: Flow<List<Character>> get() = this@AppContainer.characters.observeAll()
+        override val selectedId: Flow<Long?> get() = settings.selectedCharacterId
+        override suspend fun select(id: Long) = selectCharacter(id)
+        override suspend fun delete(id: Long) = deleteCharacter(id)
+    }
+
+    fun characterEditorPort(): CharacterEditorPort = object : CharacterEditorPort {
+        override suspend fun load(id: Long): Character? = characters.get(id)
+        override suspend fun save(character: Character): Long = characters.save(character)
+        override suspend fun importModel(tree: FileNode): String = this@AppContainer.importModel(tree)
+        override suspend fun importMotion(uri: Uri, displayName: String): String = this@AppContainer.importMotion(uri, displayName)
+        override suspend fun morphNames(pmxPath: String): List<String> = withContext(dispatchers.io) {
+            if (characterAssets.isInsideModels(pmxPath)) PmxMorphNames.readCached(File(pmxPath)) else emptyList()
+        }
+        override suspend fun releaseAssets(paths: Collection<String>) = characterAssets.releaseAssets(paths)
     }
 
     /** Tests only: stops background work and closes an in-memory database. */

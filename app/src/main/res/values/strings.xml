@@ -188,4 +188,102 @@
     <string name="notion_records_failed">失敗: %1$d 件</string>
     <string name="notion_retry_failed">失敗した記録を再試行</string>
     <string name="notion_retry_done">%1$d 件を再試行に回しました</string>
+
+    <!-- Characters -->
+    <string name="character_title">キャラクター</string>
+    <string name="character_new">新しいキャラクター</string>
+    <string name="character_empty">キャラクターがいません。「新しいキャラクター」から作成できます。</string>
+    <string name="character_model_loaded">読み込み済み</string>
+    <string name="character_model_missing">モデル未設定</string>
+    <string name="character_in_use">使用中</string>
+    <string name="character_action_select">選択</string>
+    <string name="character_action_edit">編集</string>
+    <string name="character_action_delete">削除</string>
+    <string name="character_delete_title">「%1$s」を削除しますか？</string>
+    <string name="character_delete_body">読み込んだモデルとモーションのファイルも削除されます。会話履歴は残ります。</string>
+    <string name="character_action_failed">操作に失敗しました</string>
+    <string name="character_persona_none">（性格・口調なし）</string>
+
+    <!-- Character editor -->
+    <string name="editor_title_new">キャラクターを作成</string>
+    <string name="editor_title_edit">キャラクターを編集</string>
+    <string name="editor_load_failed">キャラクターを読み込めませんでした</string>
+    <string name="editor_name">表示名</string>
+    <string name="editor_name_error">表示名を1〜40文字で入力してください</string>
+    <string name="editor_persona">性格・口調</string>
+    <string name="editor_persona_hint">キャラクターの口調や性格を書いてください</string>
+    <string name="editor_persona_counter">%1$d / %2$d</string>
+    <string name="editor_section_model">モデル</string>
+    <string name="editor_model_pick">PMXフォルダを選ぶ</string>
+    <string name="editor_model_replace">PMXフォルダを選び直す</string>
+    <string name="editor_model_clear">モデルを外す</string>
+    <string name="editor_model_busy">読み込み中…</string>
+    <string name="editor_err_no_pmx">PMXファイルが見つかりません</string>
+    <string name="editor_err_bad_path">フォルダの構造が不正です</string>
+    <string name="editor_err_io">読み込みに失敗しました</string>
+    <string name="editor_err_too_large">ファイルが大きすぎます</string>
+    <string name="editor_err_not_vmd">VMDファイル（.vmd）のみ追加できます</string>
+    <string name="editor_save_failed">保存に失敗しました</string>
+    <string name="editor_saved">保存しました</string>
+    <string name="editor_section_idle">待機モーション</string>
+    <string name="editor_idle_empty">待機モーションはありません</string>
+    <string name="editor_idle_add">VMDを追加</string>
+    <string name="editor_remove_desc">%1$sを削除</string>
+    <string name="editor_section_emotion">感情マッピング</string>
+    <string name="editor_emotion_summary">モーフ%1$d件・アクション%2$s</string>
+    <string name="editor_emotion_action_set">あり</string>
+    <string name="editor_emotion_action_none">なし</string>
+    <string name="editor_morph_add">モーフを追加</string>
+    <string name="editor_morph_limit">1つの感情に設定できるモーフは8個までです</string>
+    <string name="editor_morph_name">モーフ名</string>
+    <string name="editor_morph_suggest">候補</string>
+    <string name="editor_morph_suggest_desc">モデルのモーフ名の候補を表示</string>
+    <string name="editor_morph_weight">強さ %1$s</string>
+    <string name="editor_morph_remove_desc">モーフ行を削除</string>
+    <string name="editor_action_pick">アクションVMDを選ぶ</string>
+    <string name="editor_action_clear">アクションを外す</string>
+    <string name="editor_action_current">アクション: %1$s</string>
+    <string name="editor_section_transform">表示位置</string>
+    <string name="editor_transform_x">横位置 %1$s</string>
+    <string name="editor_transform_y">縦位置 %1$s</string>
+    <string name="editor_transform_scale">拡大 %1$s</string>
+    <string name="editor_transform_rot">回転 %1$s°</string>
+    <string name="editor_transform_reset">初期値に戻す</string>
+    <string name="editor_transform_note">プレビューはありません。保存後にチャット画面で確認してください。</string>
+    <string name="editor_save">保存</string>
+    <string name="editor_discard_title">変更を破棄しますか？</string>
+    <string name="editor_discard_body">保存していない変更と、読み込んだファイルが失われます。</string>
+    <string name="editor_discard">破棄</string>
+    <string name="editor_keep_editing">編集を続ける</string>
+
+    <string name="emotion_neutral">通常</string>
+    <string name="emotion_joy">喜び</string>
+    <string name="emotion_sad">悲しみ</string>
+    <string name="emotion_angry">怒り</string>
+    <string name="emotion_surprised">驚き</string>
+    <string name="emotion_troubled">困惑</string>
+    <string name="emotion_shy">照れ</string>
+
+    <!-- Background -->
+    <string name="background_title">背景</string>
+    <string name="background_current">現在の背景</string>
+    <string name="background_none">背景は設定されていません</string>
+    <string name="background_kind_image">画像</string>
+    <string name="background_kind_video">動画</string>
+    <string name="background_pick">画像または動画を選ぶ</string>
+    <string name="background_reset">標準の背景に戻す</string>
+    <string name="background_busy">読み込み中…</string>
+    <string name="background_err_unsupported">対応していないファイルです</string>
+    <string name="background_err_too_large">ファイルが大きすぎます（画像30MB・動画200MBまで）</string>
+    <string name="background_err_io">読み込みに失敗しました</string>
+    <string name="background_hint">選んだ画像・動画はアプリ内にコピーされます。</string>
+
+    <!-- Licenses -->
+    <string name="licenses_title">ライセンス</string>
+    <string name="licenses_app_version">%1$s バージョン %2$s</string>
+    <string name="licenses_deps_title">このアプリが使用するオープンソース</string>
+    <string name="licenses_deps_list">AndroidX（Core・Activity・Lifecycle・DataStore・DocumentFile・Browser）\nJetpack Compose\nRoom\nWorkManager\nOkHttp\nKotlin / kotlinx.coroutines / kotlinx.serialization\n\nいずれも Apache License 2.0</string>
+    <string name="licenses_third_party_title">ネイティブライブラリ等</string>
+    <string name="licenses_missing">ライセンス文書を読み込めませんでした</string>
+    <string name="licenses_loading">読み込み中…</string>
 </resources>

@@ -606,4 +606,73 @@ class AppContainerTest {
         assertTrue(port.servers.first().isEmpty())
         assertTrue(port.isExcludedFromLlm(server("x", "https://notion.evil.com/mcp")))
     }
+
+    // ---- Task 19C-1: characters, background, licenses -------------------------------------------------------------
+
+    private fun character(model: String? = null, idle: List<String> = emptyList()) = uk.nordtek.characterchat.character.Character(
+        0, "C", model, "p", idle, emptyMap(), uk.nordtek.characterchat.character.Transform(0f, 0f, 1f, 0f),
+    )
+
+    private fun node(f: File): uk.nordtek.characterchat.importer.FileNode = object : uk.nordtek.characterchat.importer.FileNode {
+        override val name get() = f.name
+        override val isDir get() = f.isDirectory
+        override fun children() = (f.listFiles() ?: emptyArray()).sorted().map { node(it) }
+        override fun openStream() = f.inputStream()
+    }
+
+    @Test
+    fun importModelIsPickedUpByTheEditorPortAndMorphNamesAreRead() = runBlocking {
+        val src = File.createTempFile("model", "dir").also { it.delete(); it.mkdirs() }
+        File(src, "m.pmx").writeBytes(
+            uk.nordtek.characterchat.avatar.PmxBuilder().apply { morphs = listOf(uk.nordtek.characterchat.avatar.PmxBuilder.Morph("まばたき", 1)) }.build(),
+        )
+        val port = c.characterEditorPort()
+        val pmx = port.importModel(node(src))
+        assertTrue(File(pmx).isFile)
+        assertTrue(pmx.contains("/models/m"))
+        assertEquals(listOf("まばたき"), port.morphNames(pmx))
+        assertEquals(emptyList<String>(), port.morphNames(File(src, "m.pmx").absolutePath)) // outside our models dir: never read
+        assertTrue(src.deleteRecursively())
+    }
+
+    @Test
+    fun deleteCharacterRemovesFilesAndKeepsChatSessions() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val src = File.createTempFile("model", "dir").also { it.delete(); it.mkdirs() }
+        File(src, "m.pmx").writeText("x")
+        val pmx = c.importModel(node(src))
+        val motion = File(ctx.filesDir, "motions").also { it.mkdirs() }.let { File(it, "x.vmd").also { f -> f.writeText("v") } }
+        val id = c.characters.save(character(pmx, listOf(motion.absolutePath)))
+        c.settings.setSelectedCharacterId(id)
+        val session = c.chats.startSession(id, java.time.Instant.parse("2026-01-01T00:00:00Z")).id
+        c.deleteCharacter(id)
+        assertNull(c.characters.get(id))
+        assertFalse(File(pmx).parentFile!!.exists())
+        assertFalse(motion.exists())
+        assertNull(c.settings.selectedCharacterId.first())
+        assertNotNull("sessions of a deleted character stay", c.chats.get(session))
+        assertTrue(src.deleteRecursively())
+    }
+
+    @Test
+    fun selectCharacterPersistsAndListPortSeesIt() = runBlocking {
+        val id = c.characters.save(character())
+        val port = c.characterListPort()
+        port.select(id)
+        assertEquals(id, port.selectedId.first())
+        assertEquals(listOf(id), port.characters.first().map { it.id })
+        port.delete(id)
+        assertTrue(port.characters.first().isEmpty())
+    }
+
+    @Test
+    fun startSweepsOrphanedAssetsOnlyAfterTheDatabaseIsReadable() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val orphan = File(ctx.filesDir, "models/orphan/a.pmx").also { it.parentFile!!.mkdirs(); it.writeText("x") }
+        val kept = File(ctx.filesDir, "models/kept/a.pmx").also { it.parentFile!!.mkdirs(); it.writeText("x") }
+        c.characters.save(character(kept.absolutePath))
+        c.start()
+        withTimeout(5_000) { while (orphan.exists()) delay(20) }
+        assertTrue(kept.exists())
+    }
 }

@@ -37,7 +37,7 @@ fun AppRoot(container: AppContainer, viewModel: ChatViewModel, modifier: Modifie
                 onDelete = viewModel::deleteSession,
                 modifier = modifier,
             )
-            Screen.Settings -> SettingsHomeScreen(container, onBack = { screen = Screen.Chat }, modifier = modifier)
+            Screen.Settings -> SettingsHomeScreen(container, onBack = { screen = Screen.Chat }, modifier = modifier, onCharacterSelected = viewModel::switchCharacter)
         }
     }
 }

@@ -11,12 +11,9 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
 
     Mcp(R.string.settings_item_mcp),
 
-    /** Task 19C. */
     Characters(R.string.settings_item_characters),
 
-    /** Task 19C. */
     Background(R.string.settings_item_background),
 
-    /** Task 19C. */
     Licenses(R.string.settings_item_licenses),
 }
