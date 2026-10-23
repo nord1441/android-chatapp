@@ -178,6 +178,9 @@ class MemoryRecorder(
         throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "corrupt payload", e)
     }
 
+    /** Re-queues every FAILED op (see [PendingOpDao.retryFailed]); the caller schedules a flush. Returns how many. */
+    suspend fun retryFailed(): Int = pending.retryFailed()
+
     fun pendingCount(): Flow<Int> = pending.observeCount()
 
     fun failedOps(): Flow<List<PendingOpEntity>> = pending.observeFailed()

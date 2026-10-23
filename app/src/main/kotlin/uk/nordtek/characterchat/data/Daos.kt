@@ -7,6 +7,7 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import uk.nordtek.characterchat.mcp.McpServerRepository
+import uk.nordtek.characterchat.memory.PendingKind
 import uk.nordtek.characterchat.memory.PendingStatus
 
 @Dao
@@ -186,6 +187,37 @@ interface PendingOpDao {
     suspend fun completeCreatePage(opId: Long, sessionId: Long, pageId: String, title: String, databaseId: String? = null) {
         setSessionPage(sessionId, pageId, databaseId, title)
         delete(opId)
+    }
+
+    @Query("UPDATE pending_ops SET status = 'PENDING', attempts = 0, lastError = NULL WHERE status = 'FAILED'")
+    suspend fun resetFailed(): Int
+
+    /**
+     * Re-queues every FAILED op (PENDING, attempts 0, no error); dependents of a failed CREATE_PAGE are FAILED too
+     * and come back with it. A CREATE_PAGE that would now be redundant is deleted instead: when its session already
+     * has a page, or when an older CREATE_PAGE of the session is kept (ops run in id order, so the oldest one runs
+     * first and creates the page the later ops append to). This keeps a retry from creating a second Notion page.
+     * Returns the number of FAILED ops that were re-queued or dropped.
+     */
+    @Transaction
+    suspend fun retryFailed(): Int {
+        val all = listAll()
+        if (all.none { it.status == PendingStatus.FAILED }) return 0
+        val keptCreate = HashSet<Long>()
+        var touched = 0
+        for (op in all) {
+            if (op.kind != PendingKind.CREATE_PAGE) continue
+            val redundant = sessionPageId(op.sessionId) != null || op.sessionId in keptCreate
+            if (redundant) {
+                if (op.status == PendingStatus.FAILED || op.sessionId in keptCreate) {
+                    if (op.status == PendingStatus.FAILED) touched++
+                    delete(op.id)
+                }
+            } else {
+                keptCreate += op.sessionId
+            }
+        }
+        return touched + resetFailed()
     }
 
     /** Marks [opId] FAILED; when [cascade] (a failed CREATE_PAGE) the session's later PENDING ops fail too. */

@@ -291,6 +291,82 @@ class MemoryRecorderTest {
     }
 
     @Test
+    fun retryFailedResetsFailedOpsIncludingDependentsAndTheyRunAgain() = runBlocking {
+        val r = recorder()
+        val s1 = chats.startSession(1, t0)
+        var failCreate = true
+        writer.script = { c -> if (failCreate && c is FakeNotionWriter.Call.Create) throw permanent("no access") }
+        turn(r, s1, 1, "A")
+        turn(r, s1, 2, "A")
+        // turn 1: CREATE + APPEND (cascade); turn 2 queued a fresh CREATE (the failed one no longer counts) + APPEND
+        assertEquals(4, r.failedOps().first().size)
+
+        failCreate = false
+        assertEquals(4, r.retryFailed()) // the redundant second CREATE is dropped, the rest re-queued
+        val reset = ops()
+        assertEquals(3, reset.size)
+        assertTrue(reset.all { it.status == PendingStatus.PENDING && it.attempts == 0 && it.lastError == null })
+        assertEquals(3, r.pendingCount().first())
+        assertEquals(0, r.failedOps().first().size)
+
+        assertEquals(FlushResult.DONE, r.flush())
+        assertEquals(1, creates().size)
+        assertEquals(2, appends().size)
+        assertEquals(page(1), chats.get(s1.id)!!.notionPageId)
+        assertTrue(ops().isEmpty())
+    }
+
+    @Test
+    fun retryFailedWithNothingFailedIsANoOp() = runBlocking {
+        val r = recorder()
+        assertEquals(0, r.retryFailed())
+        val s1 = chats.startSession(1, t0)
+        writer.script = { throw transient() }
+        turn(r, s1, 1)
+        val before = ops()
+        assertEquals(0, r.retryFailed()) // transient ops are PENDING already and keep their attempts
+        assertEquals(before, ops())
+    }
+
+    @Test
+    fun retryFailedDoesNotRecreateAPageThatAFreshCreateAlreadyMade() = runBlocking {
+        val r = recorder()
+        val s1 = chats.startSession(1, t0)
+        var failCreate = true
+        writer.script = { c -> if (failCreate && c is FakeNotionWriter.Call.Create) throw permanent("no access") }
+        turn(r, s1, 1, "A") // CREATE#1 FAILED + APPEND FAILED
+        failCreate = false
+        llmReplies += "新タイトル\n本文"
+        turn(r, s1, 2, "A") // fresh CREATE#2 succeeds
+        assertEquals(1, creates().size)
+        assertEquals(page(1), chats.get(s1.id)!!.notionPageId)
+
+        r.retryFailed()
+        assertEquals(FlushResult.DONE, r.flush())
+        assertEquals("a superseded CREATE must not produce a second page", 1, creates().size)
+        assertTrue(appends().all { it.pageId == page(1) })
+        assertTrue(ops().isEmpty())
+    }
+
+    @Test
+    fun retryFailedKeepsOnlyTheOldestCreatePerSession() = runBlocking {
+        val r = recorder()
+        val s1 = chats.startSession(1, t0)
+        var failCreate = true
+        writer.script = { c -> if (failCreate && c is FakeNotionWriter.Call.Create) throw permanent("no access") }
+        turn(r, s1, 1, "A") // CREATE#1 + APPEND failed
+        writer.script = { throw transient() }
+        turn(r, s1, 2, "A") // fresh CREATE#2 + APPEND stay PENDING
+        writer.script = {}
+        failCreate = false
+        r.retryFailed()
+        assertEquals(1, ops().count { it.kind == PendingKind.CREATE_PAGE })
+        assertEquals(FlushResult.DONE, r.flush())
+        assertEquals(1, creates().size)
+        assertEquals(2, appends().size)
+    }
+
+    @Test
     fun permanentAppendFailureDoesNotBlockLaterAppends() = runBlocking {
         val r = recorder()
         val s = chats.startSession(1, t0)
