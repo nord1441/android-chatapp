@@ -30,33 +30,57 @@ internal data class PendingAuthorization(
 
 /**
  * OAuth state in the encrypted [SecretStore] as JSON: `oauth.tokens.<serverId>`, `oauth.client.<serverId>` and the
- * single `oauth.pending` list. All methods block (Keystore); call them off the main thread. A corrupted entry reads
+ * single `oauth.pending` list. Tokens and the client registration are bound to the server URL's origin
+ * ([McpOrigin]): a read for another origin, or of a legacy entry without one, returns null (never sent elsewhere). All methods block (Keystore); call them off the main thread. A corrupted entry reads
  * as null/empty and is removed. Writes use the durable (synchronous commit) path; one write per token set, so
  * access and refresh token are replaced atomically and a rotated refresh token survives a crash right after.
  */
 class TokenStore(private val secrets: SecretStore) {
     @Serializable
-    private data class StoredTokens(val accessToken: String, val refreshToken: String? = null, val expiresAtMillis: Long)
+    private data class StoredTokens(
+        val accessToken: String, val refreshToken: String? = null, val expiresAtMillis: Long, val origin: String? = null,
+    )
 
-    fun load(serverId: String): OAuthTokens? =
-        read(tokensKey(serverId), StoredTokens.serializer())?.takeIf { it.accessToken.isNotEmpty() }
+    @Serializable
+    private data class StoredClient(val clientId: String, val redirectUri: String, val issuer: String, val origin: String? = null)
+
+    /** Tokens for [serverId] only if they were stored for [origin]. */
+    fun load(serverId: String, origin: String): OAuthTokens? =
+        read(tokensKey(serverId), StoredTokens.serializer())?.takeIf { it.accessToken.isNotEmpty() && it.origin == origin }
             ?.let { OAuthTokens(it.accessToken, it.refreshToken, Instant.ofEpochMilli(it.expiresAtMillis)) }
 
     /** Durable (on disk when it returns); throws if the write was not persisted. */
-    fun save(serverId: String, t: OAuthTokens) = secrets.putDurable(
+    fun save(serverId: String, origin: String, t: OAuthTokens) = secrets.putDurable(
         tokensKey(serverId),
-        json.encodeToString(StoredTokens.serializer(), StoredTokens(t.accessToken, t.refreshToken, t.expiresAt.toEpochMilli())),
+        json.encodeToString(StoredTokens.serializer(), StoredTokens(t.accessToken, t.refreshToken, t.expiresAt.toEpochMilli(), origin)),
     )
 
     fun clear(serverId: String) = secrets.removeDurable(tokensKey(serverId))
 
-    fun loadClient(serverId: String): OAuthClientInfo? =
-        read(clientKey(serverId), OAuthClientInfo.serializer())?.takeIf { it.clientId.isNotEmpty() }
+    /** The registration for [serverId] only if it was made for [origin]. */
+    fun loadClient(serverId: String, origin: String): OAuthClientInfo? =
+        read(clientKey(serverId), StoredClient.serializer())?.takeIf { it.clientId.isNotEmpty() && it.origin == origin }
+            ?.let { OAuthClientInfo(it.clientId, it.redirectUri, it.issuer) }
 
-    fun saveClient(serverId: String, c: OAuthClientInfo) =
-        secrets.putDurable(clientKey(serverId), json.encodeToString(OAuthClientInfo.serializer(), c))
+    fun saveClient(serverId: String, origin: String, c: OAuthClientInfo) = secrets.putDurable(
+        clientKey(serverId),
+        json.encodeToString(StoredClient.serializer(), StoredClient(c.clientId, c.redirectUri, c.issuer, origin)),
+    )
 
     fun clearClient(serverId: String) = secrets.removeDurable(clientKey(serverId))
+
+    /** True when anything (tokens, registration, pending login) is stored for [serverId], whatever its origin. */
+    fun hasAny(serverId: String): Boolean =
+        secrets.get(tokensKey(serverId)) != null || secrets.get(clientKey(serverId)) != null ||
+            loadPending().any { it.serverId == serverId }
+
+    /** Durably removes tokens, registration and pending logins of [serverId] (server edited to a new origin/auth, or deleted). */
+    fun clearAll(serverId: String) {
+        clear(serverId)
+        clearClient(serverId)
+        val pending = loadPending()
+        if (pending.any { it.serverId == serverId }) savePending(pending.filter { it.serverId != serverId })
+    }
 
     internal fun loadPending(): List<PendingAuthorization> =
         read(PENDING_KEY, ListSerializer(PendingAuthorization.serializer())).orEmpty()

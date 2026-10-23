@@ -26,30 +26,68 @@ data class McpServer(
 }
 
 internal fun bearerSecretKey(serverId: String) = "mcp.bearer.$serverId"
+/** Origin ([McpOrigin]) the bearer token was entered for; the token is only sent there. */
+internal fun bearerOriginKey(serverId: String) = "mcp.bearerOrigin.$serverId"
+
+/**
+ * Outcome of [McpServerRepository.save]. [credentialsCleared] = the server's URL origin or auth type changed and its
+ * stored login (OAuth tokens / registration / pending login, bearer token) was deleted: the UI should tell the user
+ * to log in (or enter the token) again.
+ */
+data class SaveResult(val credentialsCleared: Boolean)
 
 class McpServerRepository(private val dao: McpServerDao, private val secrets: SecretStore) {
     fun observeAll(): Flow<List<McpServer>> = dao.observeAll().map { list -> list.map(::toServer) }
 
-    /** Throws [IllegalArgumentException] for an invalid id, url or token. [bearerToken] null keeps the stored one. */
-    suspend fun save(server: McpServer, bearerToken: String?) {
+    /**
+     * Throws [IllegalArgumentException] for an invalid id, url or token. [bearerToken] null keeps the stored one.
+     *
+     * When an existing server's URL ORIGIN (scheme, host, port) or auth type changes, all of its stored credentials
+     * are durably deleted BEFORE the new configuration is written, so a token can never follow the server to another
+     * host. A path-only change keeps the login. Blocks on the encrypted store: call off the main thread.
+     */
+    suspend fun save(server: McpServer, bearerToken: String?): SaveResult {
         require(ID_REGEX.matches(server.id)) { "サーバーIDは英小文字・数字・ハイフンの1〜32文字にしてください" }
         require(isAllowedUrl(server.url)) { "URLはhttps://で始まる必要があります" }
         require(bearerToken == null || bearerToken.all { it.code in 0x20..0x7e }) { "トークンに使えない文字が含まれています" }
+        val origin = requireNotNull(McpOrigin.of(server.url)) { "URLはhttps://で始まる必要があります" }
+        val existing = dao.get(server.id)
+        val changed = existing != null && (McpOrigin.of(existing.url) != origin || existing.auth != server.auth.name)
+        var cleared = false
+        if (changed) {
+            cleared = hasCredentials(server.id)
+            clearCredentials(server.id)
+        }
         when {
-            server.auth != McpAuth.BEARER -> secrets.remove(bearerSecretKey(server.id))
-            !bearerToken.isNullOrEmpty() -> secrets.put(bearerSecretKey(server.id), bearerToken)
+            server.auth != McpAuth.BEARER -> { secrets.removeDurable(bearerSecretKey(server.id)); secrets.removeDurable(bearerOriginKey(server.id)) }
+            !bearerToken.isNullOrEmpty() -> {
+                secrets.putDurable(bearerOriginKey(server.id), origin) // origin first: a token without it is never sent
+                secrets.putDurable(bearerSecretKey(server.id), bearerToken)
+            }
         }
         dao.upsert(
             McpServerEntity(
                 server.id, server.name, server.url, server.auth.name, server.enabled, encodeTools(server.disabledTools),
             ),
         )
+        return SaveResult(cleared)
     }
 
     suspend fun delete(id: String) {
         dao.delete(id)
-        secrets.remove(bearerSecretKey(id))
+        clearCredentials(id)
     }
+
+    private fun hasCredentials(id: String): Boolean = secrets.get(bearerSecretKey(id)) != null || tokens.hasAny(id)
+
+    /** Bearer token and every OAuth artefact of [id], durably. */
+    private fun clearCredentials(id: String) {
+        secrets.removeDurable(bearerSecretKey(id))
+        secrets.removeDurable(bearerOriginKey(id))
+        tokens.clearAll(id)
+    }
+
+    private val tokens = TokenStore(secrets)
 
     suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled)
 
@@ -83,6 +121,8 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
 class BearerAuthProvider(private val secrets: SecretStore) : McpAuthProvider {
     override suspend fun authorizationHeader(server: McpServer): String? {
         if (server.auth != McpAuth.BEARER) return null
+        val origin = McpOrigin.of(server.url) ?: return null
+        if (secrets.get(bearerOriginKey(server.id)) != origin) return null // legacy (no origin) or another host: never send
         val token = secrets.get(bearerSecretKey(server.id))?.takeIf { it.isNotEmpty() } ?: return null
         return "Bearer $token"
     }

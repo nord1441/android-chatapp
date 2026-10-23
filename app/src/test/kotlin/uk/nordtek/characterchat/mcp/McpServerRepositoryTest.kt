@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -98,5 +99,81 @@ class McpServerRepositoryTest {
 
     @Test fun tokenWithControlCharsRejected() {
         rejects { repo.save(s(), "abc\nX: y") }
+    }
+
+    // ---- credentials are cleared when a server's origin or auth type changes (Task 18A fix) ------------------
+
+    private val tokens get() = TokenStore(secrets)
+    private fun seedOAuth(id: String, url: String) {
+        val o = McpOrigin.of(url)!!
+        tokens.save(id, o, OAuthTokens("at", "rt", java.time.Instant.parse("2030-01-01T00:00:00Z")))
+        tokens.saveClient(id, o, OAuthClientInfo("cid", McpOAuth.REDIRECT_URI, "https://issuer.example"))
+        tokens.savePending(listOf(PendingAuthorization("st", "ver", id, url, "https://issuer.example", 0)))
+    }
+
+    @Test fun oauthOriginChangeClearsTokensClientAndPending() = runBlocking {
+        val a = s(id = "nt", url = "https://mcp.notion.com/mcp", auth = McpAuth.OAUTH)
+        assertFalse(repo.save(a, null).credentialsCleared)
+        seedOAuth("nt", a.url)
+        val r = repo.save(a.copy(url = "https://evil.example/mcp"), null)
+        assertTrue(r.credentialsCleared)
+        assertFalse(tokens.hasAny("nt"))
+        assertTrue(tokens.loadPending().isEmpty())
+        assertNull(tokens.load("nt", McpOrigin.of(a.url)!!))
+    }
+
+    @Test fun samePathEditKeepsOAuthLogin() = runBlocking {
+        val a = s(id = "nt", url = "https://mcp.notion.com/mcp", auth = McpAuth.OAUTH)
+        repo.save(a, null)
+        seedOAuth("nt", a.url)
+        val r = repo.save(a.copy(url = "https://mcp.notion.com/other", name = "renamed"), null)
+        assertFalse(r.credentialsCleared)
+        assertNotNull(tokens.load("nt", McpOrigin.of(a.url)!!))
+    }
+
+    @Test fun authTypeChangeClearsOAuth() = runBlocking {
+        val a = s(id = "nt", url = "https://mcp.notion.com/mcp", auth = McpAuth.OAUTH)
+        repo.save(a, null)
+        seedOAuth("nt", a.url)
+        assertTrue(repo.save(a.copy(auth = McpAuth.BEARER), "TOK").credentialsCleared)
+        assertFalse(tokens.hasAny("nt"))
+        assertEquals("Bearer TOK", BearerAuthProvider(secrets).authorizationHeader(a.copy(auth = McpAuth.BEARER)))
+    }
+
+    @Test fun bearerOriginChangeClearsTokenAndNoHeaderIsSent() = runBlocking {
+        repo.save(s(), "TOK")
+        val moved = s(url = "https://other.example/mcp")
+        val r = repo.save(moved, null)
+        assertTrue(r.credentialsCleared)
+        assertNull(secrets.get("mcp.bearer.gh"))
+        assertNull(BearerAuthProvider(secrets).authorizationHeader(moved))
+    }
+
+    @Test fun bearerIsBoundToOriginEvenWithoutSave() = runBlocking {
+        repo.save(s(), "TOK")
+        assertEquals("Bearer TOK", BearerAuthProvider(secrets).authorizationHeader(s(url = "https://x.example/elsewhere")))
+        assertNull(BearerAuthProvider(secrets).authorizationHeader(s(url = "https://other.example/mcp")))
+    }
+
+    @Test fun legacyBearerWithoutOriginSendsNothing() = runBlocking {
+        repo.save(s(), null)
+        secrets.put("mcp.bearer.gh", "LEGACY")
+        assertNull(BearerAuthProvider(secrets).authorizationHeader(s()))
+    }
+
+    @Test fun bearerEditToNewOriginWithNewTokenWorks() = runBlocking {
+        repo.save(s(), "TOK")
+        val moved = s(url = "https://other.example/mcp")
+        repo.save(moved, "NEW")
+        assertEquals("Bearer NEW", BearerAuthProvider(secrets).authorizationHeader(moved))
+        assertNull(BearerAuthProvider(secrets).authorizationHeader(s()))
+    }
+
+    @Test fun deleteClearsOAuthToo() = runBlocking {
+        val a = s(id = "nt", url = "https://mcp.notion.com/mcp", auth = McpAuth.OAUTH)
+        repo.save(a, null)
+        seedOAuth("nt", a.url)
+        repo.delete("nt")
+        assertFalse(tokens.hasAny("nt"))
     }
 }

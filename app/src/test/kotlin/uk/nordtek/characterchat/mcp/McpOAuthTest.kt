@@ -127,6 +127,8 @@ class McpOAuthTest {
         try { evil.shutdown() } catch (_: java.io.IOException) {}
     }
 
+    private fun origin(): String = McpOrigin.of(server.url)!!
+
     private fun prm() = """{"resource":"$base","authorization_servers":["$base"],"scopes_supported":["default"]}"""
     private fun asMeta(issuer: String, s256: Boolean = true, registration: Boolean = true, token: String = "$issuer/token") = """
         {"issuer":"$issuer","authorization_endpoint":"$issuer/authorize","token_endpoint":"$token",
@@ -172,8 +174,8 @@ class McpOAuthTest {
     }
 
     private fun seedLoggedIn(access: String = "at-old", refresh: String? = "rt-old", expiresIn: Duration = Duration.ofSeconds(10)) {
-        store.saveClient(server.id, OAuthClientInfo("cid-1", McpOAuth.REDIRECT_URI, base))
-        store.save(server.id, OAuthTokens(access, refresh, clock.now.plus(expiresIn)))
+        store.saveClient(server.id, origin(), OAuthClientInfo("cid-1", McpOAuth.REDIRECT_URI, base))
+        store.save(server.id, origin(), OAuthTokens(access, refresh, clock.now.plus(expiresIn)))
     }
 
     // (a)
@@ -196,7 +198,7 @@ class McpOAuthTest {
         assertTrue(reg, reg.contains("\"grant_types\":[\"authorization_code\",\"refresh_token\"]"))
         assertTrue(reg, reg.contains("\"response_types\":[\"code\"]"))
         assertTrue(reg, reg.contains("\"token_endpoint_auth_method\":\"none\""))
-        assertEquals(OAuthClientInfo("cid-1", McpOAuth.REDIRECT_URI, base), store.loadClient(server.id))
+        assertEquals(OAuthClientInfo("cid-1", McpOAuth.REDIRECT_URI, base), store.loadClient(server.id, origin()))
 
         assertEquals("$base/authorize", uri.buildUpon().clearQuery().build().toString())
         assertEquals("code", uri.getQueryParameter("response_type"))
@@ -228,7 +230,7 @@ class McpOAuthTest {
     }
 
     @Test fun reRegistersWhenStoredClientBelongsToAnotherIssuer() = runBlocking {
-        store.saveClient(server.id, OAuthClientInfo("old", McpOAuth.REDIRECT_URI, "https://other.example"))
+        store.saveClient(server.id, origin(), OAuthClientInfo("old", McpOAuth.REDIRECT_URI, "https://other.example"))
         val uri = oauth().beginAuthorization(server)
         assertEquals(1, paths().count { it == "/register" })
         assertEquals("cid-1", uri.getQueryParameter("client_id"))
@@ -250,7 +252,7 @@ class McpOAuthTest {
     @Test fun issuerMismatchFails() = runBlocking {
         asOverride = { asMeta("https://evil.example") }
         expectOAuthFailure { oauth().beginAuthorization(server) }
-        assertNull(store.loadClient(server.id))
+        assertNull(store.loadClient(server.id, origin()))
     }
 
     @Test fun nonHttpsServerRejectedWithoutTestOverride() = runBlocking {
@@ -282,11 +284,11 @@ class McpOAuthTest {
         assertTrue(verifier.length in 43..128)
         assertEquals(auth.getQueryParameter("code_challenge"), s256(verifier))
 
-        val t = store.load(server.id)!!
+        val t = store.load(server.id, origin())!!
         assertEquals("at-1", t.accessToken)
         assertEquals("rt-1", t.refreshToken)
         assertEquals(clock.now.plusSeconds(3600), t.expiresAt)
-        assertTrue(o.isLoggedIn(server.id))
+        assertTrue(o.isLoggedIn(server))
         assertEquals("Bearer at-1", o.authorizationHeader(server))
     }
 
@@ -294,7 +296,7 @@ class McpOAuthTest {
         val o = oauth()
         val auth = o.beginAuthorization(server)
         o.completeAuthorization(server, redirect(auth, "code" to "c"))
-        assertNotNull(store.load(server.id))
+        assertNotNull(store.load(server.id, origin()))
     }
 
     @Test fun reusedStateFails() = runBlocking {
@@ -379,8 +381,8 @@ class McpOAuthTest {
         val e = expectOAuthFailure { o.completeAuthorization(redirect(auth, "code" to "c")) }
         assertTrue(e.message!!, e.message!!.contains("ログイン"))
         assertEquals(1, tokenCalls.get())
-        assertNull(store.loadClient(server.id))
-        assertNull(store.load(server.id))
+        assertNull(store.loadClient(server.id, origin()))
+        assertNull(store.load(server.id, origin()))
         // Next login registers a fresh client.
         o.beginAuthorization(server)
         assertEquals(2, paths().count { it == "/register" })
@@ -399,7 +401,7 @@ class McpOAuthTest {
         assertEquals("rt-old", form["refresh_token"])
         assertEquals("cid-1", form["client_id"])
         assertEquals(base, form["resource"])
-        assertEquals("rt-new", store.load(server.id)!!.refreshToken)
+        assertEquals("rt-new", store.load(server.id, origin())!!.refreshToken)
     }
 
     @Test fun validTokenIsNotRefreshed() = runTest {
@@ -410,7 +412,7 @@ class McpOAuthTest {
 
     @Test fun notLoggedInReturnsNull() = runBlocking {
         assertNull(oauth().authorizationHeader(server))
-        assertFalse(oauth().isLoggedIn(server.id))
+        assertFalse(oauth().isLoggedIn(server))
     }
 
     // (d)
@@ -419,8 +421,8 @@ class McpOAuthTest {
         tokenHandler = { oauthError("invalid_grant") }
         val o = oauth()
         assertNull(o.authorizationHeader(server))
-        assertNull(store.load(server.id))
-        assertNotNull("client registration kept", store.loadClient(server.id))
+        assertNull(store.load(server.id, origin()))
+        assertNotNull("client registration kept", store.loadClient(server.id, origin()))
         assertNull(o.authorizationHeader(server))
         assertEquals(1, tokenCalls.get())
     }
@@ -434,7 +436,7 @@ class McpOAuthTest {
         clock.now = clock.now.plusSeconds(100)
         tokenHandler = { okToken("at-3", null, expiresIn = 120) } // no rotation this time: keep rt-2
         assertEquals("Bearer at-3", o.authorizationHeader(server))
-        assertEquals("rt-2", store.load(server.id)!!.refreshToken)
+        assertEquals("rt-2", store.load(server.id, origin())!!.refreshToken)
         assertEquals(listOf("rt-old", "rt-2"), tokenRequests().map { it.form["refresh_token"] })
     }
 
@@ -444,10 +446,10 @@ class McpOAuthTest {
         val o = oauth()
         secrets.failTokenWrites = true // neither the new tokens can be saved nor the old ones removed
         assertNull(o.authorizationHeader(server))
-        assertEquals("rt-old", store.load(server.id)!!.refreshToken)
+        assertEquals("rt-old", store.load(server.id, origin())!!.refreshToken)
         secrets.failTokenWrites = false
         assertNull(o.authorizationHeader(server))
-        assertNull(store.load(server.id))
+        assertNull(store.load(server.id, origin()))
         assertEquals("rt-old was spent; it must not be sent again", 1, tokenCalls.get())
     }
 
@@ -463,7 +465,7 @@ class McpOAuthTest {
         assertEquals("Bearer at-old", o.authorizationHeader(server))
         clock.now = clock.now.plusSeconds(31)
         assertNull(o.authorizationHeader(server))
-        assertNull(store.load(server.id))
+        assertNull(store.load(server.id, origin()))
         assertEquals(1, tokenCalls.get())
     }
 
@@ -497,7 +499,7 @@ class McpOAuthTest {
         assertEquals("not yet expired: still usable", "Bearer at-old", o.authorizationHeader(server))
         clock.now = clock.now.plusSeconds(31)
         assertNull("expired and refresh failed", o.authorizationHeader(server))
-        assertEquals("rt-old", store.load(server.id)!!.refreshToken)
+        assertEquals("rt-old", store.load(server.id, origin())!!.refreshToken)
         tokenHandler = { okToken("at-2", "rt-2") }
         assertEquals("Bearer at-2", o.authorizationHeader(server))
         assertEquals(listOf("rt-old", "rt-old", "rt-old"), tokenRequests().map { it.form["refresh_token"] })
@@ -510,8 +512,8 @@ class McpOAuthTest {
         assertNull(o.authorizationHeader(server))
         assertNull(o.authorizationHeader(server))
         assertEquals(1, tokenCalls.get())
-        assertNull(store.loadClient(server.id))
-        assertNull(store.load(server.id))
+        assertNull(store.loadClient(server.id, origin()))
+        assertNull(store.load(server.id, origin()))
     }
 
     @Test fun onUnauthorizedRefreshesOnlyOnceForTheSameFailedToken() = runBlocking {
@@ -530,11 +532,11 @@ class McpOAuthTest {
     @Test fun logoutClearsTokensButKeepsClient() = runBlocking {
         seedLoggedIn(expiresIn = Duration.ofMinutes(30))
         val o = oauth()
-        assertTrue(o.isLoggedIn(server.id))
+        assertTrue(o.isLoggedIn(server))
         o.logout(server.id)
-        assertFalse(o.isLoggedIn(server.id))
+        assertFalse(o.isLoggedIn(server))
         assertNull(o.authorizationHeader(server))
-        assertNotNull(store.loadClient(server.id))
+        assertNotNull(store.loadClient(server.id, origin()))
     }
 
     @Test fun nonOAuthServerGetsNoHeader() = runBlocking {
@@ -545,8 +547,8 @@ class McpOAuthTest {
     @Test fun corruptedEntriesReadAsNullAndAreRemoved() {
         secrets.put("oauth.tokens.srv1", "{not json")
         secrets.put("oauth.client.srv1", "[]")
-        assertNull(store.load("srv1"))
-        assertNull(store.loadClient("srv1"))
+        assertNull(store.load("srv1", origin()))
+        assertNull(store.loadClient("srv1", origin()))
         assertNull(secrets.get("oauth.tokens.srv1"))
         assertNull(secrets.get("oauth.client.srv1"))
     }
@@ -584,7 +586,7 @@ class McpOAuthTest {
             assertTrue(e.message!!, e.message!!.contains("ログイン"))
         }
         assertEquals(0, evil.requestCount)
-        assertNull(store.load(server.id))
+        assertNull(store.load(server.id, origin()))
     }
 
     @Test fun redirectOnRefreshIsTransientAndKeepsTokens() = runBlocking {
@@ -593,7 +595,7 @@ class McpOAuthTest {
         val o = oauth()
         assertEquals("Bearer at-old", o.authorizationHeader(server))
         assertEquals(0, evil.requestCount)
-        assertEquals("rt-old", store.load(server.id)!!.refreshToken)
+        assertEquals("rt-old", store.load(server.id, origin())!!.refreshToken)
         redirects = emptyMap()
         tokenHandler = { okToken("at-2", "rt-2") }
         assertEquals("Bearer at-2", o.authorizationHeader(server))
@@ -614,7 +616,7 @@ class McpOAuthTest {
             expectOAuthFailure { oauth().beginAuthorization(server) }
             assertEquals("$path $code", 0, evil.requestCount)
         }
-        assertNull(store.loadClient(server.id))
+        assertNull(store.loadClient(server.id, origin()))
     }
 
     @Test fun redirectUriWithSlashPathIsAcceptedOtherPathsAreNot() = runBlocking {
@@ -636,5 +638,74 @@ class McpOAuthTest {
 
         fun s256(verifier: String): String = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)))
+    }
+
+    // ---- origin binding (Task 18A fix: tokens must never reach another host) ---------------------------------
+
+    @Test fun originOfNormalizesSchemeHostAndPort() {
+        assertEquals("https://mcp.notion.com:443", McpOrigin.of("https://MCP.Notion.com/mcp"))
+        assertEquals("https://mcp.notion.com:443", McpOrigin.of("https://mcp.notion.com:443/x?y"))
+        assertEquals("https://mcp.notion.com:8443", McpOrigin.of("https://mcp.notion.com:8443/mcp"))
+        assertNull(McpOrigin.of("not a url"))
+    }
+
+    @Test fun tokensAreNotSentToAnotherOrigin() = runBlocking {
+        seedLoggedIn(access = "at-secret", expiresIn = Duration.ofHours(1))
+        val other = MockWebServer()
+        other.start()
+        try {
+            other.enqueue(MockResponse().setResponseCode(401))
+            other.enqueue(MockResponse().setResponseCode(401))
+            val moved = server.copy(url = other.url("/mcp").toString())
+            val o = oauth()
+            assertNull(o.authorizationHeader(moved))
+            assertFalse(o.isLoggedIn(moved))
+            try { McpClient(moved, http, o).listTools() } catch (_: Exception) {}
+            assertTrue(other.requestCount >= 1)
+            repeat(other.requestCount) {
+                val r = other.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS)!!
+                assertNull("token sent to another origin", r.getHeader("Authorization"))
+            }
+            assertEquals(0, tokenCalls.get()) // no refresh attempted for the foreign origin
+            // the original origin still works
+            assertEquals("Bearer at-secret", o.authorizationHeader(server))
+        } finally {
+            other.shutdown()
+        }
+    }
+
+    @Test fun samePathChangeKeepsLogin() = runBlocking {
+        seedLoggedIn(access = "at-1", expiresIn = Duration.ofHours(1))
+        val moved = server.copy(url = "$base/other/path")
+        assertEquals("Bearer at-1", oauth().authorizationHeader(moved))
+        assertTrue(oauth().isLoggedIn(moved))
+    }
+
+    @Test fun legacyEntriesWithoutOriginAreNotLoggedIn() = runBlocking {
+        secrets.putDurable("oauth.tokens.srv1", """{"accessToken":"at-legacy","refreshToken":"rt","expiresAtMillis":${clock.now.plusSeconds(3600).toEpochMilli()}}""")
+        secrets.putDurable("oauth.client.srv1", """{"clientId":"cid-1","redirectUri":"${McpOAuth.REDIRECT_URI}","issuer":"$base"}""")
+        val o = oauth()
+        assertFalse(o.isLoggedIn(server))
+        assertNull(o.authorizationHeader(server))
+        assertNull(store.loadClient(server.id, origin()))
+        assertEquals(0, tokenCalls.get())
+    }
+
+    @Test fun clientRegistrationIsBoundToOrigin() = runBlocking {
+        store.saveClient(server.id, origin(), OAuthClientInfo("cid-1", McpOAuth.REDIRECT_URI, base))
+        assertEquals("cid-1", store.loadClient(server.id, origin())?.clientId)
+        assertNull(store.loadClient(server.id, "https://elsewhere.example:443"))
+    }
+
+    @Test fun clearAllRemovesTokensClientAndPending() = runBlocking {
+        val o = oauth()
+        o.beginAuthorization(server)
+        seedLoggedIn()
+        assertTrue(store.hasAny(server.id))
+        store.clearAll(server.id)
+        assertFalse(store.hasAny(server.id))
+        assertNull(store.load(server.id, origin()))
+        assertNull(store.loadClient(server.id, origin()))
+        assertTrue(store.loadPending().none { it.serverId == server.id })
     }
 }

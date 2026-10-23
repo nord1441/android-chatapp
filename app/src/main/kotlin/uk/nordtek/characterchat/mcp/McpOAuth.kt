@@ -109,8 +109,9 @@ class McpOAuth(
 
     /** Returns the authorization URL to open in a Custom Tab. Replaces any earlier pending login of this server. */
     suspend fun beginAuthorization(server: McpServer): Uri {
+        val origin = McpOrigin.of(server.url) ?: throw McpOAuthException("サーバーのURLが正しくありません")
         val meta = discover(server.url)
-        val client = lock(server.id).withLock { ensureClient(server.id, meta) }
+        val client = lock(server.id).withLock { ensureClient(server.id, meta, origin) }
         val verifier = randomToken(64)
         val state = randomToken(32)
         val pending = PendingAuthorization(state, verifier, server.id, server.url, meta.issuer, clock.millis())
@@ -159,9 +160,10 @@ class McpOAuth(
         if (iss != null && stripSlash(iss) != meta.issuer) throw McpOAuthException("認可サーバーの応答が一致しません")
         if (iss == null && meta.issParameterSupported) throw McpOAuthException("認可サーバーの応答が不完全です")
         val code = single(redirect, "code")?.takeIf { it.isNotEmpty() } ?: throw McpOAuthException("認可コードがありません")
+        val origin = McpOrigin.of(pending.serverUrl) ?: throw McpOAuthException("サーバーのURLが正しくありません")
 
         lock(pending.serverId).withLock {
-            val client = io { tokens.loadClient(pending.serverId) }
+            val client = io { tokens.loadClient(pending.serverId, origin) }
                 ?.takeIf { it.issuer == meta.issuer && it.redirectUri == REDIRECT_URI }
                 ?: throw McpOAuthException("クライアント登録がありません。もう一度ログインしてください")
             val form = FormBody.Builder()
@@ -175,7 +177,7 @@ class McpOAuth(
             when (val r = tokenRequest(meta, form, previousRefresh = null)) {
                 is TokenResult.Success -> {
                     try {
-                        io { tokens.save(pending.serverId, r.tokens) }
+                        io { tokens.save(pending.serverId, origin, r.tokens) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -209,17 +211,22 @@ class McpOAuth(
         Unit
     }
 
-    suspend fun isLoggedIn(serverId: String): Boolean = io { tokens.load(serverId) } != null
+    /** Logged in for [server]'s CURRENT origin (tokens stored for another origin do not count). */
+    suspend fun isLoggedIn(server: McpServer): Boolean {
+        val origin = McpOrigin.of(server.url) ?: return false
+        return io { tokens.load(server.id, origin) } != null
+    }
 
     // ---- McpAuthProvider -----------------------------------------------------------------------------------
 
     override suspend fun authorizationHeader(server: McpServer): String? {
         if (server.auth != McpAuth.OAUTH) return null
-        val current = io { tokens.load(server.id) } ?: return null
+        val origin = McpOrigin.of(server.url) ?: return null // tokens are only ever sent to the origin they were issued for
+        val current = io { tokens.load(server.id, origin) } ?: return null
         if (!needsRefresh(current)) return issue(server.id, current.accessToken)
         val access = lock(server.id).withLock {
-            val fresh = io { tokens.load(server.id) } ?: return@withLock null
-            if (!needsRefresh(fresh)) fresh.accessToken else refreshLocked(server, fresh)
+            val fresh = io { tokens.load(server.id, origin) } ?: return@withLock null
+            if (!needsRefresh(fresh)) fresh.accessToken else refreshLocked(server, origin, fresh)
         } ?: return null
         return issue(server.id, access)
     }
@@ -230,11 +237,12 @@ class McpOAuth(
      */
     override suspend fun onUnauthorized(server: McpServer) {
         if (server.auth != McpAuth.OAUTH) return
+        val origin = McpOrigin.of(server.url) ?: return
         lock(server.id).withLock {
-            val stored = io { tokens.load(server.id) } ?: return
+            val stored = io { tokens.load(server.id, origin) } ?: return
             val failed = lastIssued[server.id]
             if (failed != null && failed != stored.accessToken) return
-            refreshLocked(server, stored, rejected = true)
+            refreshLocked(server, origin, stored, rejected = true)
         }
     }
 
@@ -246,7 +254,7 @@ class McpOAuth(
     private fun needsRefresh(t: OAuthTokens) = !t.expiresAt.isAfter(clock.instant().plus(REFRESH_MARGIN))
 
     /** Must hold the server's lock. Returns the access token to use, or null (not logged in / unusable now). */
-    private suspend fun refreshLocked(server: McpServer, current: OAuthTokens, rejected: Boolean = false): String? {
+    private suspend fun refreshLocked(server: McpServer, origin: String, current: OAuthTokens, rejected: Boolean = false): String? {
         val stillValid = if (!rejected && current.expiresAt.isAfter(clock.instant())) current.accessToken else null
         val refresh = current.refreshToken
         if (refresh == null || hash(refresh) in spentRefresh) {
@@ -255,7 +263,7 @@ class McpOAuth(
         }
         val result = try {
             val meta = discover(server.url)
-            val client = io { tokens.loadClient(server.id) }
+            val client = io { tokens.loadClient(server.id, origin) }
                 ?.takeIf { it.issuer == meta.issuer }
                 ?: run { io { tokens.clear(server.id) }; return null }
             val form = FormBody.Builder()
@@ -274,7 +282,7 @@ class McpOAuth(
             is TokenResult.Success -> {
                 spentRefresh += hash(refresh)
                 try {
-                    io { tokens.save(server.id, result.tokens) }
+                    io { tokens.save(server.id, origin, result.tokens) }
                     result.tokens.accessToken
                 } catch (e: CancellationException) {
                     throw e
@@ -378,8 +386,8 @@ class McpOAuth(
     }
 
     /** Must hold the server's lock. Reuses a stored registration for the same issuer and redirect URI. */
-    private suspend fun ensureClient(serverId: String, meta: AuthMeta): OAuthClientInfo {
-        io { tokens.loadClient(serverId) }
+    private suspend fun ensureClient(serverId: String, meta: AuthMeta, origin: String): OAuthClientInfo {
+        io { tokens.loadClient(serverId, origin) }
             ?.takeIf { it.issuer == meta.issuer && it.redirectUri == REDIRECT_URI }
             ?.let { return it }
         val body = buildJsonObject {
@@ -398,7 +406,7 @@ class McpOAuth(
         val clientId = (parseObject(text)?.get("client_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
             ?: throw McpOAuthException("クライアント登録の応答が不正です")
         val info = OAuthClientInfo(clientId, REDIRECT_URI, meta.issuer)
-        io { tokens.saveClient(serverId, info) }
+        io { tokens.saveClient(serverId, origin, info) }
         return info
     }
 
