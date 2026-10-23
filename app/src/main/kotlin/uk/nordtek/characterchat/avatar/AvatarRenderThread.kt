@@ -18,6 +18,7 @@ import kotlin.concurrent.withLock
 
 private const val TAG = "AvatarRenderThread"
 private const val TARGET_FRAME_MS = 16L
+private const val MAX_FAILED_FRAMES = 5
 
 /** Immutable snapshot of everything the avatar shows; used to (re)initialise a render thread. */
 data class AvatarState(
@@ -52,6 +53,7 @@ class AvatarRenderThread(
     @Volatile private var height: Int,
     initial: AvatarState,
     private val onLoadResult: (model: Int, motion: Int) -> Unit,
+    private val onTerminated: () -> Unit = {},
 ) : Thread("AvatarRenderThread") {
 
     private val commands = ConcurrentLinkedQueue<() -> Unit>()
@@ -72,6 +74,7 @@ class AvatarRenderThread(
     private val clock = FrameClock()
     private var wasVisible = false
     private var loadedModel = false
+    private var failedFrames = 0
 
     // ---- API callable from any thread -------------------------------------------------
 
@@ -124,10 +127,11 @@ class AvatarRenderThread(
 
     override fun run() {
         try {
-            if (!initEgl()) return
+            if (!initEgl()) { reportFatal(LoadErrorCode.EGL_INIT_FAILED); return }
             handle = NativeRenderer.nativeInit()
             if (handle == 0L) {
                 Log.e(TAG, "nativeInit returned 0; rendering disabled")
+                reportFatal(LoadErrorCode.NATIVE_INIT_FAILED)
                 return
             }
             val ew = IntArray(1)
@@ -141,14 +145,27 @@ class AvatarRenderThread(
             val s = startState
             guarded("initial background") { doSetBackground(s.backgroundPath, s.backgroundType) }
             guarded("initial assets") { doLoadAssets(s.modelPath, s.idleVmds) }
-            NativeRenderer.nativeSetTransform(handle, s.x, s.y, s.scale, s.rotYDeg, 0f, 0f)
+            guarded("initial transform") {
+                NativeRenderer.nativeSetTransform(handle, s.x, s.y, s.scale, s.rotYDeg, 0f, 0f)
+            }
 
             loop()
         } catch (t: Throwable) {
             Log.e(TAG, "render thread crashed", t)
+            reportFatal(LoadErrorCode.RENDER_FAILED)
         } finally {
             cleanup()
+            guarded("onTerminated") { onTerminated() }
         }
+    }
+
+    private var fatalReported = false
+
+    /** Reports a terminal failure exactly once (both codes carry the same value). */
+    private fun reportFatal(code: Int) {
+        if (fatalReported) return
+        fatalReported = true
+        guarded("onLoadResult") { onLoadResult(code, code) }
     }
 
     private fun loop() {
@@ -176,10 +193,20 @@ class AvatarRenderThread(
 
             val frameStartNs = System.nanoTime()
             guarded("updateFrame") { video?.updateFrame() }
-            NativeRenderer.nativeRenderFrame(handle, clock.elapsed())
-            if (!EGL14.eglSwapBuffers(display, eglSurface)) {
-                Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
-                break // surface lost; owner will recreate the thread on the next surfaceCreated
+            try {
+                NativeRenderer.nativeRenderFrame(handle, clock.elapsed())
+                if (!EGL14.eglSwapBuffers(display, eglSurface)) {
+                    Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+                    break // surface lost; owner will recreate the thread on the next surfaceCreated
+                }
+                failedFrames = 0
+            } catch (t: Throwable) {
+                if (failedFrames == 0) Log.e(TAG, "frame render failed", t) // log the first only
+                if (++failedFrames >= MAX_FAILED_FRAMES) {
+                    Log.e(TAG, "giving up after $failedFrames consecutive frame failures")
+                    reportFatal(LoadErrorCode.RENDER_FAILED)
+                    break
+                }
             }
 
             val sleepMs = TARGET_FRAME_MS - (System.nanoTime() - frameStartNs) / 1_000_000L

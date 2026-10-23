@@ -13,6 +13,11 @@ package uk.nordtek.characterchat.avatar
  */
 object LoadErrorCode {
 
+    /** Render-thread failures, reported via onLoadResult as both model and motion code. */
+    const val EGL_INIT_FAILED = -100
+    const val NATIVE_INIT_FAILED = -101
+    const val RENDER_FAILED = -102
+
     /** Returns a short human-readable description for a model load result code. */
     fun modelMessage(code: Int): String = when (code) {
         0    -> "Model loaded successfully"
@@ -21,6 +26,9 @@ object LoadErrorCode {
         -3   -> "Model load failed: could not parse PMX file"
         -4   -> "Model load failed: model has no vertices"
         -5   -> "Model load failed: unsupported index format"
+        EGL_INIT_FAILED -> "Renderer failed: EGL initialisation failed"
+        NATIVE_INIT_FAILED -> "Renderer failed: native renderer initialisation failed"
+        RENDER_FAILED -> "Renderer stopped: repeated frame rendering failures"
         else -> "Model load failed: unknown error ($code)"
     }
 

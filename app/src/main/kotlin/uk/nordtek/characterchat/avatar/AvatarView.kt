@@ -84,9 +84,15 @@ class AvatarView(context: Context) : SurfaceView(context), SurfaceHolder.Callbac
     override fun surfaceCreated(holder: SurfaceHolder) {
         stopThread()
         val frame = holder.surfaceFrame
-        thread = AvatarRenderThread(
+        var created: AvatarRenderThread? = null
+        created = AvatarRenderThread(
             holder.surface, frame.width(), frame.height(), state,
-        ) { model, motion -> main.post { onLoadResult?.invoke(model, motion) } }.also {
+            { model, motion -> main.post { onLoadResult?.invoke(model, motion) } },
+            // A dead thread must not stay referenced: drop it so commands are not queued
+            // forever; the next surfaceCreated starts a fresh one. No automatic retry.
+            { main.post { if (thread === created) thread = null } },
+        )
+        thread = created.also {
             it.setVisible(hostStarted && windowVisible)
             it.start()
         }

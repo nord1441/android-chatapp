@@ -119,3 +119,14 @@ class LoadErrorCodeTest {
         assertTrue("got: $msg", msg.contains("model", ignoreCase = true))
     }
 }
+
+class LoadErrorCodeFatalTest {
+    @org.junit.Test
+    fun fatalCodesAreDistinctNegativeAndExistingCodesUnchanged() {
+        val codes = listOf(LoadErrorCode.EGL_INIT_FAILED, LoadErrorCode.NATIVE_INIT_FAILED, LoadErrorCode.RENDER_FAILED)
+        org.junit.Assert.assertEquals(3, codes.toSet().size)
+        org.junit.Assert.assertTrue(codes.all { it < -5 })
+        codes.forEach { org.junit.Assert.assertFalse(LoadErrorCode.modelMessage(it).contains("unknown")) }
+        org.junit.Assert.assertEquals("Model load failed: could not parse PMX file", LoadErrorCode.modelMessage(-3))
+    }
+}
