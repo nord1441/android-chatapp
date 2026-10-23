@@ -8,8 +8,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import uk.nordtek.characterchat.AppContainer
-import uk.nordtek.characterchat.R
+import uk.nordtek.characterchat.ui.settings.BackgroundSettingsScreen
 import uk.nordtek.characterchat.ui.settings.CharacterSettingsScreen
+import uk.nordtek.characterchat.ui.settings.LicensesScreen
 import uk.nordtek.characterchat.ui.settings.LlmSettingsScreen
 import uk.nordtek.characterchat.ui.settings.McpSettingsScreen
 import uk.nordtek.characterchat.ui.settings.NotionSettingsScreen
@@ -37,7 +38,7 @@ fun SettingsHomeScreen(
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected)
-        SettingsRoute.Background, SettingsRoute.Licenses ->
-            PlaceholderScreen(titleRes = route.titleRes ?: R.string.settings_title, onBack = toHome, modifier = modifier)
+        SettingsRoute.Background -> BackgroundSettingsScreen(container, onBack = toHome, modifier = modifier)
+        SettingsRoute.Licenses -> LicensesScreen(container, onBack = toHome, modifier = modifier)
     }
 }

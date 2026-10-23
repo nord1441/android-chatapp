@@ -27,14 +27,18 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import uk.nordtek.characterchat.avatar.PmxMorphNames
+import uk.nordtek.characterchat.background.BackgroundManager
 import uk.nordtek.characterchat.character.AssetImportException
 import uk.nordtek.characterchat.character.Character
 import uk.nordtek.characterchat.character.CharacterAssets
 import uk.nordtek.characterchat.character.CharacterRepository
+import uk.nordtek.characterchat.data.BackgroundSetting
 import uk.nordtek.characterchat.importer.AssetImporter
 import uk.nordtek.characterchat.importer.FileNode
+import uk.nordtek.characterchat.ui.settings.BackgroundSettingsPort
 import uk.nordtek.characterchat.ui.settings.CharacterEditorPort
 import uk.nordtek.characterchat.ui.settings.CharacterListPort
+import uk.nordtek.characterchat.ui.settings.LicensesPort
 import java.io.File
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.data.AppDatabase
@@ -509,6 +513,7 @@ class AppContainer(
     // ---- characters, background, licenses (Task 19C-1) ----------------------------------------------------------------
 
     val characterAssets: CharacterAssets by lazy { CharacterAssets(appContext, AssetImporter(appContext), dispatchers.io, characters, settings) }
+    val backgroundManager: BackgroundManager by lazy { BackgroundManager(appContext, AssetImporter(appContext), settings, dispatchers.io) }
 
     /** Copies a picked PMX folder into app storage; returns the .pmx path. Throws [AssetImportException]; cleans up after itself. */
     suspend fun importModel(tree: FileNode): String = characterAssets.importModel(tree)
@@ -521,6 +526,9 @@ class AppContainer(
 
     /** Makes [id] the chat's character (the chat screen is told separately by the UI, which owns its view model). */
     suspend fun selectCharacter(id: Long) = settings.setSelectedCharacterId(id)
+
+    suspend fun setBackgroundFromUri(uri: Uri) { backgroundManager.setFromUri(uri) }
+    suspend fun resetBackground() { backgroundManager.reset() }
 
     fun characterListPort(): CharacterListPort = object : CharacterListPort {
         override val characters: Flow<List<Character>> get() = this@AppContainer.characters.observeAll()
@@ -538,6 +546,27 @@ class AppContainer(
             if (characterAssets.isInsideModels(pmxPath)) PmxMorphNames.readCached(File(pmxPath)) else emptyList()
         }
         override suspend fun releaseAssets(paths: Collection<String>) = characterAssets.releaseAssets(paths)
+    }
+
+    fun backgroundSettingsPort(): BackgroundSettingsPort = object : BackgroundSettingsPort {
+        override val background: Flow<BackgroundSetting?> get() = settings.background
+        override suspend fun setFromUri(uri: Uri) = setBackgroundFromUri(uri)
+        override suspend fun reset() = resetBackground()
+    }
+
+    fun licensesPort(): LicensesPort = object : LicensesPort {
+        override suspend fun appVersion(): String? = withContext(dispatchers.io) {
+            try { appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName } catch (_: Exception) { null }
+        }
+        override suspend fun licenseText(): String? = withContext(dispatchers.io) {
+            try {
+                appContext.assets.open(LICENSES_ASSET).use { it.readBytes().toString(Charsets.UTF_8) }.take(MAX_LICENSE_CHARS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     /** Tests only: stops background work and closes an in-memory database. */
@@ -559,6 +588,8 @@ class AppContainer(
     companion object {
         private const val TAG = "AppContainer"
         private const val LOGIN_FAILED = "ログインに失敗しました"
+        const val LICENSES_ASSET = "THIRD_PARTY_LICENSES.txt"
+        const val MAX_LICENSE_CHARS = 500_000
         const val DB_ID_MAX_RETRIES = 3
         const val DB_ID_RETRY_DELAY_MS = 1_000L
         const val DB_ID_PROPAGATION_TIMEOUT_MS = 5_000L

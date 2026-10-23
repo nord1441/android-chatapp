@@ -1,0 +1,142 @@
+package uk.nordtek.characterchat.background
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import uk.nordtek.characterchat.character.AssetError
+import uk.nordtek.characterchat.character.AssetImportException
+import uk.nordtek.characterchat.character.toAssetError
+import uk.nordtek.characterchat.data.BackgroundSetting
+import uk.nordtek.characterchat.data.SettingsStore
+import uk.nordtek.characterchat.importer.AssetImporter
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+
+/**
+ * Sets and resets the chat background. The native layer cannot clear a background, so "default" is a real, generated
+ * gradient image (`backgrounds/default.png`). The previous file is deleted only after the new setting is stored.
+ */
+class BackgroundManager(
+    context: Context,
+    private val importer: AssetImporter,
+    private val settings: SettingsStore,
+    private val io: CoroutineDispatcher,
+    private val newToken: () -> String = { UUID.randomUUID().toString().replace("-", "").take(16) },
+) {
+    private val appContext = context.applicationContext
+    private val dir get() = File(appContext.filesDir, "backgrounds")
+    private val lock = Mutex()
+
+    /** Imports the picked image or video and makes it the background. Throws [AssetImportException] with a fixed category. */
+    suspend fun setFromUri(uri: Uri): BackgroundSetting = withContext(io) {
+        lock.withLock {
+            val mime = try { appContext.contentResolver.getType(uri) } catch (_: Exception) { null }
+            if (mime != null && !mime.startsWith("image/") && !mime.startsWith("video/")) throw AssetImportException(AssetError.UNSUPPORTED)
+            val type = BackgroundType.fromMimeType(mime)
+            val limit = if (type == BackgroundType.VIDEO) MAX_VIDEO_BYTES else MAX_IMAGE_BYTES
+            val size = declaredSize(uri)
+            if (size != null && size > limit) throw AssetImportException(AssetError.TOO_LARGE)
+            val path = try {
+                importer.importFile(uri, "backgrounds", "bg-${newToken()}.${extensionFor(mime, type)}", maxBytes = limit)
+            } catch (t: Throwable) {
+                throw t.toAssetError()
+            }
+            commit(BackgroundSetting(path, type))
+        }
+    }
+
+    /** Back to the generated default gradient. */
+    suspend fun reset(): BackgroundSetting = withContext(io) {
+        lock.withLock {
+            val file = File(dir, DEFAULT_NAME)
+            try {
+                if (!file.isFile || file.length() == 0L) writeDefault(file)
+            } catch (t: Throwable) {
+                throw t.toAssetError()
+            }
+            commit(BackgroundSetting(file.absolutePath, BackgroundType.IMAGE))
+        }
+    }
+
+    private suspend fun commit(next: BackgroundSetting): BackgroundSetting {
+        val old = settings.background.first()
+        try {
+            settings.setBackground(next)
+        } catch (t: Throwable) {
+            if (File(next.path).name != DEFAULT_NAME) File(next.path).delete()
+            throw t.toAssetError()
+        }
+        if (old != null && old.path != next.path) deleteOwned(old.path)
+        return next
+    }
+
+    /** Deletes [path] only when it is a file directly inside `backgrounds/`. */
+    private fun deleteOwned(path: String) {
+        try {
+            val f = File(path).canonicalFile
+            if (f.parentFile == dir.canonicalFile) f.delete()
+        } catch (e: Exception) {
+            Log.w(TAG, "could not delete the previous background: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun declaredSize(uri: Uri): Long? = try {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).takeIf { it >= 0 } else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun writeDefault(target: File) {
+        dir.mkdirs()
+        val bmp = Bitmap.createBitmap(DEFAULT_W, DEFAULT_H, Bitmap.Config.ARGB_8888)
+        val part = File(dir, "$DEFAULT_NAME.part")
+        try {
+            val paint = Paint().apply {
+                shader = LinearGradient(0f, 0f, 0f, DEFAULT_H.toFloat(), Color.rgb(0x1B, 0x2A, 0x49), Color.rgb(0x6A, 0x4C, 0x93), Shader.TileMode.CLAMP)
+            }
+            Canvas(bmp).drawRect(0f, 0f, DEFAULT_W.toFloat(), DEFAULT_H.toFloat(), paint)
+            part.outputStream().use { if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG encode failed") }
+            if (!part.renameTo(target)) { target.delete(); if (!part.renameTo(target)) throw IOException("Cannot move default background") }
+        } finally {
+            bmp.recycle()
+            part.delete()
+        }
+    }
+
+    companion object {
+        private const val TAG = "BackgroundManager"
+        const val DEFAULT_NAME = "default.png"
+        const val DEFAULT_W = 720
+        const val DEFAULT_H = 1280
+        const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
+        const val MAX_VIDEO_BYTES = 200L * 1024 * 1024
+
+        internal fun extensionFor(mime: String?, type: BackgroundType): String = when (mime?.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic" -> "heic"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/3gpp" -> "3gp"
+            "video/x-matroska" -> "mkv"
+            else -> if (type == BackgroundType.VIDEO) "mp4" else "img"
+        }
+    }
+}

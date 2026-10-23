@@ -113,18 +113,18 @@ class CharacterAssets(
     /** The unit that is deleted for [path]: a model's directory `models/<dest>` or a `motions/<file>`; null = not ours. */
     private fun targetOf(path: String): File? {
         return try {
-        val f = File(path).canonicalFile
-        val models = modelsRoot.canonicalFile
-        val motions = motionsRoot.canonicalFile
-        when {
-            f.path.startsWith(models.path + File.separator) -> {
-                var t: File = f
-                while (t.parentFile != models) t = t.parentFile ?: return null
-                t
+            val f = File(path).canonicalFile
+            val models = modelsRoot.canonicalFile
+            val motions = motionsRoot.canonicalFile
+            when {
+                f.path.startsWith(models.path + File.separator) -> {
+                    var t: File = f
+                    while (t.parentFile != models) t = t.parentFile ?: return null
+                    t
+                }
+                f.path.startsWith(motions.path + File.separator) -> f
+                else -> null
             }
-            f.path.startsWith(motions.path + File.separator) -> f
-            else -> null
-        }
         } catch (_: Exception) {
             null
         }

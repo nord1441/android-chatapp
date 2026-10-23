@@ -666,6 +666,17 @@ class AppContainerTest {
     }
 
     @Test
+    fun resetBackgroundSetsTheDefaultImageThatTheChatObserves() = runBlocking {
+        val port = c.backgroundSettingsPort()
+        assertNull(port.background.first())
+        port.reset()
+        val bg = c.settings.background.first()!! // the chat screen observes exactly this flow
+        assertTrue(File(bg.path).length() > 0)
+        assertEquals(uk.nordtek.characterchat.background.BackgroundType.IMAGE, bg.type)
+        assertEquals(bg, port.background.first())
+    }
+
+    @Test
     fun startSweepsOrphanedAssetsOnlyAfterTheDatabaseIsReadable() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val orphan = File(ctx.filesDir, "models/orphan/a.pmx").also { it.parentFile!!.mkdirs(); it.writeText("x") }
@@ -674,5 +685,12 @@ class AppContainerTest {
         c.start()
         withTimeout(5_000) { while (orphan.exists()) delay(20) }
         assertTrue(kept.exists())
+    }
+
+    @Test
+    fun licensesPortReadsTheBundledAssetAndVersion() = runBlocking {
+        val port = c.licensesPort()
+        assertTrue(port.licenseText()!!.contains("Third-Party Licenses"))
+        assertNotNull(port.appVersion())
     }
 }

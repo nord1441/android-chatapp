@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.ui.settings
 import android.net.Uri
 import kotlinx.coroutines.flow.Flow
 import uk.nordtek.characterchat.character.Character
+import uk.nordtek.characterchat.data.BackgroundSetting
 import uk.nordtek.characterchat.importer.FileNode
 
 /**
@@ -38,4 +39,20 @@ interface CharacterEditorPort {
 
     /** Deletes imported files that no stored character references any more. */
     suspend fun releaseAssets(paths: Collection<String>)
+}
+
+interface BackgroundSettingsPort {
+    val background: Flow<BackgroundSetting?>
+
+    /** Throws `AssetImportException`. */
+    suspend fun setFromUri(uri: Uri)
+
+    suspend fun reset()
+}
+
+interface LicensesPort {
+    suspend fun appVersion(): String?
+
+    /** null = the bundled license file is missing or unreadable. */
+    suspend fun licenseText(): String?
 }
