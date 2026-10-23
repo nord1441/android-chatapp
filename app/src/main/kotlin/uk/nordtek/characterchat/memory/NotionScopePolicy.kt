@@ -166,8 +166,8 @@ class NotionScopePolicy(
         val command = args.string("command")
         if (command !in UPDATE_COMMANDS) return Verdict.Deny("この更新方法は使用できません")
         if ("properties" in args) checkProperties(args["properties"])?.let { return it }
-        for (k in listOf("content", "new_str")) if (k in args) checkContent(args[k])?.let { return it }
-        args["position"]?.let { markupViolation(it)?.let { r -> return Verdict.Deny(r) } }
+        if ("content" in args) checkContent(args["content"])?.let { return it }
+        if ("position" in args && !isStartOrEnd(args["position"])) return Verdict.Deny("挿入位置は先頭か末尾のみ指定できます")
         if ("icon" in args) checkIcon(args["icon"])?.let { return it }
         if ("cover" in args) checkCover(args["cover"])?.let { return it }
         if ("allow_async" in args && !isBoolean(args["allow_async"])) return Verdict.Deny(BAD_ARGS)
@@ -223,7 +223,7 @@ class NotionScopePolicy(
         }
         is JsonPrimitive -> when {
             !el.isString -> null
-            ID_LIKE.containsMatchIn(el.content) -> Verdict.Deny(RELATION)
+            looksLikeReference(el.content) -> Verdict.Deny(RELATION)
             else -> NotionMarkup.violation(el.content)?.let { Verdict.Deny(it) }
         }
     }
@@ -235,10 +235,16 @@ class NotionScopePolicy(
         return NotionMarkup.violation(p.content)?.let { Verdict.Deny(it) }
     }
 
-    private fun markupViolation(el: JsonElement): String? = when (el) {
-        is JsonObject -> el.values.firstNotNullOfOrNull(::markupViolation)
-        is JsonArray -> el.firstNotNullOfOrNull(::markupViolation)
-        is JsonPrimitive -> if (el.isString) NotionMarkup.violation(el.content) else null
+    /** `position` must be exactly `{"type":"start"}` or `{"type":"end"}`. */
+    private fun isStartOrEnd(el: JsonElement?): Boolean {
+        val o = el as? JsonObject ?: return false
+        return o.size == 1 && o.string("type").let { it == "start" || it == "end" }
+    }
+
+    /** ID/URL check on the raw, the normalized, and the normalized dash/whitespace-free form. */
+    private fun looksLikeReference(s: String): Boolean {
+        val n = NotionMarkup.normalized(s)
+        return ID_LIKE.containsMatchIn(s) || ID_LIKE.containsMatchIn(n) || ID_LIKE.containsMatchIn(n.replace(DASH_OR_SPACE, ""))
     }
 
     /** Icons: a single emoji, `:custom:` emoji, `icons/<name>` or "none". URLs (an exfiltration channel) are denied. */
@@ -282,9 +288,10 @@ class NotionScopePolicy(
         private val PAGE_KEYS = setOf("properties", "content", "icon", "cover", "preserve_internal_links", "is_skill")
         private val PARENT_KEYS = setOf("type", "database_id", "data_source_id")
         private val UPDATE_KEYS = setOf(
-            "page_id", "command", "properties", "content", "new_str", "position",
+            "page_id", "command", "properties", "content", "position",
             "icon", "cover", "allow_async", "instructions_version", "allow_deleting_content",
         )
+        private val DASH_OR_SPACE = Regex("[\\s\\p{Pd}]")
         private val UPDATE_COMMANDS = setOf("update_properties", "insert_content")
         /** Values that reference Notion objects or users (relation / person attempts). */
         private val ID_LIKE = Regex(

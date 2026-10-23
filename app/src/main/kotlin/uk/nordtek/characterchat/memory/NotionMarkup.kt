@@ -35,10 +35,14 @@ object NotionMarkup {
     /** A short Japanese reason naming the category (and ≤60 chars of the tag name), or null when allowed. */
     fun violation(text: String): String? {
         violationIn(text)?.let { return it }
+        return violationIn(normalized(text))
+    }
+
+    /** NFKC, invisible characters stripped, HTML entities decoded (up to 3 levels), NFKC again. */
+    internal fun normalized(text: String): String {
         var n = INVISIBLE.replace(Normalizer.normalize(text, Normalizer.Form.NFKC), "")
         repeat(3) { n = decodeEntities(n) }
-        n = INVISIBLE.replace(Normalizer.normalize(n, Normalizer.Form.NFKC), "")
-        return violationIn(n)
+        return INVISIBLE.replace(Normalizer.normalize(n, Normalizer.Form.NFKC), "")
     }
 
     private fun violationIn(s: String): String? {
@@ -49,7 +53,8 @@ object NotionMarkup {
             val name = m.groupValues[1].lowercase()
             val shown = name.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(60)
             val next = s.getOrNull(m.range.last + 1)
-            if (next != null && next != '>') return "本文のタグの形式が正しくありません（$shown）"
+            // A tag left open at the end of the string is a violation too: a later insert could supply its attributes.
+            if (next != '>') return "本文のタグの形式が正しくありません（$shown）"
             when {
                 name in DENIED_TAGS -> return "本文に同期ブロック・埋め込み・外部参照は使用できません（$shown）"
                 name.startsWith("mention-") && name !in ALLOWED_MENTIONS -> return "日付・ユーザー以外のメンションは使用できません（$shown）"

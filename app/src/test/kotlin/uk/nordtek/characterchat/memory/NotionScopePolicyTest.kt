@@ -318,9 +318,9 @@ class NotionScopePolicyTest {
     @Test fun updateAllowedCommandsInScope() = runTest {
         allow("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"新\"}"))
         allow("notion-update-page", update(IN_PAGE_DB, "insert_content", "\"content\":\"追記\""))
-        val out = allow("notion-update-page", update("https://www.notion.so/T-$IN_PAGE", "insert_content", "\"new_str\":\"追記\""))
+        val out = allow("notion-update-page", update("https://www.notion.so/T-$IN_PAGE", "insert_content", "\"content\":\"追記\""))
         assertEquals("11111111-1111-1111-1111-111111111111", out.str("page_id"))
-        allow("notion-update-page", update(KNOWN, "insert_content", "\"new_str\":\"追記\",\"allow_async\":false"))
+        allow("notion-update-page", update(KNOWN, "insert_content", "\"content\":\"追記\",\"allow_async\":false"))
     }
 
     @Test fun updateDeniedCommands() = runTest {
@@ -334,7 +334,7 @@ class NotionScopePolicyTest {
 
     @Test fun updateAllowDeletingContentStripped() = runTest {
         val out = allow("notion-update-page", update(IN_PAGE, "insert_content",
-            "\"new_str\":\"x\",\"allow_deleting_content\":true"))
+            "\"content\":\"x\",\"allow_deleting_content\":true"))
         assertNull(out["allow_deleting_content"])
     }
 
@@ -348,7 +348,7 @@ class NotionScopePolicyTest {
         deny("notion-update-page", update(IN_PAGE, "update_properties", "\"template_id\":\"x\""))
         deny("notion-update-page", update(IN_PAGE, "update_properties", "\"verification_status\":\"verified\""))
         deny("notion-update-page", update(IN_PAGE, "update_properties", "\"Page_Id\":\"$OUT_PAGE\""))
-        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"<page url=\\\"https://www.notion.so/$OUT_PAGE\\\">x</page>\""))
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"<page url=\\\"https://www.notion.so/$OUT_PAGE\\\">x</page>\""))
         deny("notion-update-page", update(IN_PAGE, "update_content",
             "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"<page url=\\\"https://www.notion.so/$OUT_PAGE\\\"></page>\"}]"))
         deny("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"b\",\"page_id\":\"$OUT_PAGE\"}]"))
@@ -396,7 +396,7 @@ class NotionScopePolicyTest {
         val r = deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$syncedAttack"}]"""))
         assertTrue(r, r.contains("synced-block-reference"))
         val longTag = "<" + "a".repeat(200) + " url=\\\"https://evil.com\\\">"
-        val r2 = deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"$longTag\""))
+        val r2 = deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"$longTag\""))
         assertFalse(r2.contains("a".repeat(61)))
     }
 
@@ -408,7 +408,7 @@ class NotionScopePolicyTest {
             "<span color=\\\"red\\\">赤</span><br>\\n<table>\\n<tr>\\n<td>a</td>\\n</tr>\\n</table>\\n<columns>\\n<column>x</column>\\n</columns>\\n" +
             "1 < 2 かつ 3 > 2 ！すごい! [リンク](https://example.com)"
         allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$text"}]"""))
-        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"$text\""))
+        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"$text\""))
         allow("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"$text\""))
     }
 
@@ -482,5 +482,51 @@ class NotionScopePolicyTest {
         deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"Related\":[\"$OUT_PAGE\"]}"))
         deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"<mention-page url=\\\"https://www.notion.so/$OUT_PAGE\\\"/>\"}"))
         allow("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"新しい題\",\"Tags\":[\"a\",\"b\"],\"n\":2}"))
+    }
+
+    // ---------------- fix round 3 (R16) ----------------
+
+    @Test fun openTagAtEndOfContentDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        for (c in listOf("メモ<callout", "メモ<span color=\\\"red\\\"", "メモ <mention-date start=\\\"2026-10-23\\\"", "<callout icon=\\\"💡\\\"")) {
+            deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$c"}]"""))
+            deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"$c\""))
+        }
+        val endsWithTag = "メモ <mention-date start=\\\"2026-10-23\\\"/>"
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$endsWithTag"}]"""))
+        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"a<br>\""))
+    }
+
+    @Test fun insertPositionRestricted() = runTest {
+        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"x\",\"position\":{\"type\":\"start\"}"))
+        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"x\",\"position\":{\"type\":\"end\"}"))
+        for (p in listOf("{\"type\":\"after\"}", "{\"type\":\"start\",\"after\":\"x\"}", "{\"type\":\"END\"}", "{}", "\"start\"",
+            "null", "[\"start\"]", "{\"type\":null}", "{\"Type\":\"end\"}", "{\"type\":{\"x\":1}}")) {
+            deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"x\",\"position\":$p"))
+        }
+    }
+
+    @Test fun topLevelNewStrDenied() = runTest {
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"追記\""))
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"追記\",\"new_str\":\"x\""))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"x\"},\"new_str\":\"x\""))
+    }
+
+    @Test fun obfuscatedIdsInPropertiesDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        fun props(p: String) = create(ok, pages = """[{"properties":$p}]""")
+        // fullwidth hex
+        val fw = OUT_PAGE.map { (it.code - '0'.code + 0xFF10).toChar() }.joinToString("")
+        deny("notion-create-pages", props("""{"Related":["$fw"]}"""))
+        // zero-width split
+        val zw = OUT_PAGE.chunked(4).joinToString("​")
+        deny("notion-create-pages", props("""{"Related":["$zw"]}"""))
+        deny("notion-create-pages", props("""{"title":"see $zw"}"""))
+        // non-standard dash placement and spaces
+        deny("notion-create-pages", props("""{"Related":["26ab1f9f4c5f80b1-8d3bd10a6b1d2f4e"]}"""))
+        deny("notion-create-pages", props("""{"title":"26ab 1f9f 4c5f 80b1 8d3b d10a 6b1d 2f4e"}"""))
+        // fullwidth scheme
+        deny("notion-create-pages", props("""{"Link":"ｈｔｔｐｓ：／／evil.com"}"""))
+        allow("notion-create-pages", props("""{"title":"2026-10-23 の会話 - 猫 と 旅行 - 次回へ","Tags":["well-known","a - b"]}"""))
     }
 }
