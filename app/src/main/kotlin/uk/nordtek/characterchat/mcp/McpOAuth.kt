@@ -37,6 +37,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** OAuth failure shown to the user. Messages are fixed texts plus sanitized OAuth error codes; never secrets. */
 class McpOAuthException(message: String) : McpException(message)
@@ -58,7 +59,7 @@ class McpOAuthException(message: String) : McpException(message)
  * prefix), else the server URL itself. `scope` = the metadata `scopes_supported` joined by spaces, else "default".
  */
 class McpOAuth(
-    private val http: OkHttpClient,
+    http: OkHttpClient,
     private val tokens: TokenStore,
     private val clock: Clock,
     /** Hosts allowed over plain http (tests only); production allows https only. */
@@ -83,6 +84,17 @@ class McpOAuth(
     }
 
     private class NetworkException : IOException()
+
+    /**
+     * Never follows redirects: OkHttp would re-POST form bodies (code, verifier, refresh token) on 307/308 and
+     * could downgrade to http, and a redirected metadata fetch would let the redirect target choose the
+     * authorization server. A 3xx is a failure in discovery/registration and transient on the token endpoint.
+     */
+    private val http: OkHttpClient = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
 
     private val metaCache = ConcurrentHashMap<String, AuthMeta>()
     private val locks = ConcurrentHashMap<String, Mutex>()
@@ -125,7 +137,7 @@ class McpOAuth(
     /** Completes the login from the browser redirect; returns the id of the server that is now logged in. */
     suspend fun completeAuthorization(redirect: Uri): String {
         if (redirect.scheme != REDIRECT_SCHEME || redirect.host != REDIRECT_HOST || redirect.port != -1 ||
-            redirect.userInfo != null || !redirect.path.isNullOrEmpty()
+            redirect.userInfo != null || redirect.path !in ALLOWED_REDIRECT_PATHS
         ) {
             throw McpOAuthException("不正なリダイレクトです")
         }
@@ -179,7 +191,8 @@ class McpOAuth(
                     }
                     throw McpOAuthException("トークンを取得できませんでした (${r.code})")
                 }
-                TokenResult.Transient -> throw McpOAuthException("トークンを取得できませんでした（通信エラー）")
+                TokenResult.Transient ->
+                    throw McpOAuthException("トークンを取得できませんでした（通信エラー）。もう一度ログインしてください")
             }
         }
         return pending.serverId
@@ -291,7 +304,7 @@ class McpOAuth(
             val err = (obj?.get("error") as? JsonPrimitive)?.contentOrNull ?: return TokenResult.Transient
             return TokenResult.OAuthError(errorCode(err))
         }
-        if (code !in 200..299 || obj == null) return TokenResult.Transient
+        if (code !in 200..299 || obj == null) return TokenResult.Transient // incl. 3xx (never followed)
         val access = (obj["access_token"] as? JsonPrimitive)?.contentOrNull
             ?.takeIf { it.isNotEmpty() && it.all { c -> c.code in 0x21..0x7e } } ?: return TokenResult.Transient
         val type = (obj["token_type"] as? JsonPrimitive)?.contentOrNull
@@ -382,7 +395,7 @@ class McpOAuth(
         val (code, text) = try { fetch(request) } catch (_: NetworkException) {
             throw McpOAuthException("クライアント登録に失敗しました（通信エラー）")
         }
-        if (code !in 200..299) throw McpOAuthException("クライアント登録に失敗しました (HTTP $code)")
+        if (code !in 200..299) throw McpOAuthException("クライアント登録に失敗しました (HTTP $code)") // incl. 3xx
         val clientId = (parseObject(text)?.get("client_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
             ?: throw McpOAuthException("クライアント登録の応答が不正です")
         val info = OAuthClientInfo(clientId, REDIRECT_URI, meta.issuer)
@@ -403,6 +416,7 @@ class McpOAuth(
             val (code, body) = try { fetch(req) } catch (_: NetworkException) {
                 throw McpOAuthException("認可情報を取得できません（通信エラー）")
             }
+            if (code in 300..399) throw McpOAuthException("認可情報の取得でリダイレクトされました（拒否しました）")
             if (code in 200..299) parseObject(body)?.let { return it }
         }
         return null
@@ -456,6 +470,8 @@ class McpOAuth(
         private const val CLIENT_NAME = "Character Chat"
         private const val REDIRECT_SCHEME = "uk.nordtek.characterchat"
         private const val REDIRECT_HOST = "oauth"
+        private val ALLOWED_REDIRECT_PATHS = setOf(null, "", "/")
+        private const val CALL_TIMEOUT_SECONDS = 30L
         private val JSON = "application/json".toMediaType()
 
         private fun s256(verifier: String): String =

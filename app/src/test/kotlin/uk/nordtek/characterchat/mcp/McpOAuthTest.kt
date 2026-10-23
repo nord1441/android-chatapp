@@ -63,6 +63,10 @@ class McpOAuthTest {
     }
 
     private lateinit var web: MockWebServer
+    /** Redirect target: must never be contacted. */
+    private lateinit var evil: MockWebServer
+    /** path → 3xx status; such paths answer with a redirect to [evil]. */
+    @Volatile private var redirects: Map<String, Int> = emptyMap()
     private val http = OkHttpClient()
     private val secrets = FlakyStore()
     private val store = TokenStore(secrets)
@@ -85,6 +89,10 @@ class McpOAuthTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val r = Req(request.path!!.substringBefore('?'), request.method!!, request.body.readUtf8())
                 requests += r
+                redirects[r.path]?.let { code ->
+                    if (r.path == "/token") tokenCalls.incrementAndGet()
+                    return MockResponse().setResponseCode(code).setHeader("Location", evil.url(r.path).toString())
+                }
                 return when (r.path) {
                     "/.well-known/oauth-protected-resource/mcp" ->
                         if (pathAwarePrm) json(prm()) else MockResponse().setResponseCode(404)
@@ -97,11 +105,19 @@ class McpOAuthTest {
             }
         }
         web.start()
+        evil = MockWebServer()
+        evil.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = json(prm(), 200)
+        }
+        evil.start()
         base = web.url("/").toString().trimEnd('/')
         server = McpServer("srv1", "Notion", "$base/mcp", McpAuth.OAUTH, null, true, emptySet())
     }
 
-    @After fun tearDown() { try { web.shutdown() } catch (_: java.io.IOException) {} }
+    @After fun tearDown() {
+        try { web.shutdown() } catch (_: java.io.IOException) {}
+        try { evil.shutdown() } catch (_: java.io.IOException) {}
+    }
 
     private fun prm() = """{"resource":"$base","authorization_servers":["$base"],"scopes_supported":["default"]}"""
     private fun asMeta(issuer: String, s256: Boolean = true, registration: Boolean = true, token: String = "$issuer/token") = """
@@ -121,7 +137,7 @@ class McpOAuthTest {
     private fun oauthError(code: String, status: Int = 400) = json("""{"error":"$code","error_description":"nope"}""", status)
 
     private fun oauth(allowInsecure: Boolean = true) =
-        McpOAuth(http, store, clock, allowInsecureHost = { allowInsecure && it == web.hostName })
+        McpOAuth(http, store, clock, allowInsecureHost = { allowInsecure && (it == web.hostName || it == evil.hostName) })
 
     private fun paths() = requests.map { it.path }
     private fun tokenRequests() = requests.filter { it.path == "/token" }
@@ -507,6 +523,62 @@ class McpOAuthTest {
             assertFalse(m, m.contains(verifier))
             assertFalse(m, m.contains(state))
         }
+    }
+
+    // ---- redirects are never followed ----
+
+    @Test fun redirectOnCodeExchangeIsNotFollowedAndAsksToLogInAgain() = runBlocking {
+        val o = oauth()
+        val auth = o.beginAuthorization(server)
+        for (code in listOf(307, 308)) {
+            redirects = mapOf("/token" to code)
+            val a = if (code == 307) auth else o.beginAuthorization(server)
+            val e = expectOAuthFailure { o.completeAuthorization(redirect(a, "code" to "code-x")) }
+            assertTrue(e.message!!, e.message!!.contains("ログイン"))
+        }
+        assertEquals(0, evil.requestCount)
+        assertNull(store.load(server.id))
+    }
+
+    @Test fun redirectOnRefreshIsTransientAndKeepsTokens() = runBlocking {
+        seedLoggedIn(expiresIn = Duration.ofSeconds(30))
+        redirects = mapOf("/token" to 307)
+        val o = oauth()
+        assertEquals("Bearer at-old", o.authorizationHeader(server))
+        assertEquals(0, evil.requestCount)
+        assertEquals("rt-old", store.load(server.id)!!.refreshToken)
+        redirects = emptyMap()
+        tokenHandler = { okToken("at-2", "rt-2") }
+        assertEquals("Bearer at-2", o.authorizationHeader(server))
+        assertEquals(listOf("rt-old", "rt-old"), tokenRequests().map { it.form["refresh_token"] })
+    }
+
+    @Test fun redirectsDuringDiscoveryOrRegistrationFail() = runBlocking {
+        val cases = listOf(
+            "/.well-known/oauth-protected-resource" to 301,
+            "/.well-known/oauth-protected-resource" to 302,
+            "/.well-known/oauth-authorization-server" to 302,
+            "/.well-known/oauth-authorization-server" to 307,
+            "/register" to 307,
+            "/register" to 301,
+        )
+        for ((path, code) in cases) {
+            redirects = mapOf(path to code)
+            expectOAuthFailure { oauth().beginAuthorization(server) }
+            assertEquals("$path $code", 0, evil.requestCount)
+        }
+        assertNull(store.loadClient(server.id))
+    }
+
+    @Test fun redirectUriWithSlashPathIsAcceptedOtherPathsAreNot() = runBlocking {
+        val o = oauth()
+        val a1 = o.beginAuthorization(server)
+        val s1 = a1.getQueryParameter("state")!!
+        expectOAuthFailure { o.completeAuthorization(Uri.parse("uk.nordtek.characterchat://oauth/x?state=$s1&code=c&iss=$base")) }
+        assertEquals(server.id, o.completeAuthorization(Uri.parse("uk.nordtek.characterchat://oauth/?state=$s1&code=c&iss=$base")))
+        val a2 = o.beginAuthorization(server)
+        val s2 = a2.getQueryParameter("state")!!
+        assertEquals(server.id, o.completeAuthorization(Uri.parse("uk.nordtek.characterchat://oauth?state=$s2&code=c&iss=$base")))
     }
 
     private companion object {
