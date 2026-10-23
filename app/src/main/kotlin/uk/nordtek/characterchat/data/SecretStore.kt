@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.io.IOException
 import java.security.KeyStore
 import java.security.UnrecoverableKeyException
 import javax.crypto.BadPaddingException
@@ -23,6 +24,16 @@ interface SecretStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
     fun remove(key: String)
+
+    /**
+     * Like [put], but the value is on disk when this returns (for values whose loss after a crash is harmful,
+     * e.g. rotated OAuth refresh tokens). Blocks on disk I/O: call off the main thread.
+     * Throws [java.io.IOException] if the write was not persisted (and like [put] on Keystore failures).
+     */
+    fun putDurable(key: String, value: String)
+
+    /** Like [remove], but persisted when this returns. Blocks on disk I/O; throws [java.io.IOException] on failure. */
+    fun removeDurable(key: String)
 }
 
 /** Encrypts/decrypts opaque blobs. The blob is self-contained (IV included); [aad] is authenticated but not stored. */
@@ -63,6 +74,17 @@ class EncryptedPrefsSecretStore(private val prefs: SharedPreferences, private va
     }
 
     override fun remove(key: String) { prefs.edit().remove(key).apply() }
+
+    override fun putDurable(key: String, value: String) {
+        val blob = cipher.encrypt(value.toByteArray(Charsets.UTF_8), key.toByteArray(Charsets.UTF_8))
+        if (!prefs.edit().putString(key, Base64.encodeToString(blob, Base64.NO_WRAP)).commit()) {
+            throw IOException("secret store write was not persisted")
+        }
+    }
+
+    override fun removeDurable(key: String) {
+        if (!prefs.edit().remove(key).commit()) throw IOException("secret store write was not persisted")
+    }
 }
 
 /** Process-wide lock serialising Keystore key creation/replacement (several store instances may exist). */

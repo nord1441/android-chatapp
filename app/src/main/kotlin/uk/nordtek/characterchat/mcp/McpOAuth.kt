@@ -49,7 +49,8 @@ class McpOAuthException(message: String) : McpException(message)
  *
  * Refresh rules (refresh tokens rotate and reuse may revoke the grant):
  * - one refresh at a time per server; stored tokens are re-read under the lock before deciding;
- * - new tokens are saved (one atomic put) before the access token is returned; a failed save hands nothing out;
+ * - new tokens are saved (one durable, synchronously committed write) before the access token is returned; a
+ *   failed save hands nothing out;
  * - a refresh token that the server has accepted is never sent again (tracked in memory for this process);
  * - `invalid_grant` / `invalid_client` / `unauthorized_client` are terminal (tokens cleared; client too for
  *   `invalid_client`); network errors and other failures keep the tokens and the current access token is returned

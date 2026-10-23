@@ -48,6 +48,41 @@ class SecretStoreTest {
         assertEquals(secret, store.get("llm.key.OPENAI"))
     }
 
+    @Test fun durableWritesAreOnDiskWhenTheyReturn() {
+        store.putDurable("oauth.tokens.x", secret)
+        assertEquals(secret, store.get("oauth.tokens.x"))
+        val dir = File(ApplicationProvider.getApplicationContext<Context>().applicationInfo.dataDir, "shared_prefs")
+        assertTrue(File(dir, "secret-test.xml").readText().contains("oauth.tokens.x"))
+        store.removeDurable("oauth.tokens.x")
+        assertNull(store.get("oauth.tokens.x"))
+        assertFalse(File(dir, "secret-test.xml").readText().contains("oauth.tokens.x"))
+    }
+
+    @Test fun durableWriteThrowsWhenCommitFails() {
+        val failing = EncryptedPrefsSecretStore(failingCommitPrefs(prefs), TestAesGcmCipher())
+        assertThrows(java.io.IOException::class.java) { failing.putDurable("k", secret) }
+        assertThrows(java.io.IOException::class.java) { failing.removeDurable("k") }
+    }
+
+    /** Delegates to [real] except that `Editor.commit()` reports failure without writing. */
+    private fun failingCommitPrefs(real: SharedPreferences): SharedPreferences {
+        fun editor(): SharedPreferences.Editor {
+            val inner = real.edit()
+            return java.lang.reflect.Proxy.newProxyInstance(
+                javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java),
+            ) { proxy, m, args ->
+                when (m.name) {
+                    "commit" -> false
+                    "apply" -> Unit
+                    else -> { m.invoke(inner, *(args ?: emptyArray())); proxy }
+                }
+            } as SharedPreferences.Editor
+        }
+        return java.lang.reflect.Proxy.newProxyInstance(
+            javaClass.classLoader, arrayOf(SharedPreferences::class.java),
+        ) { _, m, args -> if (m.name == "edit") editor() else m.invoke(real, *(args ?: emptyArray())) } as SharedPreferences
+    }
+
     @Test fun unknownKeyIsNull() { assertNull(store.get("nope")) }
 
     @Test fun removeWorks() {

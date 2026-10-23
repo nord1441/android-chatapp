@@ -44,17 +44,25 @@ class McpOAuthTest {
         override fun instant(): Instant = now
     }
 
-    /** SecretStore whose token writes can be made to fail (simulated Keystore failure / crash). */
+    /**
+     * SecretStore that records every write ("put:key", "putDurable:key", ...) and whose durable token writes can be
+     * made to fail (simulated disk/Keystore failure).
+     */
     private class FlakyStore(private val inner: SecretStore = InMemorySecretStore()) : SecretStore {
         @Volatile var failTokenWrites = false
+        val calls = CopyOnWriteArrayList<String>()
         override fun get(key: String) = inner.get(key)
-        override fun put(key: String, value: String) {
-            if (failTokenWrites && key.startsWith("oauth.tokens.")) throw IllegalStateException("keystore down")
-            inner.put(key, value)
+        override fun put(key: String, value: String) { calls += "put:$key"; inner.put(key, value) }
+        override fun remove(key: String) { calls += "remove:$key"; inner.remove(key) }
+        override fun putDurable(key: String, value: String) {
+            calls += "putDurable:$key"
+            if (failTokenWrites && key.startsWith("oauth.tokens.")) throw java.io.IOException("commit failed")
+            inner.putDurable(key, value)
         }
-        override fun remove(key: String) {
-            if (failTokenWrites && key.startsWith("oauth.tokens.")) throw IllegalStateException("keystore down")
-            inner.remove(key)
+        override fun removeDurable(key: String) {
+            calls += "removeDurable:$key"
+            if (failTokenWrites && key.startsWith("oauth.tokens.")) throw java.io.IOException("commit failed")
+            inner.removeDurable(key)
         }
     }
 
@@ -441,6 +449,45 @@ class McpOAuthTest {
         assertNull(o.authorizationHeader(server))
         assertNull(store.load(server.id))
         assertEquals("rt-old was spent; it must not be sent again", 1, tokenCalls.get())
+    }
+
+    @Test fun failedDurableSaveHandsOutNoTokenAndOldTokenStaysUsableUntilExpiry() = runBlocking {
+        seedLoggedIn(expiresIn = Duration.ofSeconds(30)) // refresh due, old access token not yet expired
+        tokenHandler = { okToken("at-2", "rt-2") }
+        val o = oauth()
+        secrets.failTokenWrites = true // durable save and the best-effort clear both fail
+        assertNull("nothing is handed out when the rotated tokens could not be persisted", o.authorizationHeader(server))
+        assertTrue(secrets.calls.contains("putDurable:oauth.tokens.srv1"))
+        secrets.failTokenWrites = false
+        // Old tokens are still stored: the access token is usable until it expires, rt-old is never resent.
+        assertEquals("Bearer at-old", o.authorizationHeader(server))
+        clock.now = clock.now.plusSeconds(31)
+        assertNull(o.authorizationHeader(server))
+        assertNull(store.load(server.id))
+        assertEquals(1, tokenCalls.get())
+    }
+
+    @Test fun oauthStateIsWrittenOnlyThroughTheDurablePath() = runBlocking {
+        val o = oauth()
+        val auth = o.beginAuthorization(server) // client + pending
+        o.completeAuthorization(redirect(auth, "code" to "c")) // pending removed, tokens saved
+        clock.now = clock.now.plusSeconds(3600)
+        tokenHandler = { okToken("at-2", "rt-2") }
+        assertEquals("Bearer at-2", o.authorizationHeader(server)) // refresh saved
+        o.logout(server.id) // tokens cleared
+        o.beginAuthorization(server)
+        tokenHandler = { oauthError("invalid_client", 401) }
+        val a2 = o.beginAuthorization(server)
+        expectOAuthFailure { o.completeAuthorization(redirect(a2, "code" to "c")) } // client + tokens cleared
+
+        val oauthWrites = secrets.calls.filter { it.substringAfter(':').startsWith("oauth.") }
+        assertTrue(oauthWrites.toString(), oauthWrites.none { it.startsWith("put:") || it.startsWith("remove:") })
+        for (expected in listOf(
+            "putDurable:oauth.client.srv1", "putDurable:oauth.pending", "putDurable:oauth.tokens.srv1",
+            "removeDurable:oauth.tokens.srv1", "removeDurable:oauth.client.srv1",
+        )) assertTrue("$expected in $oauthWrites", oauthWrites.contains(expected))
+        // The pending list is emptied via removeDurable once the last login completes.
+        assertTrue(oauthWrites.toString(), oauthWrites.contains("removeDurable:oauth.pending"))
     }
 
     @Test fun serverErrorKeepsTokens() = runBlocking {

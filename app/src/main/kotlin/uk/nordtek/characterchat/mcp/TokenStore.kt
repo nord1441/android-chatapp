@@ -31,7 +31,8 @@ internal data class PendingAuthorization(
 /**
  * OAuth state in the encrypted [SecretStore] as JSON: `oauth.tokens.<serverId>`, `oauth.client.<serverId>` and the
  * single `oauth.pending` list. All methods block (Keystore); call them off the main thread. A corrupted entry reads
- * as null/empty and is removed. One `put` per token set, so access and refresh token are replaced atomically.
+ * as null/empty and is removed. Writes use the durable (synchronous commit) path; one write per token set, so
+ * access and refresh token are replaced atomically and a rotated refresh token survives a crash right after.
  */
 class TokenStore(private val secrets: SecretStore) {
     @Serializable
@@ -41,28 +42,28 @@ class TokenStore(private val secrets: SecretStore) {
         read(tokensKey(serverId), StoredTokens.serializer())?.takeIf { it.accessToken.isNotEmpty() }
             ?.let { OAuthTokens(it.accessToken, it.refreshToken, Instant.ofEpochMilli(it.expiresAtMillis)) }
 
-    /** May throw if the store cannot write (see [SecretStore.put]). */
-    fun save(serverId: String, t: OAuthTokens) = secrets.put(
+    /** Durable (on disk when it returns); throws if the write was not persisted. */
+    fun save(serverId: String, t: OAuthTokens) = secrets.putDurable(
         tokensKey(serverId),
         json.encodeToString(StoredTokens.serializer(), StoredTokens(t.accessToken, t.refreshToken, t.expiresAt.toEpochMilli())),
     )
 
-    fun clear(serverId: String) = secrets.remove(tokensKey(serverId))
+    fun clear(serverId: String) = secrets.removeDurable(tokensKey(serverId))
 
     fun loadClient(serverId: String): OAuthClientInfo? =
         read(clientKey(serverId), OAuthClientInfo.serializer())?.takeIf { it.clientId.isNotEmpty() }
 
     fun saveClient(serverId: String, c: OAuthClientInfo) =
-        secrets.put(clientKey(serverId), json.encodeToString(OAuthClientInfo.serializer(), c))
+        secrets.putDurable(clientKey(serverId), json.encodeToString(OAuthClientInfo.serializer(), c))
 
-    fun clearClient(serverId: String) = secrets.remove(clientKey(serverId))
+    fun clearClient(serverId: String) = secrets.removeDurable(clientKey(serverId))
 
     internal fun loadPending(): List<PendingAuthorization> =
         read(PENDING_KEY, ListSerializer(PendingAuthorization.serializer())).orEmpty()
 
     internal fun savePending(list: List<PendingAuthorization>) {
-        if (list.isEmpty()) secrets.remove(PENDING_KEY)
-        else secrets.put(PENDING_KEY, json.encodeToString(ListSerializer(PendingAuthorization.serializer()), list))
+        if (list.isEmpty()) secrets.removeDurable(PENDING_KEY)
+        else secrets.putDurable(PENDING_KEY, json.encodeToString(ListSerializer(PendingAuthorization.serializer()), list))
     }
 
     private fun <T> read(key: String, serializer: kotlinx.serialization.KSerializer<T>): T? {
