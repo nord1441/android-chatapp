@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import uk.nordtek.characterchat.AppContainer
 import uk.nordtek.characterchat.R
 import uk.nordtek.characterchat.ui.settings.LlmSettingsScreen
+import uk.nordtek.characterchat.ui.settings.McpSettingsScreen
 import uk.nordtek.characterchat.ui.settings.NotionSettingsScreen
 import uk.nordtek.characterchat.ui.settings.SettingsHomeContent
 import uk.nordtek.characterchat.ui.settings.SettingsRoute
@@ -19,8 +20,7 @@ import uk.nordtek.characterchat.ui.settings.SettingsRoute
  * [SettingsRoute] is saved with rememberSaveable; Back pops one level (sub-screen -> list -> [onBack] to the chat).
  *
  * Final signatures for the placeholder routes (replace the [PlaceholderScreen] call, keep the route enum):
- * - Mcp (19B): `McpSettingsScreen(container, onBack, modifier)` — server list/edit/tools, only through
- *   `container.saveMcpServer / deleteMcpServer / beginMcpLogin / logoutMcp / isMcpLoggedIn`.
+ * - Mcp (19B, done): `McpSettingsScreen(container, onBack, modifier)`.
  * - Characters, Background (19C): `CharacterSettingsScreen(container, onBack, modifier)`,
  *   `BackgroundSettingsScreen(container, onBack, modifier)`.
  * - Licenses (19C): `LicensesScreen(onBack, modifier)`.
@@ -38,7 +38,8 @@ fun SettingsHomeScreen(
         SettingsRoute.Home -> SettingsHomeContent(onOpen = { route = it }, onBack = onBack, modifier = modifier)
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
-        SettingsRoute.Mcp, SettingsRoute.Characters, SettingsRoute.Background, SettingsRoute.Licenses ->
+        SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
+        SettingsRoute.Characters, SettingsRoute.Background, SettingsRoute.Licenses ->
             PlaceholderScreen(titleRes = route.titleRes ?: R.string.settings_title, onBack = toHome, modifier = modifier)
     }
 }

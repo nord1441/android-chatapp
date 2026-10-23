@@ -45,6 +45,9 @@ import uk.nordtek.characterchat.mcp.McpHub
 import uk.nordtek.characterchat.mcp.McpOAuth
 import uk.nordtek.characterchat.mcp.McpOAuthException
 import uk.nordtek.characterchat.mcp.McpServer
+import uk.nordtek.characterchat.mcp.McpToolInfo
+import uk.nordtek.characterchat.mcp.McpToolListing
+import uk.nordtek.characterchat.mcp.McpUnauthorizedException
 import uk.nordtek.characterchat.mcp.McpServerRepository
 import uk.nordtek.characterchat.mcp.SaveResult
 import uk.nordtek.characterchat.mcp.TokenStore
@@ -55,6 +58,7 @@ import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.MemoryRecorder
 import uk.nordtek.characterchat.memory.NotionAccess
 import uk.nordtek.characterchat.memory.NotionRoutedToolHost
+import uk.nordtek.characterchat.memory.NotionScopePolicy
 import uk.nordtek.characterchat.memory.NotionServers
 import uk.nordtek.characterchat.memory.NotionWriteException
 import uk.nordtek.characterchat.memory.NotionWriter
@@ -64,6 +68,7 @@ import uk.nordtek.characterchat.memory.SwitchingToolHost
 import uk.nordtek.characterchat.memory.WorkManagerFlushScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
 import uk.nordtek.characterchat.ui.TurnRecorder
+import uk.nordtek.characterchat.ui.settings.McpSettingsPort
 import uk.nordtek.characterchat.ui.settings.NotionSettingsPort
 import java.time.Clock
 import java.time.Instant
@@ -435,6 +440,62 @@ class AppContainer(
         onNotionAuthChanged()
     }
 
+    // ---- MCP settings screen --------------------------------------------------------------------------------------
+
+    /** Whether the LLM can never reach [server] (Notion-like URL that is not the exact Notion MCP URL); same rule as routing. */
+    fun isExcludedFromLlm(server: McpServer): Boolean = NotionServers.isExcludedFromLlm(server)
+
+    /** A bearer token is stored for [server] and bound to its current origin. Never returns the token. */
+    suspend fun hasMcpBearerToken(server: McpServer): Boolean = withContext(dispatchers.io) { mcpServers.hasBearerToken(server) }
+
+    /** Enables / disables a whole server. The routing flows pick the change up; Notion caches follow the route. */
+    suspend fun setMcpServerEnabled(serverId: String, enabled: Boolean) {
+        mcpServers.setEnabled(serverId, enabled)
+    }
+
+    /** Enables / disables one tool of a (non-Notion) server for the LLM. */
+    suspend fun setMcpToolEnabled(serverId: String, toolName: String, enabled: Boolean) {
+        val server = servers.first().firstOrNull { it.id == serverId } ?: return
+        if (NotionAccess.isNotionMcpUrl(server.url)) return // the Notion tool set is fixed by the policy
+        mcpServers.setToolEnabled(serverId, toolName, enabled)
+    }
+
+    /**
+     * Lists the tools [server] offers, through the same [McpClient] path as the hub. Fail-soft: never throws (except
+     * cancellation) and never carries exception text. The Notion server is not contacted: its 4 tools are fixed.
+     */
+    suspend fun listMcpTools(server: McpServer): McpToolListing {
+        if (NotionAccess.isNotionMcpUrl(server.url)) return McpToolListing.Fixed(NotionScopePolicy.EXPOSED.sorted())
+        return try {
+            val tools = withTimeoutOrNull(TOOL_LIST_TIMEOUT_MS) { clientFactory(server).listToolsOrThrow() }
+                ?: return McpToolListing.Failed(McpToolListing.Kind.TIMEOUT)
+            McpToolListing.Loaded(tools.map { McpToolInfo(it.name, it.description) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: McpUnauthorizedException) {
+            McpToolListing.Failed(McpToolListing.Kind.UNAUTHORIZED)
+        } catch (e: Exception) {
+            Log.w(TAG, "tool listing failed: ${e.javaClass.simpleName}")
+            McpToolListing.Failed(McpToolListing.Kind.FAILED)
+        }
+    }
+
+    /** The MCP settings screen's view of the app. */
+    fun mcpSettingsPort(): McpSettingsPort = object : McpSettingsPort {
+        override val servers: Flow<List<McpServer>> get() = observeMcpServers()
+        override suspend fun save(server: McpServer, bearerToken: String?): SaveResult = saveMcpServer(server, bearerToken)
+        override suspend fun delete(serverId: String) = deleteMcpServer(serverId)
+        override suspend fun setEnabled(serverId: String, enabled: Boolean) = setMcpServerEnabled(serverId, enabled)
+        override suspend fun setToolEnabled(serverId: String, toolName: String, enabled: Boolean) =
+            setMcpToolEnabled(serverId, toolName, enabled)
+        override suspend fun listTools(server: McpServer): McpToolListing = listMcpTools(server)
+        override suspend fun beginLogin(server: McpServer): Uri = beginMcpLogin(server)
+        override suspend fun isLoggedIn(server: McpServer): Boolean = isMcpLoggedIn(server)
+        override suspend fun hasBearerToken(server: McpServer): Boolean = hasMcpBearerToken(server)
+        override suspend fun logout(serverId: String) = logoutMcp(serverId)
+        override fun isExcludedFromLlm(server: McpServer): Boolean = this@AppContainer.isExcludedFromLlm(server)
+    }
+
     /** Tests only: stops background work and closes an in-memory database. */
     fun close() {
         appScope.cancel()
@@ -457,6 +518,7 @@ class AppContainer(
         const val DB_ID_MAX_RETRIES = 3
         const val DB_ID_RETRY_DELAY_MS = 1_000L
         const val DB_ID_PROPAGATION_TIMEOUT_MS = 5_000L
+        const val TOOL_LIST_TIMEOUT_MS = 20_000L
         const val CONNECT_TIMEOUT_S = 20L
         const val READ_TIMEOUT_S = 60L
         const val WRITE_TIMEOUT_S = 60L

@@ -97,7 +97,17 @@ open class McpClient(
         protocolVersion = null
     }
 
+    /** Fail-soft listing for the LLM hub: any failure is an empty list. */
     open suspend fun listTools(): List<ToolDef> = try {
+        listToolsOrThrow()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /** Same listing, but failures surface (settings screen: distinguishes "no tools" from "unreachable / not logged in"). */
+    open suspend fun listToolsOrThrow(): List<ToolDef> {
         val out = ArrayList<ToolDef>()
         var cursor: String? = null
         for (page in 0 until MAX_PAGES) {
@@ -112,11 +122,7 @@ open class McpClient(
             }
             cursor = (result["nextCursor"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() } ?: break
         }
-        out
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        emptyList()
+        return out
     }
 
     open suspend fun callTool(name: String, argsJson: String): ToolResult {

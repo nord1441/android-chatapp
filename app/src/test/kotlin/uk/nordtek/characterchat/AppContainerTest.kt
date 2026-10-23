@@ -37,7 +37,11 @@ import uk.nordtek.characterchat.llm.ToolDef
 import uk.nordtek.characterchat.mcp.McpAuth
 import uk.nordtek.characterchat.mcp.McpAuthProvider
 import uk.nordtek.characterchat.mcp.McpClient
+import uk.nordtek.characterchat.mcp.McpException
 import uk.nordtek.characterchat.mcp.McpServer
+import uk.nordtek.characterchat.mcp.McpToolInfo
+import uk.nordtek.characterchat.mcp.McpToolListing
+import uk.nordtek.characterchat.mcp.McpUnauthorizedException
 import uk.nordtek.characterchat.mcp.ToolHost
 import uk.nordtek.characterchat.mcp.ToolResult
 import uk.nordtek.characterchat.memory.DatabaseInfoStore
@@ -64,8 +68,14 @@ private class FakeMcpClient(
     server: McpServer,
     private val tools: List<String>,
     private val calls: MutableList<String>,
+    private val failure: Exception? = null,
 ) : McpClient(server, OkHttpClient(), NoAuth) {
     override suspend fun listTools(): List<ToolDef> = tools.map { ToolDef(it, "d", """{"type":"object"}""") }
+    override suspend fun listToolsOrThrow(): List<ToolDef> {
+        calls += "list"
+        failure?.let { throw it }
+        return listTools()
+    }
     override suspend fun callTool(name: String, argsJson: String): ToolResult {
         calls += name
         return ToolResult("ok:$name", false)
@@ -92,6 +102,7 @@ class AppContainerTest {
     private val accesses = Collections.synchronizedList(mutableListOf<SpyNotionAccess>())
     private val scheduler = FakeFlushScheduler()
     private var oauthGate: CompletableDeferred<String>? = null
+    private val listFailures = ConcurrentHashMap<String, Exception>()
     private lateinit var dsScope: CoroutineScope
     private lateinit var dsFile: File
     private lateinit var c: AppContainer
@@ -113,7 +124,7 @@ class AppContainerTest {
             flushSchedulerFactory = { scheduler },
             mcpClientFactory = { s ->
                 val tools = if (NotionAccess.isNotionMcpUrl(s.url) || "notion" in s.url) notionTools else listOf("echo")
-                FakeMcpClient(s, tools, callsTo(s.id))
+                FakeMcpClient(s, tools, callsTo(s.id), listFailures[s.id])
             },
             notionAccessFactory = { raw, id, db, chats, info, clock ->
                 SpyNotionAccess(raw, id, db, chats, info, clock).also { accesses += it }
@@ -496,5 +507,104 @@ class AppContainerTest {
         delay(200)
         assertEquals(expected, subscriptions.get())
         assertNull(c.notionDatabaseId.value)
+    }
+
+    // ---- MCP settings screen operations (Task 19B) ----
+
+    @Test
+    fun isExcludedFromLlmMirrorsTheActualRouting() = runBlocking {
+        c.start()
+        val servers = listOf(
+            server("notion", "https://mcp.notion.com/mcp"),
+            server("evil", "https://notion.evil.com/mcp"),
+            server("so", "https://www.notion.so/x"),
+            server("userinfo", "https://notion@example.com/mcp"),
+            server("port", "https://mcp.notion.com:8443/mcp"),
+            server("plain", "https://example.com/mcp"),
+            server("pathonly", "https://example.com/notion-notes"),
+        )
+        save(*servers.toTypedArray())
+        val reachable = names().map { it.substringBefore("__") }.toSet()
+        for (s in servers) {
+            assertEquals("server ${s.id}", s.id !in reachable, c.isExcludedFromLlm(s))
+        }
+        assertEquals(setOf("notion", "plain", "pathonly"), reachable)
+    }
+
+    @Test
+    fun listMcpToolsLoadsFailSoftAndNeverLeaksExceptionText() = runBlocking {
+        val ok = server("ok", "https://example.com/mcp")
+        assertEquals(McpToolListing.Loaded(listOf(McpToolInfo("echo", "d"))), c.listMcpTools(ok))
+
+        listFailures["bad"] = IllegalStateException("secret-token-123 in message")
+        val bad = c.listMcpTools(server("bad", "https://bad.example.com/mcp"))
+        assertEquals(McpToolListing.Failed(McpToolListing.Kind.FAILED), bad)
+        assertFalse(bad.toString().contains("secret"))
+
+        listFailures["auth"] = McpUnauthorizedException()
+        assertEquals(McpToolListing.Failed(McpToolListing.Kind.UNAUTHORIZED), c.listMcpTools(server("auth", "https://auth.example.com/mcp")))
+        listFailures["mcp"] = McpException("HTTP 500 body")
+        assertEquals(McpToolListing.Failed(McpToolListing.Kind.FAILED), c.listMcpTools(server("mcp", "https://m.example.com/mcp")))
+    }
+
+    @Test
+    fun notionToolListIsFixedAndTheServerIsNotContacted() = runBlocking {
+        val n = server("notion", "https://mcp.notion.com/mcp")
+        val listing = c.listMcpTools(n) as McpToolListing.Fixed
+        assertEquals(allowedNotion, listing.toolNames.toSet())
+        assertEquals(4, listing.toolNames.size)
+        assertTrue(callsTo("notion").isEmpty())
+    }
+
+    @Test
+    fun toolAndServerTogglesChangeWhatTheLlmSees() = runBlocking {
+        c.start()
+        save(server("other", "https://example.com/mcp"))
+        assertEquals(setOf("other__echo"), names())
+        c.setMcpToolEnabled("other", "echo", false)
+        assertEquals(emptySet<String>(), names())
+        assertEquals(setOf("echo"), c.observeMcpServers().first().single().disabledTools)
+        c.setMcpToolEnabled("other", "echo", true)
+        assertEquals(setOf("other__echo"), names())
+        c.setMcpServerEnabled("other", false)
+        assertEquals(emptySet<String>(), names())
+        c.setMcpServerEnabled("other", true)
+        assertEquals(setOf("other__echo"), names())
+    }
+
+    @Test
+    fun notionToolTogglesAreIgnored() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        c.setMcpToolEnabled("notion", "notion-search", false)
+        assertEquals(emptySet<String>(), c.observeMcpServers().first().single().disabledTools)
+        assertEquals(allowedNotion.map { "notion__$it" }.toSet(), names())
+    }
+
+    @Test
+    fun bearerTokenPresenceFollowsTheOrigin() = runBlocking {
+        val s = McpServer("b", "B", "https://a.example.com/mcp", McpAuth.BEARER, null, true, emptySet())
+        assertFalse(c.hasMcpBearerToken(s))
+        c.saveMcpServer(s, "tok-123")
+        assertTrue(c.hasMcpBearerToken(s))
+        assertTrue(c.hasMcpBearerToken(s.copy(url = "https://a.example.com/other/path")))
+        assertFalse(c.hasMcpBearerToken(s.copy(url = "https://evil.example.net/mcp")))
+        assertFalse(c.hasMcpBearerToken(s.copy(auth = McpAuth.NONE)))
+        val moved = s.copy(url = "https://evil.example.net/mcp")
+        assertTrue(c.saveMcpServer(moved, null).credentialsCleared)
+        assertFalse(c.hasMcpBearerToken(moved))
+    }
+
+    @Test
+    fun mcpSettingsPortDelegatesToTheContainerOperations() = runBlocking {
+        val port = c.mcpSettingsPort()
+        val s = server("p", "https://example.com/mcp")
+        assertFalse(port.save(s, null).credentialsCleared)
+        assertEquals(listOf("p"), port.servers.first().map { it.id })
+        port.setEnabled("p", false)
+        assertFalse(port.servers.first().single().enabled)
+        port.delete("p")
+        assertTrue(port.servers.first().isEmpty())
+        assertTrue(port.isExcludedFromLlm(server("x", "https://notion.evil.com/mcp")))
     }
 }

@@ -19,10 +19,11 @@ import uk.nordtek.characterchat.R
 /** Title bar with a back arrow; the Scaffold applies the system-bar insets (edge-to-edge). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, fab: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     val back = stringResource(R.string.nav_back)
     Scaffold(
         modifier = modifier,
+        floatingActionButton = fab,
         topBar = {
             TopAppBar(
                 title = { Text(title, modifier = Modifier.semantics { heading() }) },

@@ -9,7 +9,6 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
     Llm(R.string.settings_item_llm),
     Notion(R.string.settings_item_notion),
 
-    /** Task 19B. */
     Mcp(R.string.settings_item_mcp),
 
     /** Task 19C. */

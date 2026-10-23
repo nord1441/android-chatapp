@@ -89,6 +89,13 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
 
     private val tokens = TokenStore(secrets)
 
+    /** True when a bearer token is stored AND bound to this server's current URL origin (the only case it is ever sent). */
+    fun hasBearerToken(server: McpServer): Boolean {
+        if (server.auth != McpAuth.BEARER) return false
+        val origin = McpOrigin.of(server.url) ?: return false
+        return secrets.get(bearerOriginKey(server.id)) == origin && !secrets.get(bearerSecretKey(server.id)).isNullOrEmpty()
+    }
+
     suspend fun setEnabled(id: String, enabled: Boolean) = dao.setEnabled(id, enabled)
 
     suspend fun setToolEnabled(serverId: String, toolName: String, enabled: Boolean) =

@@ -31,6 +31,13 @@ object NotionServers {
         return "notion" in authority.lowercase()
     }
 
+    /**
+     * True when no route can ever reach [server] from the LLM: it is Notion-like but not the exact Notion MCP URL
+     * (such a server is neither policy-wrapped nor in the unwrapped hub). The settings UI uses this same predicate.
+     */
+    fun isExcludedFromLlm(server: McpServer): Boolean =
+        isNotionLike(server.url) && !NotionAccess.isNotionMcpUrl(server.url)
+
     fun chooseNotionServer(servers: List<McpServer>): McpServer? = servers
         .filter { it.enabled && POLICY_ID.matches(it.id) && NotionAccess.isNotionMcpUrl(it.url) }
         .minByOrNull { it.id }
