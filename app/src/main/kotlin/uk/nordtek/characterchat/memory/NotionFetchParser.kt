@@ -19,7 +19,8 @@ object NotionFetchParser {
     private val OPEN = Regex("<\\s*ancestor-path\\s*>", RegexOption.IGNORE_CASE)
     private val CLOSE = Regex("<\\s*/\\s*ancestor-path\\s*>", RegexOption.IGNORE_CASE)
     private val PARENT_TAG = Regex("<\\s*parent-[a-z-]+\\b([^<>]*)>", RegexOption.IGNORE_CASE)
-    private val URL_ATTR = Regex("(?:^|\\s)url\\s*=\\s*\"([^\"]*)\"", RegexOption.IGNORE_CASE)
+    private val ATTR = Regex("\\s*([A-Za-z_][-A-Za-z0-9_:.]*)\\s*=\\s*\"([^\"]*)\"")
+    private val TAG_END = Regex("\\s*/?\\s*")
 
     /** The direct parent's normalized 32-hex id, or null when it cannot be determined unambiguously. */
     fun directParentId(fetchOutput: String): String? {
@@ -34,8 +35,24 @@ object NotionFetchParser {
         if (end < start) return null
         val block = header.substring(start, end)
         val tag = PARENT_TAG.find(block) ?: return null
-        val url = URL_ATTR.find(tag.groupValues[1])?.groupValues?.get(1) ?: return null
+        val url = singleUrlAttribute(tag.groupValues[1]) ?: return null
         return NotionIds.normalize(url.replace("&amp;", "&"))
+    }
+
+    /**
+     * The tag's attributes must be a clean sequence of `name="value"` pairs with exactly one `url`; anything
+     * else (stray text from an unescaped quote in a title, duplicate url) means it may be spoofed -> null.
+     */
+    private fun singleUrlAttribute(attrs: String): String? {
+        var pos = 0
+        val urls = ArrayList<String>()
+        while (true) {
+            val m = ATTR.matchAt(attrs, pos) ?: break
+            if (m.groupValues[1].equals("url", ignoreCase = true)) urls += m.groupValues[2]
+            pos = m.range.last + 1
+        }
+        if (!TAG_END.matches(attrs.substring(pos))) return null
+        return urls.singleOrNull()
     }
 
     private fun unwrap(raw: String): String? {

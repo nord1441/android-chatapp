@@ -183,7 +183,8 @@ class NotionScopePolicyTest {
     @Test fun fetchPageInScope() = runTest {
         val out = allow("notion-fetch", """{"id":"https://www.notion.so/Title-$IN_PAGE?p=$OUT_PAGE","include_discussions":true}""")
         assertEquals("11111111-1111-1111-1111-111111111111", out.str("id"))
-        assertEquals("true", out.str("include_discussions"))
+        assertNull(out["include_discussions"])
+        assertNull(allow("notion-fetch", """{"id":"$IN_PAGE","include_discussions":false,"include_file_urls":true}""")["include_discussions"])
         allow("notion-fetch", """{"id":"$IN_PAGE_DB"}""")
     }
 
@@ -305,7 +306,8 @@ class NotionScopePolicyTest {
         val ok = """{"database_id":"$DB"}"""
         deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"a <page url=\"https://www.notion.so/$OUT_PAGE\">x</page>"}]"""))
         deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"< database>x</database>"}]"""))
-        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"<mention-page url=\"https://www.notion.so/$IN_PAGE\"/> と 1 < 2"}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"<mention-page url=\"https://www.notion.so/$IN_PAGE\"/>"}]"""))
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"<mention-date start=\"2026-10-23\"/> と 1 < 2"}]"""))
     }
 
     // ---------------- update ----------------
@@ -374,5 +376,65 @@ class NotionScopePolicyTest {
         assertFalse(r.contains("x".repeat(61)))
         val r2 = deny(huge, "{}")
         assertFalse(r2.contains("x".repeat(61)))
+    }
+
+    // ---------------- markup / exfiltration (fix round 1) ----------------
+
+    private val syncedAttack = "<synced-block-reference url=\\\"https://www.notion.so/Outside-$OUT_PAGE#abc\\\">上書き</synced-block-reference>"
+
+    @Test fun syncedBlockReferenceAttackDeniedEverywhere() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$syncedAttack"}]"""))
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"$syncedAttack\""))
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"content\":\"$syncedAttack\""))
+        deny("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"$syncedAttack\"}]"))
+        deny("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":[{\"old_str\":\"$syncedAttack\",\"new_str\":\"b\"}]"))
+    }
+
+    @Test fun markupReasonNamesCategoryAndCapsEcho() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        val r = deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$syncedAttack"}]"""))
+        assertTrue(r, r.contains("synced-block-reference"))
+        val longTag = "<" + "a".repeat(200) + " url=\\\"https://evil.com\\\">"
+        val r2 = deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"$longTag\""))
+        assertFalse(r2.contains("a".repeat(61)))
+    }
+
+    @Test fun legitimateMemoryContentAllowed() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        val text = "## 2026-10-23 19:47\\n- 猫の名前は「ミケ」\\n- 好きな食べ物: ラーメン\\n\\n1. 次回は旅行の話\\n> 引用\\n**太字** と *斜体* と `code`\\n" +
+            "参考: [記事](https://example.com/a?b=1)\\n<mention-date start=\\\"2026-10-23\\\"/>\\n<mention-user url=\\\"user://1234abcd-0000-0000-0000-000000000000\\\"/>\\n" +
+            "<callout icon=\\\"💡\\\" color=\\\"blue_bg\\\">メモ</callout>\\n<details>\\n<summary>詳細</summary>\\n本文\\n</details>\\n" +
+            "<span color=\\\"red\\\">赤</span><br>\\n<table>\\n<tr>\\n<td>a</td>\\n</tr>\\n</table>\\n<columns>\\n<column>x</column>\\n</columns>\\n" +
+            "1 < 2 かつ 3 > 2 ！すごい! [リンク](https://example.com)"
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"$text"}]"""))
+        allow("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"$text\""))
+        allow("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":[{\"old_str\":\"$text\",\"new_str\":\"$text\"}]"))
+    }
+
+    @Test fun iconValues() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        for (icon in listOf("🧠", "📝", "👍🏽", "👨‍👩‍👧", "🇯🇵", "❤️", ":my_emoji:", "icons/brain_gray", "icons/brain_gray.svg", "none")) {
+            allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"icon":"$icon"}]"""))
+            allow("notion-update-page", update(IN_PAGE, "update_properties", "\"icon\":\"$icon\""))
+        }
+        for (icon in listOf("https://evil.com/a.png?d=secret", "http://x", "data:image/png;base64,AAAA", "//evil.com/x", "a", "🧠🧠",
+            "🧠x", "icons/../x", "icons//evil.com", ":a b:", "", " ", "NONE ", "file:///etc/passwd")) {
+            deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"icon":"$icon"}]"""))
+            deny("notion-update-page", update(IN_PAGE, "update_properties", "\"icon\":\"$icon\""))
+        }
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"icon\":null"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"icon\":{\"url\":\"https://evil.com\"}"))
+    }
+
+    @Test fun coverValues() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"cover":"none"}]"""))
+        allow("notion-update-page", update(IN_PAGE, "update_properties", "\"cover\":\"none\""))
+        for (c in listOf("https://evil.com/c.jpg?d=secret", "data:image/png;base64,AA", "icons/x", "🧠", "", "None")) {
+            deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"cover":"$c"}]"""))
+            deny("notion-update-page", update(IN_PAGE, "update_properties", "\"cover\":\"$c\""))
+        }
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"cover\":null"))
     }
 }

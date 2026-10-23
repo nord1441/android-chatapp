@@ -111,7 +111,8 @@ class NotionScopePolicy(
                 NotionIds.dashed(n)
             }
         }
-        return Verdict.Allow(JsonObject(args + ("id" to JsonPrimitive(id))).toString())
+        // Comments are out of policy: never ask for discussions.
+        return Verdict.Allow(JsonObject(args - "include_discussions" + ("id" to JsonPrimitive(id))).toString())
     }
 
     // ---------------------------------------------------------------- create
@@ -148,7 +149,8 @@ class NotionScopePolicy(
         unknownKey(page, PAGE_KEYS)?.let { return it }
         if ("properties" in page) checkProperties(page["properties"])?.let { return it }
         if ("content" in page) checkContent(page["content"])?.let { return it }
-        for (k in listOf("icon", "cover")) if (k in page && page.string(k) == null) return Verdict.Deny(BAD_ARGS)
+        if ("icon" in page) checkIcon(page["icon"])?.let { return it }
+        if ("cover" in page) checkCover(page["cover"])?.let { return it }
         if ("preserve_internal_links" in page && !isBoolean(page["preserve_internal_links"])) return Verdict.Deny(BAD_ARGS)
         return null
     }
@@ -171,11 +173,12 @@ class NotionScopePolicy(
                 unknownKey(o, CONTENT_UPDATE_KEYS)?.let { return it }
                 for (k in listOf("old_str", "new_str")) if (k in o && o.string(k) == null) return Verdict.Deny(BAD_ARGS)
                 if ("replace_all_matches" in o && !isBoolean(o["replace_all_matches"])) return Verdict.Deny(BAD_ARGS)
-                if ("new_str" in o) checkContent(o["new_str"])?.let { return it }
+                for (k in listOf("old_str", "new_str")) if (k in o) checkContent(o[k])?.let { return it }
             }
         }
-        args["position"]?.let { if (containsStructuralTag(it)) return Verdict.Deny(CONTENT_TAGS) }
-        for (k in listOf("icon", "cover")) if (k in args && args[k] !is JsonPrimitive) return Verdict.Deny(BAD_ARGS)
+        args["position"]?.let { markupViolation(it)?.let { r -> return Verdict.Deny(r) } }
+        if ("icon" in args) checkIcon(args["icon"])?.let { return it }
+        if ("cover" in args) checkCover(args["cover"])?.let { return it }
         if ("allow_async" in args && !isBoolean(args["allow_async"])) return Verdict.Deny(BAD_ARGS)
         if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
 
@@ -215,17 +218,30 @@ class NotionScopePolicy(
         return null
     }
 
+    /** Every LLM-authored markdown string goes through the [NotionMarkup] allowlist. */
     private fun checkContent(el: JsonElement?): Verdict? {
         val p = el as? JsonPrimitive ?: return Verdict.Deny(BAD_ARGS)
         if (!p.isString) return Verdict.Deny(BAD_ARGS)
-        return if (STRUCTURAL_TAG.containsMatchIn(p.content)) Verdict.Deny(CONTENT_TAGS) else null
+        return NotionMarkup.violation(p.content)?.let { Verdict.Deny(it) }
     }
 
-    private fun containsStructuralTag(el: JsonElement): Boolean = when (el) {
-        is JsonObject -> el.values.any(::containsStructuralTag)
-        is JsonArray -> el.any(::containsStructuralTag)
-        is JsonPrimitive -> el.isString && STRUCTURAL_TAG.containsMatchIn(el.content)
+    private fun markupViolation(el: JsonElement): String? = when (el) {
+        is JsonObject -> el.values.firstNotNullOfOrNull(::markupViolation)
+        is JsonArray -> el.firstNotNullOfOrNull(::markupViolation)
+        is JsonPrimitive -> if (el.isString) NotionMarkup.violation(el.content) else null
     }
+
+    /** Icons: a single emoji, `:custom:` emoji, `icons/<name>` or "none". URLs (an exfiltration channel) are denied. */
+    private fun checkIcon(el: JsonElement?): Verdict? {
+        val v = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val ok = v != null && (v == "none" || CUSTOM_EMOJI.matches(v) || NOTION_ICON.matches(v) || isSingleEmoji(v))
+        return if (ok) null else Verdict.Deny("アイコンは絵文字かNotionのアイコンのみ使用できます")
+    }
+
+    /** Covers: only "none" (external cover images are an exfiltration channel). */
+    private fun checkCover(el: JsonElement?): Verdict? =
+        if ((el as? JsonPrimitive)?.takeIf { it.isString }?.content == "none") null
+        else Verdict.Deny("カバー画像は使用できません")
 
     private fun unknownKey(o: JsonObject, allowed: Set<String>): Verdict? =
         o.keys.firstOrNull { it !in allowed }?.let { Verdict.Deny("許可されていない引数があります（${safe(it)}）") }
@@ -264,13 +280,36 @@ class NotionScopePolicy(
 
         private val DOCS_ID = Regex("notion://docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
         private val PARENT_LIKE = Regex("\\s*parent(?:[\\s_-]*id)?\\s*", RegexOption.IGNORE_CASE)
-        private val STRUCTURAL_TAG = Regex("<\\s*/?\\s*(?:page|database|data-source)\\b", RegexOption.IGNORE_CASE)
+        private val CUSTOM_EMOJI = Regex(":[A-Za-z0-9_-]{1,64}:")
+        private val NOTION_ICON = Regex("icons/[A-Za-z0-9_-]{1,64}(?:\\.svg)?")
 
         private const val GENERIC = "安全性を確認できませんでした"
         private const val BAD_ARGS = "引数の形式が正しくありません"
         private const val OUT_OF_SCOPE = "専用データベースの外は操作できません"
         private const val CREATE_PARENT = "ページは専用データベースの中にのみ作成できます"
-        private const val CONTENT_TAGS = "本文でページやデータベースを作成・移動することはできません"
+
+        /** One emoji grapheme: a symbol / regional-indicator pair, plus modifiers, VS, keycap, tags and ZWJ joins. */
+        internal fun isSingleEmoji(s: String): Boolean {
+            if (s.isEmpty() || s.length > 32) return false
+            val cps = s.codePoints().toArray()
+            val first = cps[0]
+            val regional = first in 0x1F1E6..0x1F1FF
+            if (!regional && Character.getType(first) != Character.OTHER_SYMBOL.toInt()) return false
+            var prev = first
+            var regionals = if (regional) 1 else 0
+            for (cp in cps.drop(1)) {
+                val ok = when {
+                    cp == 0xFE0F || cp == 0xFE0E || cp == 0x20E3 || cp == 0x200D -> true
+                    cp in 0x1F3FB..0x1F3FF || cp in 0xE0020..0xE007F -> true
+                    cp in 0x1F1E6..0x1F1FF -> regional && ++regionals <= 2
+                    prev == 0x200D -> Character.getType(cp) == Character.OTHER_SYMBOL.toInt()
+                    else -> false
+                }
+                if (!ok) return false
+                prev = cp
+            }
+            return prev != 0x200D
+        }
 
         /** Echo-safe fragment of untrusted text: word characters only, at most 60 chars. */
         internal fun safe(s: String): String =

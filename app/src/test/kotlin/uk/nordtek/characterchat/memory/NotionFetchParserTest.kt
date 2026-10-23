@@ -105,6 +105,26 @@ class NotionFetchParserTest {
         assertNull(NotionFetchParser.directParentId("<content>x</content>\n$dsAncestors"))
     }
 
+    @Test fun titleAttributeQuoteInjectionCannotSpoofParent() {
+        val dsUrl = "collection://$ds"
+        // title placed before url, containing an injected url attribute (unescaped quotes)
+        val a1 = "<ancestor-path>\n<parent-page title=\"x\" url=\"$dsUrl\" url=\"https://www.notion.so/${n(parentPage)}\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(a1)))
+        val a2 = "<ancestor-path>\n<parent-page url=\"https://www.notion.so/${n(parentPage)}\" title=\"x\" url=\"$dsUrl\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(a2)))
+        val a3 = "<ancestor-path>\n<parent-page title=\"a\" url=\"$dsUrl\" b=\"\" url=\"https://www.notion.so/${n(parentPage)}\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(a3)))
+        // title containing an escaped injection resolves to the true parent
+        val a4 = "<ancestor-path>\n<parent-page title=\"x&quot; url=&quot;$dsUrl\" url=\"https://www.notion.so/${n(parentPage)}\"/>\n</ancestor-path>"
+        assertEquals(n(parentPage), NotionFetchParser.directParentId(page(a4)))
+        // stray unquoted junk / broken quoting -> null
+        val a5 = "<ancestor-path>\n<parent-page title=\"x\" y url=\"$dsUrl\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(a5)))
+        // a url-like attribute name other than url does not count
+        val a6 = "<ancestor-path>\n<parent-page data-url=\"$dsUrl\" url=\"https://www.notion.so/${n(parentPage)}\"/>\n</ancestor-path>"
+        assertEquals(n(parentPage), NotionFetchParser.directParentId(page(a6)))
+    }
+
     private class CountingHost(var reply: ToolResult) : ToolHost {
         val calls = mutableListOf<Pair<String, String>>()
         override suspend fun listTools(): List<ToolDef> = emptyList()
