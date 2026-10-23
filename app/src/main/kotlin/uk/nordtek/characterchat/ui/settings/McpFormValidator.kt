@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.ui.settings
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uk.nordtek.characterchat.llm.ApiKeyValidator
 import uk.nordtek.characterchat.mcp.McpAuth
 import uk.nordtek.characterchat.mcp.McpOrigin
@@ -12,7 +13,7 @@ object McpFormValidator {
     const val NAME_MAX = 40
 
     enum class NameError { EMPTY, TOO_LONG, INVALID_CHARACTER }
-    enum class UrlError { EMPTY, INVALID, NOTION_DUPLICATE }
+    enum class UrlError { EMPTY, INVALID, HAS_CREDENTIALS, NOTION_DUPLICATE }
     enum class TokenError { REQUIRED, ILLEGAL_CHARACTER, TOO_LONG }
 
     /** Outcome of the token check. Neither [Keep] nor [Error] holds the token; [Use.toString] is redacted. */
@@ -40,11 +41,20 @@ object McpFormValidator {
     fun url(raw: String, selfId: String?, existing: List<McpServer>): UrlError? {
         val u = raw.trim()
         if (u.isEmpty()) return UrlError.EMPTY
+        if (McpServerRepository.hasUserInfo(u)) return UrlError.HAS_CREDENTIALS
         if (!McpServerRepository.isAllowedUrl(u)) return UrlError.INVALID
         if (NotionAccess.isNotionMcpUrl(u) && existing.any { it.id != selfId && NotionAccess.isNotionMcpUrl(it.url) }) {
             return UrlError.NOTION_DUPLICATE
         }
         return null
+    }
+
+    private val SECRET_KEYS = setOf("token", "key", "secret", "password", "auth", "api_key", "apikey", "access_token")
+
+    /** The URL has a query parameter whose name looks like a secret (non-blocking warning). */
+    fun urlLooksSecret(raw: String): Boolean {
+        val u = raw.trim().toHttpUrlOrNull() ?: return false
+        return u.queryParameterNames.any { it.lowercase() in SECRET_KEYS }
     }
 
     /**

@@ -261,6 +261,31 @@ class McpSettingsViewModelTest {
         assertNull(st.form)
     }
 
+    @Test fun notionHostDialogOnlyWhenNewOrOriginChanged() {
+        port.list.value = listOf(server("n", "https://notion.evil.com/mcp"))
+        vm.openEdit("n")
+        vm.setName("Renamed")
+        vm.save("")
+        assertEquals("Renamed", port.saved.single().first.name) // already excluded, same origin: no dialog
+        vm.openEdit("n")
+        vm.setUrl("https://notion.other.com/mcp")
+        vm.save("")
+        assertTrue(st.form!!.showNotionWarning) // origin changed
+    }
+
+    @Test fun credentialsInUrlRefusedInlineAndQuerySecretWarnsWithoutBlocking() {
+        fill("a", "https://u:p@example.com/mcp")
+        vm.save("")
+        assertEquals(McpFormValidator.UrlError.HAS_CREDENTIALS, st.form!!.urlError)
+        assertTrue(port.saved.isEmpty())
+        vm.setUrl("https://example.com/mcp?token=abc")
+        assertTrue(st.form!!.urlSecretWarning)
+        vm.save("")
+        assertEquals(1, port.saved.size) // non-blocking
+        vm.openAdd(); vm.setName("b"); vm.setUrl("https://example.com/mcp?page=2")
+        assertFalse(st.form!!.urlSecretWarning)
+    }
+
     @Test fun exactNotionUrlDoesNotWarn() {
         fill("n", "https://mcp.notion.com/mcp", McpAuth.OAUTH)
         vm.save("")

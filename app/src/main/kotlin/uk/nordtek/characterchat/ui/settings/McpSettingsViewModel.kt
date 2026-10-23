@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uk.nordtek.characterchat.mcp.McpAuth
+import uk.nordtek.characterchat.mcp.McpOrigin
 import uk.nordtek.characterchat.mcp.McpServer
 import uk.nordtek.characterchat.mcp.McpToolListing
 import uk.nordtek.characterchat.memory.NotionAccess
@@ -67,6 +68,8 @@ data class McpFormState(
     val saveFailed: Boolean = false,
     /** Edit mode: the URL currently being typed would be excluded from the LLM (persistent hint). */
     val excludedFromLlm: Boolean = false,
+    /** The URL's query string has a secret-looking key (non-blocking warning). */
+    val urlSecretWarning: Boolean = false,
 )
 
 enum class McpToolsStatus { LOADING, UNAUTHORIZED, TIMEOUT, ERROR, EMPTY, LOADED, FIXED }
@@ -291,7 +294,7 @@ class McpSettingsViewModel(
         val reset = editingId != null && required && orig != null && (orig.auth != McpAuth.BEARER || originalHasToken)
         val probe = McpServer(id, name.trim(), url.trim(), auth, null, enabled, emptySet())
         val excluded = McpFormValidator.url(url, editingId, servers) == null && port.isExcludedFromLlm(probe)
-        return copy(tokenRequired = required, tokenReset = reset, excludedFromLlm = excluded)
+        return copy(tokenRequired = required, tokenReset = reset, excludedFromLlm = excluded, urlSecretWarning = McpFormValidator.urlLooksSecret(url))
     }
 
     /**
@@ -318,7 +321,9 @@ class McpSettingsViewModel(
                 enabled = form.enabled,
                 disabledTools = list.firstOrNull { it.id == form.editingId }?.disabledTools ?: emptySet(),
             )
-            if (!warningAccepted && port.isExcludedFromLlm(candidate)) {
+            val orig = original
+            val originChanged = orig == null || McpOrigin.of(orig.url) != McpOrigin.of(candidate.url)
+            if (!warningAccepted && originChanged && port.isExcludedFromLlm(candidate)) {
                 editForm { copy(showNotionWarning = true) }
                 return@launch
             }

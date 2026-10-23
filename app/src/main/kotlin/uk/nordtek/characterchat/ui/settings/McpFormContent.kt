@@ -76,6 +76,9 @@ internal fun McpFormContent(form: McpFormState, cb: McpSettingsCallbacks, modifi
                 supportingText = form.urlError?.let { e -> { ErrorText(stringResource(e.messageRes())) } },
                 modifier = Modifier.fillMaxWidth().testTag(McpTags.URL),
             )
+            if (form.urlSecretWarning) {
+                Text(stringResource(R.string.mcp_url_secret_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            }
             if (form.excludedFromLlm) {
                 Text(stringResource(R.string.mcp_excluded_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
@@ -158,6 +161,7 @@ private fun McpFormValidator.NameError.messageRes() = when (this) {
 private fun McpFormValidator.UrlError.messageRes() = when (this) {
     McpFormValidator.UrlError.EMPTY -> R.string.mcp_url_err_empty
     McpFormValidator.UrlError.INVALID -> R.string.mcp_url_err_invalid
+    McpFormValidator.UrlError.HAS_CREDENTIALS -> R.string.mcp_url_err_credentials
     McpFormValidator.UrlError.NOTION_DUPLICATE -> R.string.mcp_url_err_notion_dup
 }
 

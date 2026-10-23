@@ -193,6 +193,12 @@ class McpSettingsContentTest {
         rule.onNodeWithText("URLはhttps://で始まる必要があります（localhost・127.0.0.1・10.0.2.2のみhttpも可）").assertExists()
     }
 
+    @Test fun credentialsInUrlErrorAndQuerySecretWarningTexts() {
+        show(form(McpFormState(editingId = null, id = "server", urlError = McpFormValidator.UrlError.HAS_CREDENTIALS, urlSecretWarning = true)))
+        rule.onNodeWithText("URLにユーザー名やパスワードを含めないでください").assertExists()
+        rule.onNodeWithText("URLに認証情報が含まれているようです。Bearerトークン欄を使う方が安全です").assertExists()
+    }
+
     @Test fun notionDuplicateErrorText() {
         show(form(McpFormState(editingId = null, id = "server", urlError = McpFormValidator.UrlError.NOTION_DUPLICATE)))
         rule.onNodeWithText("Notionは1つだけ登録できます（Notion設定から接続してください）").assertExists()

@@ -518,7 +518,6 @@ class AppContainerTest {
             server("notion", "https://mcp.notion.com/mcp"),
             server("evil", "https://notion.evil.com/mcp"),
             server("so", "https://www.notion.so/x"),
-            server("userinfo", "https://notion@example.com/mcp"),
             server("port", "https://mcp.notion.com:8443/mcp"),
             server("plain", "https://example.com/mcp"),
             server("pathonly", "https://example.com/notion-notes"),

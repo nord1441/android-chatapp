@@ -36,6 +36,22 @@ class McpFormValidatorTest {
         assertEquals(McpFormValidator.UrlError.INVALID, McpFormValidator.url("http://192.168.0.5/mcp", null, none))
     }
 
+    @Test fun credentialsInUrlGetTheirOwnError() {
+        for (u in listOf("https://user:pw@example.com/mcp", "https://user@example.com/mcp", "https://:pw@example.com/mcp")) {
+            assertEquals(u, McpFormValidator.UrlError.HAS_CREDENTIALS, McpFormValidator.url(u, null, emptyList()))
+        }
+    }
+
+    @Test fun querySecretWarning() {
+        for (u in listOf("https://a.example/mcp?token=abc", "https://a.example/mcp?API_KEY=1", "https://a.example/mcp?x=1&Access_Token=z",
+            "https://a.example/mcp?apikey=1", "https://a.example/mcp?secret=1", "https://a.example/mcp?password=1", "https://a.example/mcp?auth=1", "https://a.example/mcp?key=1")) {
+            assertTrue(u, McpFormValidator.urlLooksSecret(u))
+        }
+        for (u in listOf("https://a.example/mcp?page=2", "https://a.example/mcp", "https://a.example/token", "not a url")) {
+            assertFalse(u, McpFormValidator.urlLooksSecret(u))
+        }
+    }
+
     @Test fun secondNotionServerIsRefused() {
         val existing = listOf(server("notion", "https://mcp.notion.com/mcp"))
         assertEquals(McpFormValidator.UrlError.NOTION_DUPLICATE, McpFormValidator.url("https://mcp.notion.com/mcp", null, existing))

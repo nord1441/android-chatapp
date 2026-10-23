@@ -93,6 +93,18 @@ class McpServerRepositoryTest {
         }
     }
 
+    @Test fun urlWithEmbeddedCredentialsIsRejected() {
+        for (u in listOf("https://user:pw@host.example/mcp", "https://user@host.example/mcp", "https://:pw@host.example/mcp",
+            "https://@host.example/mcp", "http://user:pw@localhost/mcp")) {
+            assertFalse(u, McpServerRepository.isAllowedUrl(u))
+            rejects { repo.save(s(url = u), "tok") }
+        }
+        for (u in listOf("https://host.example/mcp", "https://host.example:8443/a?b=c", "http://localhost:8080/mcp",
+            "http://127.0.0.1/mcp", "http://10.0.2.2:3000/mcp", "https://host.example/a@b")) {
+            assertTrue(u, McpServerRepository.isAllowedUrl(u))
+        }
+    }
+
     @Test fun idValidation() {
         for (id in listOf("", "A", "a_b", "a b", "x".repeat(33), "a__b")) rejects { repo.save(s(id = id), null) }
     }

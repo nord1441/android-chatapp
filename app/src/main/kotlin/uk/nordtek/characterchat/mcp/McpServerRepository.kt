@@ -114,8 +114,15 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
         private val listSer = ListSerializer(String.serializer())
 
         fun isAllowedUrl(url: String): Boolean {
+            if (hasUserInfo(url)) return false // would be stored in plain Room and never sent anyway
             val u = url.toHttpUrlOrNull() ?: return false
             return u.isHttps || u.host in DEV_HOSTS
+        }
+
+        /** Any userinfo component in the raw authority (`user@`, `user:pw@`, `:pw@`, even an empty `@`). */
+        fun hasUserInfo(url: String): Boolean {
+            val authority = url.trim().substringAfter("://", "").takeWhile { it != '/' && it != '?' && it != '#' }
+            return '@' in authority
         }
 
         fun encodeTools(set: Set<String>): String = json.encodeToString(listSer, set.sorted())

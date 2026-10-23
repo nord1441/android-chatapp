@@ -85,6 +85,8 @@
     <string name="mcp_url_label">URL</string>
     <string name="mcp_url_err_empty">URLを入力してください</string>
     <string name="mcp_url_err_invalid">URLはhttps://で始まる必要があります（localhost・127.0.0.1・10.0.2.2のみhttpも可）</string>
+    <string name="mcp_url_err_credentials">URLにユーザー名やパスワードを含めないでください</string>
+    <string name="mcp_url_secret_warning">URLに認証情報が含まれているようです。Bearerトークン欄を使う方が安全です</string>
     <string name="mcp_url_err_notion_dup">Notionは1つだけ登録できます（Notion設定から接続してください）</string>
     <string name="mcp_id_label">サーバーID: %1$s</string>
     <string name="mcp_id_note">（作成後は変更できません）</string>
