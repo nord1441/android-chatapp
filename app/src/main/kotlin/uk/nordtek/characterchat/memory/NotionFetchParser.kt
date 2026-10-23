@@ -18,7 +18,8 @@ object NotionFetchParser {
     private val BODY_START = Regex("<\\s*(properties|content)\\b", RegexOption.IGNORE_CASE)
     private val OPEN = Regex("<\\s*ancestor-path\\s*>", RegexOption.IGNORE_CASE)
     private val CLOSE = Regex("<\\s*/\\s*ancestor-path\\s*>", RegexOption.IGNORE_CASE)
-    private val PARENT_TAG = Regex("<\\s*parent-[a-z-]+\\b([^<>]*)>", RegexOption.IGNORE_CASE)
+    /** One ancestor tag with clean `name="value"` attributes (no `<`, `>` or `"` inside values). */
+    private val BLOCK_TAG = Regex("\\s*<\\s*([a-z0-9-]+)((?:\\s+[A-Za-z_][-A-Za-z0-9_:.]*\\s*=\\s*\"[^\"<>]*\")*)\\s*/?\\s*>", RegexOption.IGNORE_CASE)
     private val ATTR = Regex("\\s*([A-Za-z_][-A-Za-z0-9_:.]*)\\s*=\\s*\"([^\"]*)\"")
     private val TAG_END = Regex("\\s*/?\\s*")
 
@@ -34,8 +35,18 @@ object NotionFetchParser {
         val end = closes[0].range.first
         if (end < start) return null
         val block = header.substring(start, end)
-        val tag = PARENT_TAG.find(block) ?: return null
-        val url = singleUrlAttribute(tag.groupValues[1]) ?: return null
+        // The whole block must be a clean sequence of tags and the first one must be the parent tag.
+        val tags = ArrayList<MatchResult>()
+        var pos = 0
+        while (true) {
+            val m = BLOCK_TAG.matchAt(block, pos) ?: break
+            tags += m
+            pos = m.range.last + 1
+        }
+        if (tags.isEmpty() || block.substring(pos).isNotBlank()) return null
+        val first = tags[0]
+        if (!first.groupValues[1].lowercase().startsWith("parent-")) return null
+        val url = singleUrlAttribute(first.groupValues[2]) ?: return null
         return NotionIds.normalize(url.replace("&amp;", "&"))
     }
 

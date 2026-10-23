@@ -125,6 +125,20 @@ class NotionFetchParserTest {
         assertEquals(n(parentPage), NotionFetchParser.directParentId(page(a6)))
     }
 
+    @Test fun injectedTagInsideAttributeValueIsRejected() {
+        val a = "<ancestor-path>\n<parent-page url=\"https://www.notion.so/${n(parentPage)}\" title=\"x<parent-data-source url=\"collection://$ds\"/>\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(a)))
+        // leading junk before the first parent tag
+        val b = "<ancestor-path>\nfoo <parent-data-source url=\"collection://$ds\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(b)))
+        // first tag is not a parent tag
+        val c = "<ancestor-path>\n<ancestor-2-page url=\"https://www.notion.so/${n(grand)}\"/>\n<parent-data-source url=\"collection://$ds\"/>\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(c)))
+        // trailing junk after a clean sequence
+        val d = "<ancestor-path>\n<parent-data-source url=\"collection://$ds\"/>\nx\n</ancestor-path>"
+        assertNull(NotionFetchParser.directParentId(page(d)))
+    }
+
     private class CountingHost(var reply: ToolResult) : ToolHost {
         val calls = mutableListOf<Pair<String, String>>()
         override suspend fun listTools(): List<ToolDef> = emptyList()

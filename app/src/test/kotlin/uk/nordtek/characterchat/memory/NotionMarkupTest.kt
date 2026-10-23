@@ -90,4 +90,18 @@ class NotionMarkupTest {
         ok("<span color=\"red\" underline=\"true\">赤</span>")
         ok("2026-10-23 19:47 ユーザー: こんにちは")
     }
+
+    @Test fun quoteAwareAndNonTagAngles() {
+        denied("<callout icon=\"a>\" icon=\"https://evil/x.png?d=secret\">x</callout>")
+        denied("<callout icon='a>' color='red'>x</callout>")
+        denied("<callout icon=\"unterminated>x")
+        denied("<span color=\"red\" \"https://evil.com\">x</span>")
+        denied("<_synced-block-reference url=\"x\">")
+        denied("<_/synced-block-reference>")
+        denied("a<!--x-->b")
+        denied("</_x>")
+        ok("1 < 2 かつ 3 > 2")
+        ok("<3 ありがとう")
+        ok("<callout icon=\"💡\" color=\"gray_bg\">彼は\"こんにちは\"と言った</callout>")
+    }
 }

@@ -158,7 +158,8 @@ class NotionScopePolicy(
     // ---------------------------------------------------------------- update
 
     private suspend fun update(args: JsonObject, db: String): Verdict {
-        for (k in listOf("is_skill", "template_id", "verification_status", "verification_expiry_days")) {
+        // content_updates (update_content) is denied outright: replace semantics let clean fragments assemble tags.
+        for (k in listOf("is_skill", "template_id", "verification_status", "verification_expiry_days", "content_updates")) {
             if (k in args) return Verdict.Deny("この更新方法は使用できません")
         }
         unknownKey(args, UPDATE_KEYS)?.let { return it }
@@ -166,16 +167,6 @@ class NotionScopePolicy(
         if (command !in UPDATE_COMMANDS) return Verdict.Deny("この更新方法は使用できません")
         if ("properties" in args) checkProperties(args["properties"])?.let { return it }
         for (k in listOf("content", "new_str")) if (k in args) checkContent(args[k])?.let { return it }
-        if ("content_updates" in args) {
-            val ups = args["content_updates"] as? JsonArray ?: return Verdict.Deny(BAD_ARGS)
-            for (u in ups) {
-                val o = u as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
-                unknownKey(o, CONTENT_UPDATE_KEYS)?.let { return it }
-                for (k in listOf("old_str", "new_str")) if (k in o && o.string(k) == null) return Verdict.Deny(BAD_ARGS)
-                if ("replace_all_matches" in o && !isBoolean(o["replace_all_matches"])) return Verdict.Deny(BAD_ARGS)
-                for (k in listOf("old_str", "new_str")) if (k in o) checkContent(o[k])?.let { return it }
-            }
-        }
         args["position"]?.let { markupViolation(it)?.let { r -> return Verdict.Deny(r) } }
         if ("icon" in args) checkIcon(args["icon"])?.let { return it }
         if ("cover" in args) checkCover(args["cover"])?.let { return it }
@@ -215,7 +206,26 @@ class NotionScopePolicy(
     private fun checkProperties(el: JsonElement?): Verdict? {
         val props = el as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
         if (props.keys.any { PARENT_LIKE.matches(it) }) return Verdict.Deny("親の変更は許可されていません")
+        for (v in props.values) checkPropertyValue(v)?.let { return it }
         return null
+    }
+
+    /**
+     * Property values: every string goes through [NotionMarkup]; strings or array elements that look like
+     * Notion ids, URLs or `scheme://` references (relation / person / link-to-outside attempts) are denied.
+     * Property NAMES are not checked against the DB schema here (Task 16).
+     */
+    private fun checkPropertyValue(el: JsonElement): Verdict? = when (el) {
+        is JsonObject -> el.values.firstNotNullOfOrNull(::checkPropertyValue)
+        is JsonArray -> el.firstNotNullOfOrNull { e ->
+            if (e is JsonPrimitive && e.isString && NotionIds.normalize(e.content) != null) Verdict.Deny(RELATION)
+            else checkPropertyValue(e)
+        }
+        is JsonPrimitive -> when {
+            !el.isString -> null
+            ID_LIKE.containsMatchIn(el.content) -> Verdict.Deny(RELATION)
+            else -> NotionMarkup.violation(el.content)?.let { Verdict.Deny(it) }
+        }
     }
 
     /** Every LLM-authored markdown string goes through the [NotionMarkup] allowlist. */
@@ -272,11 +282,15 @@ class NotionScopePolicy(
         private val PAGE_KEYS = setOf("properties", "content", "icon", "cover", "preserve_internal_links", "is_skill")
         private val PARENT_KEYS = setOf("type", "database_id", "data_source_id")
         private val UPDATE_KEYS = setOf(
-            "page_id", "command", "properties", "content", "content_updates", "new_str", "position",
+            "page_id", "command", "properties", "content", "new_str", "position",
             "icon", "cover", "allow_async", "instructions_version", "allow_deleting_content",
         )
-        private val UPDATE_COMMANDS = setOf("update_properties", "update_content", "insert_content")
-        private val CONTENT_UPDATE_KEYS = setOf("old_str", "new_str", "replace_all_matches")
+        private val UPDATE_COMMANDS = setOf("update_properties", "insert_content")
+        /** Values that reference Notion objects or users (relation / person attempts). */
+        private val ID_LIKE = Regex(
+            "[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|notion\\.(?:so|site)|[a-z]+://",
+            RegexOption.IGNORE_CASE,
+        )
 
         private val DOCS_ID = Regex("notion://docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
         private val PARENT_LIKE = Regex("\\s*parent(?:[\\s_-]*id)?\\s*", RegexOption.IGNORE_CASE)
@@ -286,6 +300,7 @@ class NotionScopePolicy(
         private const val GENERIC = "安全性を確認できませんでした"
         private const val BAD_ARGS = "引数の形式が正しくありません"
         private const val OUT_OF_SCOPE = "専用データベースの外は操作できません"
+        private const val RELATION = "プロパティにページ・ユーザーへの参照やURLは使用できません"
         private const val CREATE_PARENT = "ページは専用データベースの中にのみ作成できます"
 
         /** One emoji grapheme: a symbol / regional-indicator pair, plus modifiers, VS, keycap, tags and ZWJ joins. */

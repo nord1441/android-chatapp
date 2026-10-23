@@ -21,7 +21,10 @@ object NotionMarkup {
     )
     private val ALLOWED_MENTIONS = setOf("mention-date", "mention-user")
 
-    private val TAG = Regex("<\\s*/?\\s*([A-Za-z][A-Za-z0-9_:.-]*)([^<>]*)")
+    /** Quote-aware: a quoted attribute value may not contain `<` or `>`; the tag must then end with `>`. */
+    private val TAG = Regex("<\\s*/?\\s*([A-Za-z][A-Za-z0-9_:.-]*)((?:[^<>\"']|\"[^\"<>]*\"|'[^'<>]*')*)")
+    /** `<` that does not start a tag, a space-separated comparison or a number (`<_x`, `<!--`, `</_`): assembly bait. */
+    private val NON_TAG_ANGLE = Regex("<(?![\\s\\p{L}\\p{N}/])|<\\s*/\\s*(?![A-Za-z])")
     private val ATTR = Regex("([A-Za-z_][-A-Za-z0-9_:.]*)\\s*(?:=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'<>]+)))?")
     private val IMAGE = Regex("!\\[")
     private val CITATION = Regex("\\[\\s*\\^")
@@ -41,9 +44,12 @@ object NotionMarkup {
     private fun violationIn(s: String): String? {
         if (IMAGE.containsMatchIn(s)) return "本文に画像は使用できません"
         if (CITATION.containsMatchIn(s)) return "本文に引用（脚注）は使用できません"
+        if (NON_TAG_ANGLE.containsMatchIn(s)) return "本文に「<」で始まる不正な記法があります"
         for (m in TAG.findAll(s)) {
             val name = m.groupValues[1].lowercase()
             val shown = name.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(60)
+            val next = s.getOrNull(m.range.last + 1)
+            if (next != null && next != '>') return "本文のタグの形式が正しくありません（$shown）"
             when {
                 name in DENIED_TAGS -> return "本文に同期ブロック・埋め込み・外部参照は使用できません（$shown）"
                 name.startsWith("mention-") && name !in ALLOWED_MENTIONS -> return "日付・ユーザー以外のメンションは使用できません（$shown）"
