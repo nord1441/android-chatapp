@@ -81,7 +81,10 @@ public:
     // --- One-shot action VMD (Task 3) -----------------------------------------
     // Play `vmdPath` once over the idle loop: crossfade in over fadeSeconds from
     // the start, crossfade back to idle over fadeSeconds ending at the action's
-    // last frame, then drop it (idle continues). Replaces any running action.
+    // last frame, then drop it (idle continues). If an action is already
+    // playing it is not cut: it fades out from its current weight over the new
+    // fadeSeconds while the new one fades in (a third call during that overlap
+    // drops the oldest, already-fading action).
     // Returns 0 on success or a negative error code (nothing changes on error):
     //   -1 null/empty path, -2 no model loaded, -3 VMD unreadable/unparsable,
     //   -4 VMDAnimation::Create/Add failed, -5 motion has no length (max key 0).
@@ -189,6 +192,13 @@ private:
     double m_actionFade = 0.0;       // seconds
     double m_actionStart = 0.0;      // renderFrame clock at the action's first frame
     bool m_actionStartPending = false; // start latched on the next renderFrame
+
+    // Action replaced while still playing: fades out from its weight at the swap.
+    std::unique_ptr<saba::VMDAnimation> m_outgoingAnim;
+    double m_outgoingStart = 0.0;    // its own start (keeps its own timeline)
+    double m_outgoingDuration = 0.0;
+    float m_outgoingW0 = 0.0f;       // its actionWeight latched at the swap
+    double m_swapTime = 0.0;         // latched with m_actionStart (same frame)
 
     // Morph overrides (Task 3), timed on m_clock.
     MorphOverrides m_morphOverrides;

@@ -547,7 +547,7 @@ int MmdRenderer::loadMotions(const char* const* paths, int count) {
 }
 
 void MmdRenderer::setMorphOverride(const std::string& name, float weight, float fadeSeconds) {
-    if (name.empty()) return;
+    if (name.empty() || !std::isfinite(weight)) return;
     m_morphOverrides.set(name, weight, m_clock, fadeSeconds);
 }
 
@@ -578,6 +578,28 @@ int MmdRenderer::playAction(const char* vmdPath, float fadeSeconds) {
     if (maxKey <= 0) {
         MMDWALL_LOGE("playAction: '%s' has no length (max key %d)", vmdPath, maxKey);
         return -5;
+    }
+    // Replacing a running action: keep it as the outgoing one so it fades out
+    // from its current (last rendered) weight instead of snapping to idle. An
+    // action that never got a frame (start still pending) contributed nothing
+    // and is simply replaced, keeping any outgoing one as is. Otherwise any
+    // older outgoing action is dropped (a third call within one fade -> small,
+    // accepted pop of that already-fading one).
+    if (m_actionAnim != nullptr && !m_actionStartPending) {
+        m_outgoingAnim.reset();
+        const double tOld = m_clock - m_actionStart;
+        const float w0 = actionWeight(tOld, m_actionDuration, m_actionFade);
+        if (w0 > 0.0f) {
+            m_outgoingAnim = std::move(m_actionAnim);
+            m_outgoingStart = m_actionStart;
+            m_outgoingDuration = m_actionDuration;
+            m_outgoingW0 = w0;
+        }
+    } else if (m_actionAnim == nullptr && m_outgoingAnim != nullptr) {
+        // The previous incoming action already ended (shorter than its fade)
+        // while this one is still fading out: continue from its current weight
+        // since m_swapTime is re-latched for the new action.
+        m_outgoingW0 = outgoingActionWeight(m_outgoingW0, m_clock - m_swapTime, m_actionFade);
     }
     m_actionAnim = std::move(anim);
     m_actionDuration = static_cast<double>(maxKey) / 30.0;
@@ -610,6 +632,11 @@ void MmdRenderer::resetActionAndOverrides() {
     m_actionFade = 0.0;
     m_actionStart = 0.0;
     m_actionStartPending = false;
+    m_outgoingAnim.reset();
+    m_outgoingStart = 0.0;
+    m_outgoingDuration = 0.0;
+    m_outgoingW0 = 0.0f;
+    m_swapTime = 0.0;
     m_morphOverrides = MorphOverrides();
 }
 
@@ -748,11 +775,26 @@ void MmdRenderer::renderFrame(double elapsedSeconds) {
     // as Saba's "base animation"; Evaluate(t, w) then sets every bone the action
     // keys to slerp/mix(base, action, w) (morphs: mix; IK enable: base while
     // w < 1). Bones/morphs the action doesn't key keep the idle value.
-    if (m_actionAnim != nullptr) {
-        if (m_actionStartPending) {
-            m_actionStart = elapsedSeconds;
-            m_actionStartPending = false;
+    if (m_actionAnim != nullptr && m_actionStartPending) {
+        m_actionStart = elapsedSeconds;
+        m_swapTime = elapsedSeconds;
+        m_actionStartPending = false;
+    }
+    // (1) A replaced action fades out from its swap-time weight over the new
+    // action's fade, on its own timeline, layered over idle.
+    if (m_outgoingAnim != nullptr) {
+        const double tOld = elapsedSeconds - m_outgoingStart;
+        const float w = outgoingActionWeight(
+            m_outgoingW0, elapsedSeconds - m_swapTime, m_actionFade);
+        if (w <= 0.0f || tOld >= m_outgoingDuration || tOld < 0.0) {
+            m_outgoingAnim.reset();
+        } else {
+            m_model->SaveBaseAnimation();
+            m_outgoingAnim->Evaluate(static_cast<float>(tOld * 30.0), w);
         }
+    }
+    // (2) The current action fades in over whatever pose (1) produced.
+    if (m_actionAnim != nullptr) {
         const double t = elapsedSeconds - m_actionStart;
         if (t >= m_actionDuration || t < 0.0) {
             // Finished (or the clock went backwards, e.g. a renderer clock

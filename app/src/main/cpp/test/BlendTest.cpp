@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ int g_checks = 0;
 
 void checkNear(double actual, double expected, const char* expr, int line) {
     ++g_checks;
-    if (std::fabs(actual - expected) > 1e-5) {
+    if (!(std::fabs(actual - expected) <= 1e-5)) { // NaN fails too
         ++g_failures;
         std::printf("FAIL line %d: %s == %f, expected %f\n", line, expr, actual, expected);
     }
@@ -50,6 +51,7 @@ void checkTrue(bool cond, const char* expr, int line) {
 using mmdwall::actionWeight;
 using mmdwall::blendWeight;
 using mmdwall::MorphOverrides;
+using mmdwall::outgoingActionWeight;
 
 void testBlendWeight() {
     // Pinned by the brief.
@@ -83,6 +85,23 @@ void testActionWeight() {
     CHECK_NEAR(actionWeight(0.0, 0.0, 0.3), 0.0);
 }
 
+void testOutgoingActionWeight() {
+    // An action replaced mid-play fades out from the weight it had at the swap.
+    // Continuity at the swap: exactly the latched weight.
+    CHECK_NEAR(outgoingActionWeight(0.8f, 0.0, 0.3), 0.8);
+    // Linear fade to 0 over the new action's fade (mirror of its fade-in).
+    CHECK_NEAR(outgoingActionWeight(0.8f, 0.15, 0.3), 0.4);
+    CHECK_NEAR(outgoingActionWeight(0.8f, 0.3, 0.3), 0.0);
+    CHECK_NEAR(outgoingActionWeight(0.8f, 5.0, 0.3), 0.0);
+    // Clock before the swap frame: still the latched weight (no overshoot).
+    CHECK_NEAR(outgoingActionWeight(1.0f, -0.1, 0.3), 1.0);
+    // No fade: gone immediately.
+    CHECK_NEAR(outgoingActionWeight(1.0f, 0.0, 0.0), 0.0);
+    // Outgoing + incoming fades sum to w0 at the start and the incoming is
+    // already at full weight when the outgoing reaches 0.
+    CHECK_NEAR(outgoingActionWeight(1.0f, 0.1, 0.3) + actionWeight(0.1, 2.0, 0.3), 1.0);
+}
+
 void testMorphOverridesBrief() {
     // Pinned by the brief.
     MorphOverrides m;
@@ -114,6 +133,15 @@ void testMorphOverridesEdges() {
     CHECK_NEAR(r.valueAt("怒り", 0.45), 0.0);
     // Explicit set to 0 stays an active override (mutes the VMD value).
     CHECK(r.has("怒り", 1.0));
+
+    // Non-finite targets are rejected; the existing override is untouched.
+    MorphOverrides nf;
+    nf.set("笑い", 0.5f, 0.0, 0.0);
+    nf.set("笑い", std::numeric_limits<float>::quiet_NaN(), 1.0, 0.3);
+    nf.set("笑い", std::numeric_limits<float>::infinity(), 1.0, 0.3);
+    nf.set("怒り", std::numeric_limits<float>::quiet_NaN(), 1.0, 0.0);
+    CHECK_NEAR(nf.valueAt("笑い", 1.15), 0.5);
+    CHECK(!nf.has("怒り", 1.0));
 
     // fadeSec <= 0 -> immediate.
     MorphOverrides i;
@@ -166,6 +194,7 @@ void testMorphOverridesForEach() {
 int main() {
     testBlendWeight();
     testActionWeight();
+    testOutgoingActionWeight();
     testMorphOverridesBrief();
     testMorphOverridesEdges();
     testMorphOverridesForEach();

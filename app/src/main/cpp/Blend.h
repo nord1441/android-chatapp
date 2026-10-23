@@ -10,6 +10,7 @@
 #ifndef MMDWALL_BLEND_H_
 #define MMDWALL_BLEND_H_
 
+#include <cmath>
 #include <map>
 #include <string>
 #include <utility>
@@ -38,13 +39,22 @@ inline float actionWeight(double t, double duration, double fade) {
     return in < out ? in : out;
 }
 
+// Weight of an action that was REPLACED by a new one while still playing.
+// `w0` is the outgoing action's weight latched at the swap (its actionWeight
+// at that moment); it fades linearly to 0 over the incoming action's fade, so
+// at the swap frame the blended pose is unchanged (continuity) and the
+// incoming fade-in starts from the current pose instead of from idle.
+inline float outgoingActionWeight(float w0, double sinceSwap, double fade) {
+    return w0 * (1.0f - blendWeight(sinceSwap, fade));
+}
+
 // Per-morph-name override values with linear fades.
 //
 // Semantics:
 //  - set(name, target, now, fade): the morph's value fades linearly from its
 //    CURRENT override value at `now` (0 if it had none) to `target`. A set()
 //    while a previous fade (or a clear fade-out) is running starts from the
-//    value at `now`, so there is never a jump.
+//    value at `now`, so there is never a jump. Non-finite targets are ignored.
 //  - clear(now, fade): every override fades from its current value to 0 and
 //    is then dropped (has() turns false at now+fade), handing the morph back
 //    to whatever the VMD evaluated.
@@ -52,7 +62,9 @@ inline float actionWeight(double t, double duration, double fade) {
 //  - has(name, now): whether the override currently owns the morph. An
 //    explicit set(name, 0, ...) stays active (it mutes the VMD's value).
 struct MorphOverrides {
+    // Non-finite targets (NaN/inf) are ignored, leaving any override untouched.
     void set(const std::string& name, float target, double now, double fadeSec) {
+        if (!std::isfinite(target)) return;
         const float from = valueAt(name, now);
         Entry& e = m_entries[name];
         e.from = from;
