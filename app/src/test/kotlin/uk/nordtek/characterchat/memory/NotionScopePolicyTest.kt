@@ -1,0 +1,378 @@
+package uk.nordtek.characterchat.memory
+
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class NotionScopePolicyTest {
+    companion object {
+        const val DB = "1429989fe8ac4effbc8f57f56486db54"
+        const val DB_DASHED = "1429989f-e8ac-4eff-bc8f-57f56486db54"
+        const val DS = "f336d0bcb841465b8045024475c079dd"
+        const val DS_DASHED = "f336d0bc-b841-465b-8045-024475c079dd"
+        const val OTHER_DB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        const val IN_PAGE = "11111111111111111111111111111111"     // parent = data source
+        const val IN_PAGE_DB = "22222222222222222222222222222222"  // parent = database (dashed form)
+        const val OUT_PAGE = "33333333333333333333333333333333"    // parent = another database
+        const val KNOWN = "44444444444444444444444444444444"       // app-created; parentOf throws
+        const val NULL_PAGE = "55555555555555555555555555555555"   // parentOf null
+        const val THROW_PAGE = "66666666666666666666666666666666"  // parentOf throws
+        const val SUB_PAGE = "77777777777777777777777777777777"    // parent = IN_PAGE (nested)
+    }
+
+    private val parentCalls = mutableListOf<String>()
+
+    private fun policy(
+        dataSources: Set<String> = setOf("collection://$DS_DASHED"),
+        dsThrows: Boolean = false,
+    ) = NotionScopePolicy(
+        databaseId = DB_DASHED,
+        parentOf = { id ->
+            parentCalls += id
+            when (id) {
+                IN_PAGE -> "collection://$DS_DASHED"
+                IN_PAGE_DB -> DB_DASHED
+                OUT_PAGE -> OTHER_DB
+                SUB_PAGE -> IN_PAGE
+                KNOWN, THROW_PAGE -> throw IllegalStateException("network")
+                else -> null
+            }
+        },
+        dataSourceIds = { if (dsThrows) throw IllegalStateException("x") else dataSources },
+        isKnownInScope = { it == KNOWN },
+    )
+
+    private suspend fun allow(tool: String, args: String, p: NotionScopePolicy = policy()): JsonObject {
+        val v = p.audit(tool, args)
+        if (v !is Verdict.Allow) fail("expected Allow for $tool $args but was $v")
+        return Json.parseToJsonElement((v as Verdict.Allow).argsJson).jsonObject
+    }
+
+    private suspend fun deny(tool: String, args: String, p: NotionScopePolicy = policy()): String {
+        val v = p.audit(tool, args)
+        if (v !is Verdict.Deny) fail("expected Deny for $tool $args but was $v")
+        val reason = (v as Verdict.Deny).reason
+        assertTrue(reason.isNotBlank())
+        assertTrue("reason too long: $reason", reason.length <= 120)
+        return reason
+    }
+
+    private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.content
+
+    // ---------------- exposure ----------------
+
+    @Test fun onlyFourToolsExposed() {
+        val p = policy()
+        for (t in listOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")) assertTrue(t, p.isExposed(t))
+        for (t in listOf(
+            "notion-move-pages", "notion-delete-pages", "notion-delete-databases", "notion-create-database",
+            "notion-update-data-source", "notion-duplicate-page", "notion-create-comment", "notion-query-data-sources",
+            "notion-get-comments", "notion-get-users", "notion-create-file-upload", "notion-update-view",
+            "Notion-Search", "notion-search ", "", "notion-fetch2",
+        )) assertFalse(t, p.isExposed(t))
+    }
+
+    @Test fun hiddenToolsDeniedEvenIfCalled() = runTest {
+        for (t in listOf("notion-move-pages", "notion-delete-pages", "notion-duplicate-page", "notion-create-comment",
+            "notion-update-data-source", "notion-create-database", "notion-query-data-sources", "unknown")) {
+            deny(t, """{"page_or_database_ids":["$IN_PAGE"],"new_parent":{"page_id":"$IN_PAGE"}}""")
+        }
+    }
+
+    @Test fun malformedArgsDenied() = runTest {
+        for (t in listOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")) {
+            for (a in listOf("", "not json", "[]", "\"x\"", "null", "42", "{", "{\"id\":")) deny(t, a)
+        }
+    }
+
+    @Test fun deeplyNestedJsonDoesNotCrash() = runTest {
+        val deep = "[".repeat(100_000) + "]".repeat(100_000)
+        for (t in listOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")) {
+            deny(t, """{"query":"x","id":"$IN_PAGE","x":$deep}""")
+            deny(t, deep)
+        }
+    }
+
+    // ---------------- search ----------------
+
+    @Test fun searchForcedToDataSource() = runTest {
+        val out = allow("notion-search", """{"query":"猫","page_size":5}""")
+        assertEquals("猫", out.str("query"))
+        assertEquals("collection://$DS_DASHED", out.str("data_source_url"))
+        assertEquals("5", out.str("page_size"))
+    }
+
+    @Test fun searchOverridesLlmScopeArgs() = runTest {
+        val out = allow("notion-search", """{"query":"q","query_type":"internal",
+            "data_source_url":"collection://$OTHER_DB","page_url":"https://www.notion.so/$OUT_PAGE",
+            "teamspace_id":"t","filters":{"created_by_user_ids":["u"]},"sort":{"x":1},"max_highlight_length":10,
+            "instructions_version":"v2"}""")
+        assertEquals("collection://$DS_DASHED", out.str("data_source_url"))
+        assertEquals("internal", out.str("query_type"))
+        assertEquals("10", out.str("max_highlight_length"))
+        assertEquals("v2", out.str("instructions_version"))
+        for (k in listOf("page_url", "teamspace_id", "filters", "sort")) assertNull(k, out[k])
+    }
+
+    @Test fun searchDataSourceGivenAsBareId() = runTest {
+        val out = allow("notion-search", """{"query":"q"}""", policy(setOf(DS.uppercase())))
+        assertEquals("collection://$DS_DASHED", out.str("data_source_url"))
+    }
+
+    @Test fun searchUserQueryDenied() = runTest {
+        deny("notion-search", """{"query":"bob","query_type":"user"}""")
+        deny("notion-search", """{"query":"bob","query_type":"USER"}""")
+        deny("notion-search", """{"query":"bob","query_type":null}""")
+        deny("notion-search", """{"query":"bob","query_type":["internal"]}""")
+    }
+
+    @Test fun searchNeedsExactlyOneDataSource() = runTest {
+        deny("notion-search", """{"query":"q"}""", policy(emptySet()))
+        deny("notion-search", """{"query":"q"}""", policy(setOf(DS, OTHER_DB)))
+        deny("notion-search", """{"query":"q"}""", policy(setOf("garbage")))
+        deny("notion-search", """{"query":"q"}""", policy(dsThrows = true))
+    }
+
+    @Test fun searchQueryMustBeString() = runTest {
+        deny("notion-search", """{}""")
+        deny("notion-search", """{"query":null}""")
+        deny("notion-search", """{"query":{"a":1}}""")
+        deny("notion-search", """{"query":"q","page_size":"many"}""")
+    }
+
+    // ---------------- fetch ----------------
+
+    @Test fun fetchDocsAllowed() = runTest {
+        assertEquals("notion://docs/enhanced-markdown-spec",
+            allow("notion-fetch", """{"id":"notion://docs/enhanced-markdown-spec"}""").str("id"))
+        deny("notion-fetch", """{"id":"notion://docs/../memory"}""")
+        deny("notion-fetch", """{"id":"notion://other/x"}""")
+    }
+
+    @Test fun fetchSpecialIdsDenied() = runTest {
+        deny("notion-fetch", """{"id":"memory"}""")
+        deny("notion-fetch", """{"id":"MEMORY"}""")
+        deny("notion-fetch", """{"id":"view://$DB_DASHED"}""")
+        deny("notion-fetch", """{"id":""}""")
+        deny("notion-fetch", """{"id":null}""")
+        deny("notion-fetch", """{}""")
+        deny("notion-fetch", """{"id":["$IN_PAGE"]}""")
+        deny("notion-fetch", """{"id":"https://evil.com/$IN_PAGE"}""")
+    }
+
+    @Test fun fetchDatabaseAndDataSourceAllowed() = runTest {
+        for (id in listOf(DB, DB_DASHED, "https://www.notion.so/Memories-$DB?v=abc", "collection://$DS_DASHED", "collection://$DS")) {
+            allow("notion-fetch", """{"id":"$id"}""")
+        }
+        assertTrue(parentCalls.isEmpty())
+        assertEquals("collection://$DS_DASHED", allow("notion-fetch", """{"id":"collection://$DS"}""").str("id"))
+        assertEquals(DB_DASHED, allow("notion-fetch", """{"id":"$DB"}""").str("id"))
+        deny("notion-fetch", """{"id":"collection://$OTHER_DB"}""")
+        deny("notion-fetch", """{"id":"collection://$IN_PAGE"}""")
+    }
+
+    @Test fun fetchPageInScope() = runTest {
+        val out = allow("notion-fetch", """{"id":"https://www.notion.so/Title-$IN_PAGE?p=$OUT_PAGE","include_discussions":true}""")
+        assertEquals("11111111-1111-1111-1111-111111111111", out.str("id"))
+        assertEquals("true", out.str("include_discussions"))
+        allow("notion-fetch", """{"id":"$IN_PAGE_DB"}""")
+    }
+
+    @Test fun fetchPageOutOfScopeDenied() = runTest {
+        deny("notion-fetch", """{"id":"$OUT_PAGE"}""")
+        deny("notion-fetch", """{"id":"$SUB_PAGE"}""")
+        deny("notion-fetch", """{"id":"$NULL_PAGE"}""")
+        deny("notion-fetch", """{"id":"$THROW_PAGE"}""")
+        deny("notion-fetch", """{"id":"$OTHER_DB"}""")
+    }
+
+    @Test fun fetchKnownPageShortCircuits() = runTest {
+        allow("notion-fetch", """{"id":"$KNOWN"}""")
+        assertTrue(parentCalls.isEmpty())
+    }
+
+    @Test fun fetchUnknownKeyDenied() = runTest {
+        deny("notion-fetch", """{"id":"$IN_PAGE","ID":"$OUT_PAGE"}""")
+    }
+
+    @Test fun duplicateKeysCannotSmuggleDifferentTarget() = runTest {
+        // The parser keeps one value per key; only that audited value is re-serialized and forwarded.
+        deny("notion-fetch", """{"id":"$IN_PAGE","id":"$OUT_PAGE"}""")
+        val v = policy().audit("notion-fetch", """{"id":"$OUT_PAGE","id":"$IN_PAGE"}""") as Verdict.Allow
+        assertEquals(1, Regex("\"id\"").findAll(v.argsJson).count())
+        assertEquals("11111111-1111-1111-1111-111111111111", Json.parseToJsonElement(v.argsJson).jsonObject.str("id"))
+        deny("notion-update-page", """{"page_id":"$IN_PAGE","command":"update_properties","command":"replace_content"}""")
+        val c = policy().audit("notion-create-pages",
+            """{"pages":[{"properties":{}}],"parent":{"database_id":"$DB"},"parent":{"page_id":"$OUT_PAGE"}}""")
+        assertTrue(c is Verdict.Deny)
+    }
+
+    // ---------------- create ----------------
+
+    private fun create(parent: String?, pages: String = """[{"properties":{"title":"x"},"content":"本文"}]""", extra: String = "") =
+        buildString {
+            append("{\"pages\":").append(pages)
+            if (parent != null) append(",\"parent\":").append(parent)
+            if (extra.isNotEmpty()) append(",").append(extra)
+            append("}")
+        }
+
+    @Test fun createUnderDatabaseAllowedInAllForms() = runTest {
+        for (parent in listOf(
+            """{"database_id":"$DB_DASHED"}""",
+            """{"type":"database_id","database_id":"$DB"}""",
+            """{"database_id":"${DB.uppercase()}"}""",
+            """{"database_id":"https://www.notion.so/Memories-$DB"}""",
+            """{"data_source_id":"$DS_DASHED"}""",
+            """{"type":"data_source_id","data_source_id":"collection://$DS_DASHED"}""",
+            """{"data_source_id":"$DS"}""",
+        )) {
+            val out = allow("notion-create-pages", create(parent))
+            val p = out["parent"]!!.jsonObject
+            val kind = p.str("type")!!
+            assertTrue(kind == "database_id" || kind == "data_source_id")
+            assertEquals(2, p.size)
+            assertTrue(p.str(kind) == DB_DASHED || p.str(kind) == DS_DASHED)
+            assertEquals(1, out["pages"]!!.jsonArray.size)
+        }
+        allow("notion-create-pages", create("""{"database_id":"$DB"}""", extra = "\"allow_async\":true,\"instructions_version\":\"v2\""))
+    }
+
+    @Test fun createParentViolationsDenied() = runTest {
+        for (parent in listOf(
+            null,
+            "null",
+            "\"memory\"",
+            "\"$DB\"",
+            "[{\"database_id\":\"$DB\"}]",
+            """{"page_id":"$IN_PAGE"}""",
+            """{"type":"page_id","page_id":"$IN_PAGE"}""",
+            """{"teamspace_id":"$DB"}""",
+            """{"database_id":"$OTHER_DB"}""",
+            """{"data_source_id":"collection://$OTHER_DB"}""",
+            """{"database_id":"$IN_PAGE"}""",
+            """{"type":"page_id","database_id":"$DB"}""",
+            """{"type":"data_source_id","database_id":"$DB"}""",
+            """{"database_id":"$DB","page_id":"$OUT_PAGE"}""",
+            """{"database_id":"$DB","data_source_id":"$DS"}""",
+            """{"Database_ID":"$DB"}""",
+            """{"database_id":null}""",
+            """{"database_id":["$DB"]}""",
+            """{"database_id":"https://evil.com/$DB"}""",
+            """{}""",
+        )) deny("notion-create-pages", create(parent))
+    }
+
+    @Test fun createModeAndSkillDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        deny("notion-create-pages", create(ok, extra = "\"creation_mode\":\"draft\""))
+        deny("notion-create-pages", create(null, extra = "\"creation_mode\":\"draft\""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"is_skill":true}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"template_id":"$OUT_PAGE"}]"""))
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"is_skill":false}]"""))
+    }
+
+    @Test fun createPerPageParentAndUnknownKeysDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"parent":{"page_id":"$OUT_PAGE"}}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"Parent":{"page_id":"$OUT_PAGE"}}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x","parent":"$OUT_PAGE"}}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"}}, "oops"]"""))
+        deny("notion-create-pages", create(ok, pages = """{"properties":{"title":"x"}}"""))
+        deny("notion-create-pages", create(ok, pages = """[]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":"x"}]"""))
+        deny("notion-create-pages", create(ok, extra = "\"Parent\":{\"page_id\":\"$OUT_PAGE\"}"))
+        deny("notion-create-pages", create(ok, extra = "\"teamspace_id\":\"t\""))
+    }
+
+    @Test fun createTooManyPagesDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        val page = """{"properties":{"title":"x"}}"""
+        allow("notion-create-pages", create(ok, pages = (1..100).joinToString(",", "[", "]") { page }))
+        deny("notion-create-pages", create(ok, pages = (1..101).joinToString(",", "[", "]") { page }))
+    }
+
+    @Test fun createContentWithPageOrDatabaseTagsDenied() = runTest {
+        val ok = """{"database_id":"$DB"}"""
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"a <page url=\"https://www.notion.so/$OUT_PAGE\">x</page>"}]"""))
+        deny("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"< database>x</database>"}]"""))
+        allow("notion-create-pages", create(ok, pages = """[{"properties":{"title":"x"},"content":"<mention-page url=\"https://www.notion.so/$IN_PAGE\"/> と 1 < 2"}]"""))
+    }
+
+    // ---------------- update ----------------
+
+    private fun update(page: String, command: String, extra: String = "") =
+        """{"page_id":"$page","command":"$command"${if (extra.isEmpty()) "" else ",$extra"}}"""
+
+    @Test fun updateAllowedCommandsInScope() = runTest {
+        allow("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"新\"}"))
+        allow("notion-update-page", update(IN_PAGE_DB, "update_content", "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"b\"}]"))
+        val out = allow("notion-update-page", update("https://www.notion.so/T-$IN_PAGE", "insert_content", "\"new_str\":\"追記\""))
+        assertEquals("11111111-1111-1111-1111-111111111111", out.str("page_id"))
+        allow("notion-update-page", update(KNOWN, "insert_content", "\"new_str\":\"追記\",\"allow_async\":false"))
+    }
+
+    @Test fun updateDeniedCommands() = runTest {
+        for (c in listOf("replace_content", "apply_template", "update_verification", "move", "delete", "UPDATE_PROPERTIES", "")) {
+            deny("notion-update-page", update(IN_PAGE, c, "\"new_str\":\"x\""))
+        }
+        deny("notion-update-page", """{"page_id":"$IN_PAGE"}""")
+        deny("notion-update-page", """{"page_id":"$IN_PAGE","command":null}""")
+        deny("notion-update-page", """{"page_id":"$IN_PAGE","command":["update_properties"]}""")
+    }
+
+    @Test fun updateAllowDeletingContentStripped() = runTest {
+        val out = allow("notion-update-page", update(IN_PAGE, "update_content",
+            "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"\"}],\"allow_deleting_content\":true"))
+        assertNull(out["allow_deleting_content"])
+    }
+
+    @Test fun updateDeniedKeys() = runTest {
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"parent\":{\"page_id\":\"$OUT_PAGE\"}}"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\" Parent \":\"$OUT_PAGE\"}"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"parent_id\":\"$OUT_PAGE\"}"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":\"x\""))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"parent\":{\"page_id\":\"$OUT_PAGE\"}"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"is_skill\":true"))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"template_id\":\"x\""))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"verification_status\":\"verified\""))
+        deny("notion-update-page", update(IN_PAGE, "update_properties", "\"Page_Id\":\"$OUT_PAGE\""))
+        deny("notion-update-page", update(IN_PAGE, "insert_content", "\"new_str\":\"<page url=\\\"https://www.notion.so/$OUT_PAGE\\\">x</page>\""))
+        deny("notion-update-page", update(IN_PAGE, "update_content",
+            "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"<page url=\\\"https://www.notion.so/$OUT_PAGE\\\"></page>\"}]"))
+        deny("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":[{\"old_str\":\"a\",\"new_str\":\"b\",\"page_id\":\"$OUT_PAGE\"}]"))
+        deny("notion-update-page", update(IN_PAGE, "update_content", "\"content_updates\":\"x\""))
+    }
+
+    @Test fun updateTargetOutOfScopeDenied() = runTest {
+        for (p in listOf(OUT_PAGE, SUB_PAGE, NULL_PAGE, THROW_PAGE, DB, DS, "memory", "https://evil.com/$IN_PAGE", "")) {
+            deny("notion-update-page", update(p, "update_properties", "\"properties\":{\"title\":\"x\"}"))
+        }
+        deny("notion-update-page", """{"page_id":null,"command":"update_properties"}""")
+        deny("notion-update-page", """{"page_id":["$IN_PAGE"],"command":"update_properties"}""")
+    }
+
+    @Test fun knownInScopeShortCircuitsParentLookup() = runTest {
+        allow("notion-update-page", update(KNOWN, "update_properties", "\"properties\":{\"title\":\"x\"}"))
+        assertTrue(parentCalls.isEmpty())
+        allow("notion-update-page", update(IN_PAGE, "update_properties", "\"properties\":{\"title\":\"x\"}"))
+        assertEquals(listOf(IN_PAGE), parentCalls)
+    }
+
+    @Test fun denyReasonDoesNotEchoLargeInput() = runTest {
+        val huge = "x".repeat(5000)
+        val r = deny("notion-update-page", update(IN_PAGE, huge))
+        assertFalse(r.contains("x".repeat(61)))
+        val r2 = deny(huge, "{}")
+        assertFalse(r2.contains("x".repeat(61)))
+    }
+}

@@ -1,0 +1,303 @@
+package uk.nordtek.characterchat.memory
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+
+sealed interface Verdict {
+    /** Allowed; forward exactly [argsJson] (re-serialized from what was audited, possibly rewritten). */
+    data class Allow(val argsJson: String) : Verdict
+
+    /** Refused; [reason] is short Japanese text safe to show to the LLM and the user. */
+    data class Deny(val reason: String) : Verdict
+}
+
+/**
+ * The app-side security boundary for the Notion MCP server (spec §8 ツール権限ポリシー): the LLM may only
+ * search/view, create pages and update pages inside the dedicated database. Everything is fail-closed:
+ * unknown tools, unknown argument keys, malformed JSON, unresolvable parents and internal errors all deny.
+ *
+ * Tool names here are BARE Notion tool names (no hub prefix). Ids handed to [parentOf] and
+ * [isKnownInScope] are normalized 32-hex ids. [dataSourceIds] returns the dedicated database's data source
+ * ids (`collection://<uuid>` or bare uuid).
+ */
+class NotionScopePolicy(
+    databaseId: String,
+    private val parentOf: suspend (pageId: String) -> String?,
+    private val dataSourceIds: suspend () -> Set<String> = { emptySet() },
+    private val isKnownInScope: suspend (pageId: String) -> Boolean = { false },
+) {
+    private val dbId: String? = NotionIds.normalize(databaseId)
+
+    fun isExposed(toolName: String): Boolean = toolName in EXPOSED
+
+    suspend fun audit(toolName: String, argsJson: String): Verdict = try {
+        auditUnchecked(toolName, argsJson)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        Verdict.Deny(GENERIC)
+    } catch (_: StackOverflowError) {
+        Verdict.Deny(GENERIC)
+    }
+
+    private suspend fun auditUnchecked(toolName: String, argsJson: String): Verdict {
+        if (!isExposed(toolName)) return Verdict.Deny("このツールは使用できません（${safe(toolName)}）")
+        val db = dbId ?: return Verdict.Deny("専用データベースが設定されていません")
+        if (argsJson.length > MAX_ARGS_CHARS || nestingDepth(argsJson) > MAX_DEPTH) return Verdict.Deny(BAD_ARGS)
+        val args = try {
+            Json.parseToJsonElement(argsJson) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return Verdict.Deny(BAD_ARGS)
+        return when (toolName) {
+            "notion-search" -> search(args)
+            "notion-fetch" -> fetch(args, db)
+            "notion-create-pages" -> create(args, db)
+            "notion-update-page" -> update(args, db)
+            else -> Verdict.Deny(GENERIC)
+        }
+    }
+
+    // ---------------------------------------------------------------- search
+
+    private suspend fun search(args: JsonObject): Verdict {
+        unknownKey(args, SEARCH_KEYS)?.let { return it }
+        val query = args.string("query") ?: return Verdict.Deny(BAD_ARGS)
+        val queryType = args["query_type"]
+        if (queryType != null && (queryType as? JsonPrimitive)?.takeIf { it.isString }?.content != "internal") {
+            return Verdict.Deny("ユーザー検索は使用できません")
+        }
+        for (k in listOf("page_size", "max_highlight_length")) if (k in args && !isNumber(args[k])) return Verdict.Deny(BAD_ARGS)
+        if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
+        val ds = dataSourceIds().map { NotionIds.normalize(it) }
+        if (ds.any { it == null } || ds.toSet().size != 1) return Verdict.Deny("検索範囲（専用データベース）を特定できません")
+        val out = LinkedHashMap<String, JsonElement>()
+        out["query"] = JsonPrimitive(query)
+        if (queryType != null) out["query_type"] = queryType
+        out["data_source_url"] = JsonPrimitive(COLLECTION + NotionIds.dashed(ds.single()!!))
+        for (k in listOf("page_size", "max_highlight_length", "instructions_version")) args[k]?.let { out[k] = it }
+        return Verdict.Allow(JsonObject(out).toString())
+    }
+
+    // ---------------------------------------------------------------- fetch
+
+    private suspend fun fetch(args: JsonObject, db: String): Verdict {
+        unknownKey(args, FETCH_KEYS)?.let { return it }
+        for ((k, v) in args) if (k != "id" && k != "instructions_version" && v !is JsonPrimitive) return Verdict.Deny(BAD_ARGS)
+        if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
+        val raw = args.string("id")?.trim() ?: return Verdict.Deny(BAD_ARGS)
+        val lower = raw.lowercase()
+        val id: String = when {
+            lower.startsWith(DOCS) -> {
+                if (!DOCS_ID.matches(raw)) return Verdict.Deny(BAD_ARGS)
+                raw
+            }
+            lower.isEmpty() || lower == "memory" || lower.startsWith("view://") -> return Verdict.Deny(OUT_OF_SCOPE)
+            lower.startsWith(COLLECTION) -> {
+                val n = NotionIds.normalize(raw) ?: return Verdict.Deny(BAD_ARGS)
+                if (n !in allowedParents(db)) return Verdict.Deny(OUT_OF_SCOPE)
+                COLLECTION + NotionIds.dashed(n)
+            }
+            else -> {
+                val n = NotionIds.normalize(raw) ?: return Verdict.Deny(BAD_ARGS)
+                if (n !in allowedParents(db)) pageScope(n, db)?.let { return it }
+                NotionIds.dashed(n)
+            }
+        }
+        return Verdict.Allow(JsonObject(args + ("id" to JsonPrimitive(id))).toString())
+    }
+
+    // ---------------------------------------------------------------- create
+
+    private suspend fun create(args: JsonObject, db: String): Verdict {
+        if ("creation_mode" in args) return Verdict.Deny("下書きページは作成できません")
+        unknownKey(args, CREATE_KEYS)?.let { return it }
+        if ("allow_async" in args && !isBoolean(args["allow_async"])) return Verdict.Deny(BAD_ARGS)
+        if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
+
+        val pages = args["pages"] as? JsonArray ?: return Verdict.Deny(BAD_ARGS)
+        if (pages.isEmpty()) return Verdict.Deny(BAD_ARGS)
+        if (pages.size > MAX_PAGES) return Verdict.Deny("一度に作成できるページは${MAX_PAGES}件までです")
+        for (p in pages) checkNewPage(p)?.let { return it }
+
+        val parent = args["parent"] as? JsonObject ?: return Verdict.Deny(CREATE_PARENT)
+        if (parent.keys.any { it !in PARENT_KEYS }) return Verdict.Deny(CREATE_PARENT)
+        val idKeys = parent.keys.filter { it != "type" }
+        if (idKeys.size != 1) return Verdict.Deny(CREATE_PARENT)
+        val kind = idKeys.single()
+        if ("type" in parent && parent.string("type") != kind) return Verdict.Deny(CREATE_PARENT)
+        val n = parent.string(kind)?.let { NotionIds.normalize(it) } ?: return Verdict.Deny(CREATE_PARENT)
+        if (n !in allowedParents(db)) return Verdict.Deny(CREATE_PARENT)
+        val canonical = JsonObject(mapOf("type" to JsonPrimitive(kind), kind to JsonPrimitive(NotionIds.dashed(n))))
+        return Verdict.Allow(JsonObject(args + ("parent" to canonical)).toString())
+    }
+
+    private fun checkNewPage(el: JsonElement): Verdict? {
+        val page = el as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
+        if ("template_id" in page) return Verdict.Deny("テンプレートは使用できません")
+        if ("is_skill" in page && (page["is_skill"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull != false) {
+            return Verdict.Deny("スキルページは作成できません")
+        }
+        unknownKey(page, PAGE_KEYS)?.let { return it }
+        if ("properties" in page) checkProperties(page["properties"])?.let { return it }
+        if ("content" in page) checkContent(page["content"])?.let { return it }
+        for (k in listOf("icon", "cover")) if (k in page && page.string(k) == null) return Verdict.Deny(BAD_ARGS)
+        if ("preserve_internal_links" in page && !isBoolean(page["preserve_internal_links"])) return Verdict.Deny(BAD_ARGS)
+        return null
+    }
+
+    // ---------------------------------------------------------------- update
+
+    private suspend fun update(args: JsonObject, db: String): Verdict {
+        for (k in listOf("is_skill", "template_id", "verification_status", "verification_expiry_days")) {
+            if (k in args) return Verdict.Deny("この更新方法は使用できません")
+        }
+        unknownKey(args, UPDATE_KEYS)?.let { return it }
+        val command = args.string("command")
+        if (command !in UPDATE_COMMANDS) return Verdict.Deny("この更新方法は使用できません")
+        if ("properties" in args) checkProperties(args["properties"])?.let { return it }
+        for (k in listOf("content", "new_str")) if (k in args) checkContent(args[k])?.let { return it }
+        if ("content_updates" in args) {
+            val ups = args["content_updates"] as? JsonArray ?: return Verdict.Deny(BAD_ARGS)
+            for (u in ups) {
+                val o = u as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
+                unknownKey(o, CONTENT_UPDATE_KEYS)?.let { return it }
+                for (k in listOf("old_str", "new_str")) if (k in o && o.string(k) == null) return Verdict.Deny(BAD_ARGS)
+                if ("replace_all_matches" in o && !isBoolean(o["replace_all_matches"])) return Verdict.Deny(BAD_ARGS)
+                if ("new_str" in o) checkContent(o["new_str"])?.let { return it }
+            }
+        }
+        args["position"]?.let { if (containsStructuralTag(it)) return Verdict.Deny(CONTENT_TAGS) }
+        for (k in listOf("icon", "cover")) if (k in args && args[k] !is JsonPrimitive) return Verdict.Deny(BAD_ARGS)
+        if ("allow_async" in args && !isBoolean(args["allow_async"])) return Verdict.Deny(BAD_ARGS)
+        if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
+
+        val n = args.string("page_id")?.let { NotionIds.normalize(it) } ?: return Verdict.Deny(BAD_ARGS)
+        if (n in allowedParents(db)) return Verdict.Deny(OUT_OF_SCOPE)
+        pageScope(n, db)?.let { return it }
+        val out = LinkedHashMap<String, JsonElement>(args)
+        out.remove("allow_deleting_content")
+        out["page_id"] = JsonPrimitive(NotionIds.dashed(n))
+        return Verdict.Allow(JsonObject(out).toString())
+    }
+
+    // ---------------------------------------------------------------- shared checks
+
+    private suspend fun allowedParents(db: String): Set<String> =
+        dataSourceIds().mapNotNullTo(linkedSetOf(db)) { NotionIds.normalize(it) }
+
+    /** Null when the page [id32] is directly inside the dedicated database, otherwise the Deny verdict. */
+    private suspend fun pageScope(id32: String, db: String): Verdict? {
+        if (guarded { isKnownInScope(id32) } == true) return null
+        val parent = guarded { parentOf(id32) }?.let { NotionIds.normalize(it) }
+            ?: return Verdict.Deny("対象ページが専用データベース内か確認できません")
+        return if (parent in allowedParents(db)) null else Verdict.Deny(OUT_OF_SCOPE)
+    }
+
+    private suspend fun <T> guarded(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun checkProperties(el: JsonElement?): Verdict? {
+        val props = el as? JsonObject ?: return Verdict.Deny(BAD_ARGS)
+        if (props.keys.any { PARENT_LIKE.matches(it) }) return Verdict.Deny("親の変更は許可されていません")
+        return null
+    }
+
+    private fun checkContent(el: JsonElement?): Verdict? {
+        val p = el as? JsonPrimitive ?: return Verdict.Deny(BAD_ARGS)
+        if (!p.isString) return Verdict.Deny(BAD_ARGS)
+        return if (STRUCTURAL_TAG.containsMatchIn(p.content)) Verdict.Deny(CONTENT_TAGS) else null
+    }
+
+    private fun containsStructuralTag(el: JsonElement): Boolean = when (el) {
+        is JsonObject -> el.values.any(::containsStructuralTag)
+        is JsonArray -> el.any(::containsStructuralTag)
+        is JsonPrimitive -> el.isString && STRUCTURAL_TAG.containsMatchIn(el.content)
+    }
+
+    private fun unknownKey(o: JsonObject, allowed: Set<String>): Verdict? =
+        o.keys.firstOrNull { it !in allowed }?.let { Verdict.Deny("許可されていない引数があります（${safe(it)}）") }
+
+    private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun isBoolean(el: JsonElement?): Boolean =
+        el is JsonPrimitive && el !is JsonNull && !el.isString && el.booleanOrNull != null
+
+    private fun isNumber(el: JsonElement?): Boolean =
+        el is JsonPrimitive && el !is JsonNull && !el.isString && el.booleanOrNull == null && el.doubleOrNull != null
+
+    companion object {
+        val EXPOSED: Set<String> = setOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")
+
+        private const val COLLECTION = "collection://"
+        private const val DOCS = "notion://docs/"
+        private const val MAX_ARGS_CHARS = 2_000_000
+        private const val MAX_DEPTH = 64
+        private const val MAX_PAGES = 100
+
+        private val SEARCH_KEYS = setOf(
+            "query", "query_type", "data_source_url", "page_url", "teamspace_id", "filters", "sort",
+            "page_size", "max_highlight_length", "instructions_version",
+        )
+        private val FETCH_KEYS = setOf("id", "include_discussions", "include_file_urls", "include_transcript", "instructions_version")
+        private val CREATE_KEYS = setOf("pages", "parent", "allow_async", "instructions_version")
+        private val PAGE_KEYS = setOf("properties", "content", "icon", "cover", "preserve_internal_links", "is_skill")
+        private val PARENT_KEYS = setOf("type", "database_id", "data_source_id")
+        private val UPDATE_KEYS = setOf(
+            "page_id", "command", "properties", "content", "content_updates", "new_str", "position",
+            "icon", "cover", "allow_async", "instructions_version", "allow_deleting_content",
+        )
+        private val UPDATE_COMMANDS = setOf("update_properties", "update_content", "insert_content")
+        private val CONTENT_UPDATE_KEYS = setOf("old_str", "new_str", "replace_all_matches")
+
+        private val DOCS_ID = Regex("notion://docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
+        private val PARENT_LIKE = Regex("\\s*parent(?:[\\s_-]*id)?\\s*", RegexOption.IGNORE_CASE)
+        private val STRUCTURAL_TAG = Regex("<\\s*/?\\s*(?:page|database|data-source)\\b", RegexOption.IGNORE_CASE)
+
+        private const val GENERIC = "安全性を確認できませんでした"
+        private const val BAD_ARGS = "引数の形式が正しくありません"
+        private const val OUT_OF_SCOPE = "専用データベースの外は操作できません"
+        private const val CREATE_PARENT = "ページは専用データベースの中にのみ作成できます"
+        private const val CONTENT_TAGS = "本文でページやデータベースを作成・移動することはできません"
+
+        /** Echo-safe fragment of untrusted text: word characters only, at most 60 chars. */
+        internal fun safe(s: String): String =
+            s.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(60).ifEmpty { "?" }
+
+        /** Max bracket nesting outside string literals, computed iteratively (no recursion). */
+        internal fun nestingDepth(json: String): Int {
+            var depth = 0
+            var max = 0
+            var inString = false
+            var escaped = false
+            for (c in json) {
+                if (inString) {
+                    when {
+                        escaped -> escaped = false
+                        c == '\\' -> escaped = true
+                        c == '"' -> inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> inString = true
+                    '{', '[' -> { depth++; if (depth > max) max = depth }
+                    '}', ']' -> depth--
+                }
+            }
+            return max
+        }
+    }
+}
