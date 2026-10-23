@@ -15,12 +15,17 @@ internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = fal
 class ProviderRegistry(private val secrets: SecretStore, private val http: OkHttpClient) {
     /** Returns null when no (non-blank) API key is stored for the provider. */
     fun client(selection: LlmSelection): LlmClient? {
-        val key = secrets.get("llm.key.${selection.provider.name}")?.takeIf { it.isNotBlank() } ?: return null
+        val key = secrets.get(secretKey(selection.provider))?.takeIf { it.isNotBlank() } ?: return null
         return when (selection.provider) {
             Provider.OPENAI -> OpenAiCompatClient("https://api.openai.com", key, http, LlmCapabilities(streaming = true, tools = true))
             Provider.SAKANA -> OpenAiCompatClient("https://api.sakana.ai", key, http, SAKANA_CAPABILITIES)
             Provider.ANTHROPIC -> AnthropicClient(key, http)
             Provider.GEMINI -> GeminiClient(key, http)
         }
+    }
+
+    companion object {
+        /** Secret-store name of a provider's API key. */
+        fun secretKey(provider: Provider) = "llm.key.${provider.name}"
     }
 }

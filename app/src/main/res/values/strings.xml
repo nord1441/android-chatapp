@@ -33,4 +33,91 @@
     <string name="nav_coming_soon">準備中</string>
     <string name="sessions_title">会話履歴</string>
     <string name="settings_title">設定</string>
+
+    <!-- Settings home -->
+    <string name="settings_group_ai">AI・記憶</string>
+    <string name="settings_item_llm">LLM（APIキー・モデル）</string>
+    <string name="settings_item_notion">Notion（長期記憶）</string>
+    <string name="settings_item_mcp">MCPサーバー</string>
+    <string name="settings_item_characters">キャラクター</string>
+    <string name="settings_item_background">背景</string>
+    <string name="settings_item_licenses">ライセンス</string>
+
+    <!-- Common -->
+    <string name="common_cancel">キャンセル</string>
+    <string name="common_delete">削除</string>
+
+    <!-- LLM settings -->
+    <string name="llm_title">LLM設定</string>
+    <string name="llm_key_label">APIキー</string>
+    <string name="llm_key_unset">未設定</string>
+    <string name="llm_key_set">キーを設定</string>
+    <string name="llm_key_change">キーを変更</string>
+    <string name="llm_key_delete">削除</string>
+    <string name="llm_key_dialog_title">%1$s のAPIキー</string>
+    <string name="llm_key_input_hint">APIキーを貼り付け</string>
+    <string name="llm_key_show">表示</string>
+    <string name="llm_key_hide">隠す</string>
+    <string name="llm_key_show_desc">APIキーを表示</string>
+    <string name="llm_key_hide_desc">APIキーを隠す</string>
+    <string name="llm_key_save">保存</string>
+    <string name="llm_key_err_empty">キーを入力してください</string>
+    <string name="llm_key_err_illegal">キーに空白・改行・全角文字などは使えません（半角の英数字と記号のみ）</string>
+    <string name="llm_key_err_long">キーが長すぎます（512文字まで）</string>
+    <string name="llm_key_err_store">キーを保存できませんでした</string>
+    <string name="llm_key_delete_title">キーを削除しますか？</string>
+    <string name="llm_key_delete_body">%1$s のAPIキーをこの端末から削除します。</string>
+    <string name="llm_test">接続テスト</string>
+    <string name="llm_test_running">確認中…</string>
+    <string name="llm_test_ok">成功: モデル %1$d 件</string>
+    <string name="llm_test_nokey">キーが未設定です</string>
+    <string name="llm_fail_invalid_key">失敗: キーが無効です</string>
+    <string name="llm_fail_network">失敗: 通信エラーです</string>
+    <string name="llm_fail_rate_limit">失敗: リクエストが多すぎます</string>
+    <string name="llm_fail_other">失敗: サーバーエラーです</string>
+    <string name="llm_model_label">モデル</string>
+    <string name="llm_model_input_hint">モデル名</string>
+    <string name="llm_model_pick">モデルを選択</string>
+    <string name="llm_models_fetch">モデル一覧を取得</string>
+    <string name="llm_models_loading">取得中…</string>
+    <string name="llm_models_unavailable">一覧を取得できませんでした。モデル名を直接入力してください</string>
+    <string name="llm_model_save">モデルを保存</string>
+    <string name="llm_use">使用する</string>
+    <string name="llm_in_use">使用中</string>
+    <string name="llm_need_model">モデルを選んでから「使用する」を押してください</string>
+    <string name="llm_sakana_note">ツール呼び出し（記憶の検索）は未確認のため無効です</string>
+
+    <!-- Notion settings -->
+    <string name="notion_title">Notion設定</string>
+    <string name="notion_connection_title">接続</string>
+    <string name="notion_connect">Notionに接続</string>
+    <string name="notion_connected">接続済み</string>
+    <string name="notion_not_connected">未接続</string>
+    <string name="notion_logout">ログアウト</string>
+    <string name="notion_logout_title">Notionからログアウトしますか？</string>
+    <string name="notion_logout_body">ログアウトすると、会話の記録と記憶の検索ができなくなります。</string>
+    <string name="notion_connect_failed">ログインを開始できませんでした</string>
+    <string name="notion_db_title">専用データベース</string>
+    <string name="notion_permissions">専用データベースの中だけで、検索・閲覧・ページ作成・ページ更新（項目の更新と末尾への追記）ができます。移動・削除・構造の変更・コメントはできません。</string>
+    <string name="notion_protected_columns">データベースに「関連／担当者／ファイル／集計」型の列があっても、その列はAIから書き込めないよう保護されます。</string>
+    <string name="notion_db_input_label">データベースのURLまたはID</string>
+    <string name="notion_db_input_error">NotionのデータベースURLまたはIDを入力してください</string>
+    <string name="notion_db_save">保存して確認</string>
+    <string name="notion_db_current">現在のデータベース: %1$s</string>
+    <string name="notion_db_none">データベースが未設定です（記憶は無効です）</string>
+    <string name="notion_db_clear">設定を解除</string>
+    <string name="notion_db_clear_title">データベースの設定を解除しますか？</string>
+    <string name="notion_db_clear_body">解除すると、会話の記録と記憶の検索が止まります。</string>
+    <string name="notion_db_recheck">もう一度確認</string>
+    <string name="notion_status_checking">確認中…</string>
+    <string name="notion_status_ready">データベースを確認しました</string>
+    <string name="notion_status_unreadable">データベースの構造を読み取れませんでした</string>
+    <string name="notion_status_unreadable_hint">データベースがNotionの接続に共有されているか、アプリのバージョンが最新かを確認してください。</string>
+    <string name="notion_status_transient">確認できませんでした。Notionへの接続（ログイン）と通信状態を確認して、もう一度お試しください</string>
+    <string name="notion_status_permanent">データベースに必要な列を追加できませんでした。データベースの共有設定と権限を確認してください</string>
+    <string name="notion_records_title">記録の状態</string>
+    <string name="notion_records_pending">送信待ち: %1$d 件</string>
+    <string name="notion_records_failed">失敗: %1$d 件</string>
+    <string name="notion_retry_failed">失敗した記録を再試行</string>
+    <string name="notion_retry_done">%1$d 件を再試行に回しました</string>
 </resources>

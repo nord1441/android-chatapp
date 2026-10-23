@@ -24,7 +24,7 @@ import uk.nordtek.characterchat.data.LlmSelection
  * The chat screen: wires the [ChatViewModel] to the stateless [ChatScreenContent] and the real [AvatarLayer].
  *
  * @param background the persisted background (container.settings.background).
- * @param llmChoices selectable LLMs for the top-bar switcher (Task 19 supplies the full list).
+ * @param llmChoices selectable LLMs for the top-bar switcher (container.llmChoices: per provider with a key, its last model).
  */
 @Composable
 fun ChatScreen(

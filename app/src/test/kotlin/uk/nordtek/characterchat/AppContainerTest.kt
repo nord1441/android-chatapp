@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -401,6 +402,65 @@ class AppContainerTest {
         val r = c.saveMcpServer(notion.copy(auth = McpAuth.BEARER), "tok")
         assertTrue(r.credentialsCleared)
         assertTrue(spy.invalidations.get() > before)
+    }
+
+    // ---- Task 19A: settings support ---------------------------------------------------------------------------
+
+    @Test
+    fun retryFailedNotionRecordsResetsFailedOpsAndSchedulesAFlush() = runBlocking {
+        c.start()
+        c.startupWork!!.join()
+        val id = c.pendingOps.insert(PendingOpEntity(sessionId = 1, kind = PendingKind.APPEND, payloadJson = "{}", createdAt = 0,
+            attempts = 3, status = uk.nordtek.characterchat.memory.PendingStatus.FAILED, lastError = "x"))
+        assertEquals(1, c.notionFailedCount.first())
+        val before = scheduler.count
+        assertEquals(1, c.retryFailedNotionRecords())
+        assertEquals(before + 1, scheduler.count)
+        assertEquals(0, c.notionFailedCount.first())
+        assertEquals(1, c.notionPendingCount.first())
+        val op = c.pendingOps.listAll().single { it.id == id }
+        assertEquals(0, op.attempts)
+        assertNull(op.lastError)
+    }
+
+    @Test
+    fun retryFailedWithNothingFailedStillWakesTheFlush() = runBlocking {
+        c.start()
+        c.startupWork!!.join()
+        val before = scheduler.count
+        assertEquals(0, c.retryFailedNotionRecords())
+        assertEquals(before + 1, scheduler.count)
+    }
+
+    @Test
+    fun setNotionDatabaseReturnsOnlyOnceTheContainerUsesTheNewId() = runBlocking {
+        c.start()
+        c.observeMcpServers().first() // the server collector has opened the database (closing mid-open deadlocks Room)
+        c.setNotionDatabase("0123456789abcdef0123456789abcdef")
+        assertEquals("0123456789abcdef0123456789abcdef", c.notionDatabaseId.value)
+        c.setNotionDatabase(null)
+        assertNull(c.notionDatabaseId.value)
+    }
+
+    @Test
+    fun observedServerListFollowsSaves() = runBlocking {
+        c.start()
+        assertEquals(emptyList<McpServer>(), c.observeMcpServers().first())
+        c.saveMcpServer(server("notion", "https://mcp.notion.com/mcp"), null)
+        assertEquals(listOf("notion"), c.observeMcpServers().first().map { it.id })
+    }
+
+    @Test
+    fun llmChoicesComeFromKeysAndRememberedModels() = runBlocking {
+        c.start()
+        c.observeMcpServers().first() // see above: do not tear down while the database is still opening
+        assertEquals(emptyList<uk.nordtek.characterchat.data.LlmSelection>(), c.llmChoices.first())
+        c.llmSettings.saveKey(uk.nordtek.characterchat.data.Provider.GEMINI, "AIzaabcdefgh")
+        c.settings.setLlmSelection(uk.nordtek.characterchat.data.LlmSelection(uk.nordtek.characterchat.data.Provider.GEMINI, "gemini-x"))
+        assertEquals(
+            listOf(uk.nordtek.characterchat.data.LlmSelection(uk.nordtek.characterchat.data.Provider.GEMINI, "gemini-x")),
+            c.llmChoices.first(),
+        )
     }
 
     // ---- R20: the database id fails closed when its settings stream breaks ---------------------------------

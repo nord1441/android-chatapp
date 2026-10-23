@@ -42,7 +42,15 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
     }
 
     suspend fun setLlmSelection(s: LlmSelection) {
-        ds.edit { it[PROVIDER] = s.provider.name; it[MODEL] = s.model }
+        ds.edit {
+            it[PROVIDER] = s.provider.name; it[MODEL] = s.model
+            it[providerModelKey(s.provider)] = s.model // remembered for the chat's LLM switcher
+        }
+    }
+
+    /** The last model selected for each provider (only providers that were ever selected). */
+    val llmModels: Flow<Map<Provider, String>> = data.map { p ->
+        Provider.values().mapNotNull { pr -> p[providerModelKey(pr)]?.let { pr to it } }.toMap()
     }
 
     val notionDatabaseId: Flow<String?> = data.map { it[NOTION_DB] }
@@ -80,6 +88,7 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
     }
 
     private companion object {
+        fun providerModelKey(p: Provider) = stringPreferencesKey("llm.model.${p.name}")
         val PROVIDER = stringPreferencesKey("llm.provider")
         val MODEL = stringPreferencesKey("llm.model")
         val NOTION_DB = stringPreferencesKey("notion.databaseId")

@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import uk.nordtek.characterchat.data.LlmSelection
 import uk.nordtek.characterchat.AppContainer
 import uk.nordtek.characterchat.ui.theme.AppTheme
 
@@ -17,6 +19,7 @@ enum class Screen { Chat, Sessions, Settings }
 @Composable
 fun AppRoot(container: AppContainer, viewModel: ChatViewModel, modifier: Modifier = Modifier) {
     var screen by rememberSaveable { mutableStateOf(Screen.Chat) }
+    val llmChoices by container.llmChoices.collectAsStateWithLifecycle(initialValue = emptyList<LlmSelection>())
     AppTheme {
         BackHandler(enabled = screen != Screen.Chat) { screen = Screen.Chat }
         when (screen) {
@@ -26,6 +29,7 @@ fun AppRoot(container: AppContainer, viewModel: ChatViewModel, modifier: Modifie
                 onOpenSessions = { screen = Screen.Sessions },
                 onOpenSettings = { screen = Screen.Settings },
                 modifier = modifier,
+                llmChoices = llmChoices,
             )
             Screen.Sessions -> SessionListScreen(
                 onBack = { screen = Screen.Chat },

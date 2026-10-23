@@ -1,14 +1,29 @@
 package uk.nordtek.characterchat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import uk.nordtek.characterchat.AppContainer
+import uk.nordtek.characterchat.R
+import uk.nordtek.characterchat.ui.settings.LlmSettingsScreen
+import uk.nordtek.characterchat.ui.settings.NotionSettingsScreen
+import uk.nordtek.characterchat.ui.settings.SettingsHomeContent
+import uk.nordtek.characterchat.ui.settings.SettingsRoute
 
 /**
- * PLACEHOLDER (Task 19 replaces the body, keeping this signature).
+ * The settings area: a list of sub-screens (LLM / Notion / MCP / characters / background / licenses). The current
+ * [SettingsRoute] is saved with rememberSaveable; Back pops one level (sub-screen -> list -> [onBack] to the chat).
  *
- * Final intended contract: the settings hub (LLM provider/model/API keys, characters, background, MCP servers,
- * Notion memory) reading and writing through [container]; [onBack] returns to the chat.
+ * Final signatures for the placeholder routes (replace the [PlaceholderScreen] call, keep the route enum):
+ * - Mcp (19B): `McpSettingsScreen(container, onBack, modifier)` — server list/edit/tools, only through
+ *   `container.saveMcpServer / deleteMcpServer / beginMcpLogin / logoutMcp / isMcpLoggedIn`.
+ * - Characters, Background (19C): `CharacterSettingsScreen(container, onBack, modifier)`,
+ *   `BackgroundSettingsScreen(container, onBack, modifier)`.
+ * - Licenses (19C): `LicensesScreen(onBack, modifier)`.
  */
 @Composable
 fun SettingsHomeScreen(
@@ -16,5 +31,14 @@ fun SettingsHomeScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    PlaceholderScreen(titleRes = uk.nordtek.characterchat.R.string.settings_title, onBack = onBack, modifier = modifier)
+    var route by rememberSaveable { mutableStateOf(SettingsRoute.Home) }
+    val toHome = { route = SettingsRoute.Home }
+    BackHandler(enabled = route != SettingsRoute.Home) { toHome() }
+    when (route) {
+        SettingsRoute.Home -> SettingsHomeContent(onOpen = { route = it }, onBack = onBack, modifier = modifier)
+        SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
+        SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
+        SettingsRoute.Mcp, SettingsRoute.Characters, SettingsRoute.Background, SettingsRoute.Licenses ->
+            PlaceholderScreen(titleRes = route.titleRes ?: R.string.settings_title, onBack = toHome, modifier = modifier)
+    }
 }

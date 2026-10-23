@@ -45,6 +45,15 @@ class SettingsStoreTest {
         assertEquals(LlmSelection(Provider.SAKANA, "fugu"), store.llmSelection.first())
     }
 
+    @Test fun lastModelIsRememberedPerProvider() = runBlocking {
+        assertEquals(emptyMap<Provider, String>(), store.llmModels.first())
+        store.setLlmSelection(LlmSelection(Provider.OPENAI, "gpt-a"))
+        store.setLlmSelection(LlmSelection(Provider.ANTHROPIC, "claude-b"))
+        store.setLlmSelection(LlmSelection(Provider.OPENAI, "gpt-c"))
+        assertEquals(mapOf(Provider.OPENAI to "gpt-c", Provider.ANTHROPIC to "claude-b"), store.llmModels.first())
+        assertEquals(LlmSelection(Provider.OPENAI, "gpt-c"), store.llmSelection.first())
+    }
+
     @Test fun unknownProviderGivesNullSelection() = runBlocking {
         ds.edit { it[stringPreferencesKey("llm.provider")] = "BOGUS"; it[stringPreferencesKey("llm.model")] = "m" }
         assertNull(store.llmSelection.first())

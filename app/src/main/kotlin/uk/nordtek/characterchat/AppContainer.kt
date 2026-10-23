@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +34,8 @@ import uk.nordtek.characterchat.data.LlmSelection
 import uk.nordtek.characterchat.data.PendingOpDao
 import uk.nordtek.characterchat.data.SecretStore
 import uk.nordtek.characterchat.data.SettingsStore
+import uk.nordtek.characterchat.llm.LlmKeyStore
+import uk.nordtek.characterchat.llm.LlmSettingsService
 import uk.nordtek.characterchat.llm.ProviderRegistry
 import uk.nordtek.characterchat.mcp.BearerAuthProvider
 import uk.nordtek.characterchat.mcp.McpAuthProvider
@@ -61,6 +64,7 @@ import uk.nordtek.characterchat.memory.SwitchingToolHost
 import uk.nordtek.characterchat.memory.WorkManagerFlushScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
 import uk.nordtek.characterchat.ui.TurnRecorder
+import uk.nordtek.characterchat.ui.settings.NotionSettingsPort
 import java.time.Clock
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -243,6 +247,62 @@ class AppContainer(
         MemoryRecorder(notionWriter, summarizer, chats, pendingOps, ::memoryDatabaseId, flushScheduler, clock)
     }
 
+    // ---- settings support (Task 19A) ----------------------------------------------------------------------------
+
+    val llmKeys: LlmKeyStore by lazy { LlmKeyStore(secrets) }
+    val llmSettings: LlmSettingsService by lazy { LlmSettingsService(llmKeys, settings, { registry.client(it) }, dispatchers.io) }
+
+    /** LLMs the chat's switcher offers: per provider with a key, its last selected model. */
+    val llmChoices: Flow<List<LlmSelection>> get() = llmSettings.choices
+
+    /** Pending / failed Notion records (settings screen). */
+    val notionPendingCount: Flow<Int> get() = recorder.pendingCount()
+    val notionFailedCount: Flow<Int> get() = recorder.failedOps().map { it.size }
+
+    /** The MCP server list as a stream (screens read it; changes go through [saveMcpServer] / [deleteMcpServer]). */
+    fun observeMcpServers(): Flow<List<McpServer>> = servers
+
+    /**
+     * Re-queues every FAILED Notion record and wakes the background flush (also when nothing failed: it picks up
+     * stuck PENDING ones). Returns how many records were re-queued.
+     */
+    suspend fun retryFailedNotionRecords(): Int {
+        val n = withContext(dispatchers.io) { recorder.retryFailed() }
+        try {
+            flushScheduler.schedule()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "flush scheduling failed: ${e.javaClass.simpleName}")
+        }
+        return n
+    }
+
+    /**
+     * Persists the dedicated database id (null clears it) and returns once the container itself uses it, i.e. its
+     * policy allows the new database and the caches were dropped (the id collector does that, B3). Best effort: gives
+     * up waiting after [DB_ID_PROPAGATION_TIMEOUT_MS].
+     */
+    suspend fun setNotionDatabase(id: String?) {
+        settings.setNotionDatabaseId(id)
+        withTimeoutOrNull(DB_ID_PROPAGATION_TIMEOUT_MS) { notionDatabaseId.first { it == id } }
+    }
+
+    /** The Notion settings screen's view of the app. */
+    fun notionSettingsPort(): NotionSettingsPort = object : NotionSettingsPort {
+        override val servers: Flow<List<McpServer>> get() = observeMcpServers()
+        override val databaseId: Flow<String?> get() = settings.notionDatabaseId
+        override val pendingCount: Flow<Int> get() = notionPendingCount
+        override val failedCount: Flow<Int> get() = notionFailedCount
+        override suspend fun saveServer(server: McpServer) { saveMcpServer(server, null) }
+        override suspend fun beginLogin(server: McpServer): Uri = beginMcpLogin(server)
+        override suspend fun isLoggedIn(server: McpServer): Boolean = isMcpLoggedIn(server)
+        override suspend fun logout(serverId: String) = logoutMcp(serverId)
+        override suspend fun setDatabaseId(id: String?) = setNotionDatabase(id)
+        override suspend fun ensureDatabaseProperties(databaseId: String) = notionWriter.ensureDatabaseProperties(databaseId)
+        override suspend fun retryFailed(): Int = retryFailedNotionRecords()
+    }
+
     /** Dependencies for the chat screen's view model. */
     fun chatDeps(): ChatDeps = ChatDeps(
         characters = characters,
@@ -396,6 +456,7 @@ class AppContainer(
         private const val LOGIN_FAILED = "ログインに失敗しました"
         const val DB_ID_MAX_RETRIES = 3
         const val DB_ID_RETRY_DELAY_MS = 1_000L
+        const val DB_ID_PROPAGATION_TIMEOUT_MS = 5_000L
         const val CONNECT_TIMEOUT_S = 20L
         const val READ_TIMEOUT_S = 60L
         const val WRITE_TIMEOUT_S = 60L
