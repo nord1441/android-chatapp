@@ -1,11 +1,7 @@
 package uk.nordtek.characterchat.llm
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -18,14 +14,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import java.io.IOException
 
 /**
  * Client for the Anthropic Messages API (`/v1/messages`, streaming). [baseUrl] has no path; a trailing slash is tolerated.
@@ -45,23 +37,10 @@ class AnthropicClient(
     private fun newRequest(path: String): Request.Builder =
         Request.Builder().url(base + path).header("x-api-key", apiKey).header("anthropic-version", API_VERSION)
 
-    override fun stream(request: LlmRequest): Flow<LlmEvent> = channelFlow {
-        val body = buildBody(request).toString().toRequestBody(JSON_MEDIA)
-        val call = http.newCall(newRequest("/v1/messages").post(body).build())
-        val reader = launch(Dispatchers.IO) {
-            try {
-                call.execute().use { response ->
-                    if (!response.isSuccessful) throw LlmErrors.fromResponse(response)
-                    val src = response.body?.source() ?: throw LlmException(LlmErrorKind.OTHER, "空のレスポンス")
-                    readStream(src) { send(it) }
-                }
-            } catch (e: IOException) {
-                if (call.isCanceled()) throw CancellationException("cancelled")
-                throw LlmErrors.network(e)
-            }
-        }
-        try { reader.join() } finally { call.cancel() } // collector cancellation cancels the call
-    }
+    override fun stream(request: LlmRequest): Flow<LlmEvent> = streamCall(
+        http,
+        { newRequest("/v1/messages").post(buildBody(request).toString().toRequestBody(JSON_MEDIA)).build() },
+    ) { src, emit -> readStream(src, emit) }
 
     private suspend fun readStream(src: okio.BufferedSource, emit: suspend (LlmEvent) -> Unit) {
         val tools = HashMap<Int, PartialTool>()
@@ -111,19 +90,7 @@ class AnthropicClient(
     }
 
     override suspend fun listModels(): List<String> = try {
-        val call = http.newCall(newRequest("/v1/models").get().build())
-        val text = suspendCancellableCoroutine<String?> { cont ->
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { cont.resumeWith(Result.success(null)) }
-                override fun onResponse(call: Call, response: Response) {
-                    val result = response.use { r ->
-                        try { if (r.isSuccessful) r.body?.string() else null } catch (_: IOException) { null }
-                    }
-                    cont.resumeWith(Result.success(result))
-                }
-            })
-        }
+        val text = http.fetchText(newRequest("/v1/models").get().build())
         if (text == null) emptyList()
         else Json.parseToJsonElement(text).jsonObject["data"]!!.jsonArray
             .mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull }
