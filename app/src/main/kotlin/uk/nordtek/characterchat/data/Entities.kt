@@ -54,6 +54,8 @@ data class MessageEntity(
     val text: String,
     val emotion: String?,
     val createdAt: Long, // epoch millis
+    /** "PROVIDER:model" that produced an assistant reply (for abuse reports); null for user messages / older rows. */
+    val llmLabel: String? = null,
 )
 
 /** Non-secret MCP server config. The bearer token lives in the SecretStore (`mcp.bearer.<id>`), never here. */

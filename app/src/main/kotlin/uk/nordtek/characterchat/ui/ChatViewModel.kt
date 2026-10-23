@@ -141,8 +141,6 @@ class ChatViewModel(
     private var retryTurn: Turn? = null
     private var controller: AvatarController? = null
     private var host: AvatarHost? = null
-    /** (sessionId, createdAt millis) -> "PROVIDER:model" for replies produced while this VM lived. */
-    private val replyLabels = HashMap<Pair<Long, Long>, String>()
     private val initJob: Job
 
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = viewModelScope.launch(dispatcher, block = block)
@@ -326,7 +324,7 @@ class ChatViewModel(
         val reply = ev.assistantText
         val label = "${sel.provider.name}:${sel.model}"
         val row = try {
-            if (reply.isNotBlank()) chats.append(turn.sessionId, "assistant", reply, ev.emotion, now) // ignored if deleted
+            if (reply.isNotBlank()) chats.append(turn.sessionId, "assistant", reply, ev.emotion, now, label) // ignored if deleted
             chats.liveSession(turn.sessionId)
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) throw e
@@ -345,7 +343,6 @@ class ChatViewModel(
             return
         }
         if (reply.isNotBlank()) {
-            replyLabels[turn.sessionId to now.toEpochMilli()] = label
             val name = turn.character.displayName
             deps.appScope.launch { // never viewModelScope: must survive rotation; never awaited by the chat
                 try {
@@ -439,7 +436,7 @@ class ChatViewModel(
     fun report(messageId: Long): ReportDraft? {
         val s = _state.value
         val m = s.messages.firstOrNull { it.id == messageId && it.role == "assistant" } ?: return null
-        val llm = replyLabels[m.sessionId to m.createdAt.toEpochMilli()]
+        val llm = m.llmLabel // persisted with the reply: the model that actually produced it
             ?: s.llm?.let { "${it.provider.name}:${it.model}（報告時の選択）" }
             ?: "不明"
         val body = buildString {

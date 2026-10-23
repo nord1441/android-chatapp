@@ -654,4 +654,39 @@ class ChatViewModelTest {
         assertNull(vm.report(user.id))
         assertNull(vm.report(9_999))
     }
+
+    @Test
+    fun reportUsesPersistedLabelAfterRestartAndLlmSwitch() {
+        saveCharacters(miku)
+        turns.script = { flowOf(ChatEvent.TurnComplete("問題のある返事", Emotion.NEUTRAL)) }
+        val vm = newVm()
+        vm.sendAndWait("質問")
+        val sid = vm.uiState.value.sessionId!!
+        assertEquals("OPENAI:gpt-test", messagesOf(sid).last().llmLabel)
+        assertNull(messagesOf(sid).first().llmLabel) // user messages carry none
+        store.clear() // "process death": the next VM only has the database
+
+        runBlocking { settings.setLlmSelection(LlmSelection(Provider.ANTHROPIC, "claude-x")) }
+        val vm2 = newVm()
+        awaitUntil { vm2.uiState.value.sessionId == sid && vm2.uiState.value.messages.size == 2 && vm2.uiState.value.llm?.model == "claude-x" }
+        val body = vm2.report(vm2.uiState.value.messages.last().id)!!.body
+        assertTrue(body, body.contains("OPENAI:gpt-test"))
+        assertFalse(body, body.contains("claude-x"))
+        assertFalse(body, body.contains("報告時の選択"))
+    }
+
+    @Test
+    fun legacyReplyWithoutLabelFallsBackToMarkedCurrentSelection() {
+        saveCharacters(miku)
+        val legacy = runBlocking {
+            chats.startSession(miku.id, t0).also {
+                chats.append(it.id, "user", "質問", null, t0)
+                chats.append(it.id, "assistant", "古い返事", Emotion.NEUTRAL, t0) // no label (pre-column data)
+            }
+        }
+        val vm = newVm()
+        awaitUntil { vm.uiState.value.sessionId == legacy.id && vm.uiState.value.messages.size == 2 }
+        val body = vm.report(vm.uiState.value.messages.last().id)!!.body
+        assertTrue(body, body.contains("OPENAI:gpt-test（報告時の選択）"))
+    }
 }

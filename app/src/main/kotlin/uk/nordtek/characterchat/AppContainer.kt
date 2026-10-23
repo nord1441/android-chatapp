@@ -14,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +43,7 @@ import uk.nordtek.characterchat.mcp.McpOAuth
 import uk.nordtek.characterchat.mcp.McpOAuthException
 import uk.nordtek.characterchat.mcp.McpServer
 import uk.nordtek.characterchat.mcp.McpServerRepository
+import uk.nordtek.characterchat.mcp.SaveResult
 import uk.nordtek.characterchat.mcp.TokenStore
 import uk.nordtek.characterchat.mcp.ToolHost
 import uk.nordtek.characterchat.memory.DatabaseInfoStore
@@ -97,6 +100,7 @@ class AppContainer(
     mcpClientFactory: ((McpServer) -> McpClient)? = null,
     notionAccessFactory: NotionAccessFactory? = null,
     oauthCompleter: (suspend (Uri) -> String)? = null,
+    private val dbIdRetryDelayMs: Long = DB_ID_RETRY_DELAY_MS,
 ) {
     private val appContext: Context = context.applicationContext ?: context
 
@@ -125,7 +129,8 @@ class AppContainer(
     val pendingOps: PendingOpDao by lazy { database.pendingOpDao() }
     val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, http) }
     val databaseInfoStore: DatabaseInfoStore by lazy { SettingsDatabaseInfoStore(settings) }
-    val oauth: McpOAuth by lazy { McpOAuth(http, TokenStore(secrets), clock) }
+    /** Private: screens use [beginMcpLogin] / [completeOAuth] / [logoutMcp] / [isMcpLoggedIn], which keep Notion caches in sync. */
+    private val oauth: McpOAuth by lazy { McpOAuth(http, TokenStore(secrets), clock) }
     val mcpAuth: McpAuthProvider by lazy { McpAuthRouter(BearerAuthProvider(secrets)) { oauth } }
     val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
 
@@ -264,16 +269,7 @@ class AppContainer(
         appScope.launch {
             quietly { settings.llmSelection.collect { _llmSelection.value = it } }
         }
-        appScope.launch {
-            try { quietly {
-                settings.notionDatabaseId.collect { id ->
-                    val previous = _notionDatabaseId.value
-                    _notionDatabaseId.value = id
-                    if (!databaseIdLoaded.isCompleted) databaseIdLoaded.complete(Unit)
-                    if (previous != id) currentAccessOrNull()?.invalidateCaches() // B3
-                }
-            } } finally { databaseIdLoaded.complete(Unit) } // a failed load must not block writers forever
-        }
+        appScope.launch { collectDatabaseId() }
         appScope.launch {
             try { quietly {
                 servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->
@@ -288,6 +284,35 @@ class AppContainer(
                 awaitLoaded()
                 if (pendingOps.countPending() > 0) flushScheduler.schedule()
             }
+        }
+    }
+
+    /**
+     * R20: fails closed. Whenever the settings stream fails or ends, the in-memory id becomes null (a stale id would
+     * keep the old database allowed) and the stream is resubscribed at most [DB_ID_MAX_RETRIES] times.
+     */
+    private suspend fun collectDatabaseId() {
+        var attempt = 0
+        while (true) {
+            try {
+                settings.notionDatabaseId.collect { id ->
+                    val previous = _notionDatabaseId.value
+                    _notionDatabaseId.value = id
+                    databaseIdLoaded.complete(Unit)
+                    if (previous != id) currentAccessOrNull()?.invalidateCaches() // B3
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "database id stream failed: ${e.javaClass.simpleName}")
+            }
+            if (_notionDatabaseId.value != null) {
+                _notionDatabaseId.value = null
+                currentAccessOrNull()?.invalidateCaches()
+            }
+            databaseIdLoaded.complete(Unit) // a failed load must not block writers forever
+            if (++attempt > DB_ID_MAX_RETRIES) return
+            delay(dbIdRetryDelayMs * attempt)
         }
     }
 
@@ -322,9 +347,31 @@ class AppContainer(
         }
     }
 
+    /** Starts an OAuth login: returns the authorization URL to open in a Custom Tab. Throws [McpOAuthException]. */
+    suspend fun beginMcpLogin(server: McpServer): Uri = oauth.beginAuthorization(server)
+
+    /** Logged in for the server's current URL origin. */
+    suspend fun isMcpLoggedIn(server: McpServer): Boolean = oauth.isLoggedIn(server)
+
     /** Logs out of an OAuth MCP server and drops Notion caches. */
     suspend fun logoutMcp(serverId: String) {
         oauth.logout(serverId)
+        onNotionAuthChanged()
+    }
+
+    /**
+     * Saves an MCP server (see [McpServerRepository.save]): credentials are cleared when its origin or auth type
+     * changes ([SaveResult.credentialsCleared] = tell the user to log in again), and Notion caches are dropped then.
+     */
+    suspend fun saveMcpServer(server: McpServer, bearerToken: String?): SaveResult {
+        val result = withContext(dispatchers.io) { mcpServers.save(server, bearerToken) }
+        if (result.credentialsCleared) onNotionAuthChanged()
+        return result
+    }
+
+    /** Deletes an MCP server and all of its credentials. */
+    suspend fun deleteMcpServer(serverId: String) {
+        withContext(dispatchers.io) { mcpServers.delete(serverId) }
         onNotionAuthChanged()
     }
 
@@ -347,6 +394,8 @@ class AppContainer(
     companion object {
         private const val TAG = "AppContainer"
         private const val LOGIN_FAILED = "ログインに失敗しました"
+        const val DB_ID_MAX_RETRIES = 3
+        const val DB_ID_RETRY_DELAY_MS = 1_000L
         const val CONNECT_TIMEOUT_S = 20L
         const val READ_TIMEOUT_S = 60L
         const val WRITE_TIMEOUT_S = 60L

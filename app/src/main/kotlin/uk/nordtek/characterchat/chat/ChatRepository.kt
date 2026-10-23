@@ -26,6 +26,8 @@ data class MessageRow(
     val text: String,
     val emotion: String?,
     val createdAt: Instant,
+    /** "PROVIDER:model" that produced this assistant reply; null for user messages and rows written before it existed. */
+    val llmLabel: String? = null,
 )
 
 /**
@@ -42,10 +44,11 @@ class ChatRepository(private val dao: ChatDao) {
     }
 
     /** Appends a message and bumps the session's lastActivityAt. Ignored for unknown or locally deleted sessions. */
-    suspend fun append(sessionId: Long, role: String, text: String, emotion: Emotion?, now: Instant) {
+    suspend fun append(sessionId: Long, role: String, text: String, emotion: Emotion?, now: Instant, llmLabel: String? = null) {
         require(role == "user" || role == "assistant") { "role must be user|assistant: $role" }
         dao.appendAndTouch(MessageEntity(
             sessionId = sessionId, role = role, text = text, emotion = emotion?.tag, createdAt = now.toEpochMilli(),
+            llmLabel = llmLabel,
         ))
     }
 
@@ -111,4 +114,4 @@ private fun SessionEntity.toRow() = SessionRow(
     id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title,
 )
 
-private fun MessageEntity.toRow() = MessageRow(id, sessionId, role, text, emotion, Instant.ofEpochMilli(createdAt))
+private fun MessageEntity.toRow() = MessageRow(id, sessionId, role, text, emotion, Instant.ofEpochMilli(createdAt), llmLabel)

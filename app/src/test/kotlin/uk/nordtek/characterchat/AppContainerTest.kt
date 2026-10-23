@@ -364,10 +364,77 @@ class AppContainerTest {
 
     @Test
     fun authRouterPicksProviderByAuthType() = runBlocking {
-        c.secrets.put("mcp.bearer.b", "tok")
         val bearer = McpServer("b", "b", "https://example.com", McpAuth.BEARER, null, true, emptySet())
+        c.mcpServers.save(bearer, "tok")
         assertEquals("Bearer tok", c.mcpAuth.authorizationHeader(bearer))
         assertNull(c.mcpAuth.authorizationHeader(bearer.copy(auth = McpAuth.NONE)))
         assertNull(c.mcpAuth.authorizationHeader(bearer.copy(auth = McpAuth.OAUTH))) // not logged in
+    }
+
+    // ---- login routing through the container (no screen touches McpOAuth directly) ---------------------------
+
+    @Test
+    fun logoutThroughContainerInvalidatesNotionCaches() = runBlocking {
+        c.start()
+        val notion = server("notion", "https://mcp.notion.com/mcp").copy(auth = McpAuth.OAUTH)
+        save(notion)
+        eventually { c.notionAccess.value != null }
+        val spy = accesses.single()
+        val before = spy.invalidations.get()
+        assertFalse(c.isMcpLoggedIn(notion))
+        c.logoutMcp("notion")
+        assertEquals(before + 1, spy.invalidations.get())
+    }
+
+    @Test
+    fun savingServerThroughContainerReportsClearedLoginAndInvalidates() = runBlocking {
+        c.start()
+        val notion = server("notion", "https://mcp.notion.com/mcp").copy(auth = McpAuth.OAUTH)
+        assertFalse(c.saveMcpServer(notion, null).credentialsCleared)
+        eventually { c.notionAccess.value != null }
+        uk.nordtek.characterchat.mcp.TokenStore(c.secrets).save(
+            "notion", "https://mcp.notion.com:443",
+            uk.nordtek.characterchat.mcp.OAuthTokens("at", "rt", Instant.parse("2030-01-01T00:00:00Z")),
+        )
+        val spy = accesses.single()
+        val before = spy.invalidations.get()
+        val r = c.saveMcpServer(notion.copy(auth = McpAuth.BEARER), "tok")
+        assertTrue(r.credentialsCleared)
+        assertTrue(spy.invalidations.get() > before)
+    }
+
+    // ---- R20: the database id fails closed when its settings stream breaks ---------------------------------
+
+    @Test
+    fun databaseIdCollectorFailsClosedAndRetriesBoundedly() = runBlocking {
+        c.close()
+        val subscriptions = AtomicInteger()
+        val key = androidx.datastore.preferences.core.stringPreferencesKey("notion.databaseId")
+        val broken = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+            override val data = kotlinx.coroutines.flow.flow {
+                subscriptions.incrementAndGet()
+                emit(androidx.datastore.preferences.core.mutablePreferencesOf(key to "0123456789abcdef0123456789abcdef"))
+                delay(20)
+                throw IllegalStateException("datastore broke")
+            }
+            override suspend fun updateData(
+                transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+            ) = error("read only")
+        }
+        c = AppContainer(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            secretStoreFactory = { InMemorySecretStore() },
+            inMemoryDatabase = true,
+            settingsFactory = { SettingsStore(broken) },
+            flushSchedulerFactory = { scheduler },
+            dbIdRetryDelayMs = 10,
+        )
+        c.start()
+        // one subscription is the LLM-selection collector (same DataStore); the database id: 1 + retries
+        val expected = 2 + AppContainer.DB_ID_MAX_RETRIES
+        eventually { subscriptions.get() == expected && c.notionDatabaseId.value == null }
+        delay(200)
+        assertEquals(expected, subscriptions.get())
+        assertNull(c.notionDatabaseId.value)
     }
 }
