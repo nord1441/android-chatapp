@@ -375,6 +375,16 @@ class AppContainerTest {
     }
 
     @Test
+    fun httpClientsNeverFollowRedirectsAndLlmHasALongerReadTimeout() {
+        for (h in listOf(c.http, c.llmHttp)) {
+            assertFalse(h.followRedirects); assertFalse(h.followSslRedirects)
+            assertTrue(h.interceptors.isEmpty()); assertTrue(h.networkInterceptors.isEmpty())
+        }
+        assertEquals(60_000, c.http.readTimeoutMillis)
+        assertEquals(180_000, c.llmHttp.readTimeoutMillis)
+    }
+
+    @Test
     fun authRouterPicksProviderByAuthType() = runBlocking {
         val bearer = McpServer("b", "b", "https://example.com", McpAuth.BEARER, null, true, emptySet())
         c.mcpServers.save(bearer, "tok")

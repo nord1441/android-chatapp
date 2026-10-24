@@ -42,9 +42,11 @@ interface LlmClient {
 /** Shared HTTP-error to [LlmException] mapping for all provider clients. Never includes request headers. */
 internal object LlmErrors {
     private const val MAX_SERVER_MESSAGE = 300
+    const val REDIRECT_MESSAGE = "サーバーがリダイレクトを返しました（対応していません）"
 
     fun fromResponse(response: Response): LlmException {
         val code = response.code
+        if (code in 300..399) return LlmException(LlmErrorKind.OTHER, REDIRECT_MESSAGE)
         val raw = try { response.peekBody(4096).string() } catch (_: Exception) { null } // up to 4 KB, UTF-8 decoded leniently
         val detail = raw?.let(::extractMessage)?.take(MAX_SERVER_MESSAGE)?.takeIf { it.isNotBlank() }
         val kind = when (code) {

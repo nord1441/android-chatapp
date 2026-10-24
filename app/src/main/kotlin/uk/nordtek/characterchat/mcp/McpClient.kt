@@ -251,6 +251,7 @@ open class McpClient(
         when {
             resp.code == 401 -> return Raw.Unauthorized
             resp.code == 404 && sessionId != null -> throw McpNotFoundException()
+            resp.code in 300..399 -> throw McpException(REDIRECT_MESSAGE)
             !resp.isSuccessful -> throw McpException("HTTP ${resp.code}")
         }
         val sid = resp.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }
@@ -283,6 +284,7 @@ open class McpClient(
     }
 
     private companion object {
+        const val REDIRECT_MESSAGE = "サーバーがリダイレクトを返しました（対応していません）"
         const val PROTOCOL_VERSION = "2025-06-18"
         const val CLIENT_VERSION = "1.0"
         const val MAX_PAGES = 20

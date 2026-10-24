@@ -134,11 +134,20 @@ class AppContainer(
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.default)
 
     /** The one HTTP client for LLM and MCP. No interceptors of any kind: OkHttp logging does not mask API-key headers. */
-    val http: OkHttpClient = httpClient ?: OkHttpClient.Builder()
+    private val baseHttp: OkHttpClient = httpClient ?: OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
         .writeTimeout(WRITE_TIMEOUT_S, TimeUnit.SECONDS)
         .build() // no callTimeout: streaming replies may legitimately take long
+
+    /**
+     * Client for MCP: never follows redirects (a redirect would re-send POST bodies and credentials to another place).
+     * Derived from the shared base via newBuilder, so it still has no interceptors.
+     */
+    val http: OkHttpClient = noRedirects(baseHttp)
+
+    /** Client for the LLM providers: no redirects (API-key headers), 180 s read timeout (reasoning models stay silent). */
+    val llmHttp: OkHttpClient = noRedirects(baseHttp).newBuilder().readTimeout(LLM_READ_TIMEOUT_S, TimeUnit.SECONDS).build()
 
     val secrets: SecretStore by lazy { secretStoreFactory(appContext) }
 
@@ -153,10 +162,10 @@ class AppContainer(
     val chats: ChatRepository by lazy { ChatRepository(database.chatDao()) }
     val mcpServers: McpServerRepository by lazy { McpServerRepository(database.mcpServerDao(), secrets) }
     val pendingOps: PendingOpDao by lazy { database.pendingOpDao() }
-    val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, http) }
+    val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, llmHttp) }
     val databaseInfoStore: DatabaseInfoStore by lazy { SettingsDatabaseInfoStore(settings) }
     /** Private: screens use [beginMcpLogin] / [completeOAuth] / [logoutMcp] / [isMcpLoggedIn], which keep Notion caches in sync. */
-    private val oauth: McpOAuth by lazy { McpOAuth(http, TokenStore(secrets), clock) }
+    private val oauth: McpOAuth by lazy { McpOAuth(baseHttp, TokenStore(secrets), clock) }
     val mcpAuth: McpAuthProvider by lazy { McpAuthRouter(BearerAuthProvider(secrets)) { oauth } }
     val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
 
@@ -627,6 +636,10 @@ class AppContainer(
         const val TOOL_LIST_TIMEOUT_MS = 20_000L
         const val CONNECT_TIMEOUT_S = 20L
         const val READ_TIMEOUT_S = 60L
+        const val LLM_READ_TIMEOUT_S = 180L
+
+        internal fun noRedirects(c: OkHttpClient): OkHttpClient =
+            c.newBuilder().followRedirects(false).followSslRedirects(false).build()
         const val WRITE_TIMEOUT_S = 60L
 
         /** See [NotionServers.isNotionLike]. */
