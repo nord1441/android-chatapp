@@ -327,7 +327,8 @@ private fun HistoryOverlay(
     LazyColumn(
         state = listState,
         reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        // Bottom-aligned: with reverseLayout a bare spacedBy() would pack the few messages against the TOP of the area.
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         modifier = modifier
             .fillMaxWidth()
