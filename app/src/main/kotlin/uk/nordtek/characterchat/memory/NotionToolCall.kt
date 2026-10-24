@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
+import uk.nordtek.characterchat.mcp.DenyCode
 import uk.nordtek.characterchat.mcp.ToolHost
 import kotlin.time.Duration
 
@@ -13,8 +14,8 @@ import kotlin.time.Duration
  *
  * | outcome                                                               | kind      |
  * |-----------------------------------------------------------------------|-----------|
- * | policy Deny ("この操作は許可されていません…") whose reason has "確認できません" | TRANSIENT |
- * | any other policy Deny                                                 | PERMANENT |
+ * | policy Deny with code UNVERIFIED (or a denial text without a code)    | TRANSIENT |
+ * | policy Deny with code POLICY (never the message text)                 | PERMANENT |
  * | isError with "認証が必要です" or "unauthorized"                         | TRANSIENT |
  * | hub/client transport or timeout text ("MCPサーバーとの通信に失敗しました…", "ツールがタイムアウトしました…", "ツールの実行に失敗しました…") | TRANSIENT |
  * | isError matching validation / invalid / object_not_found / could not find / does not exist | PERMANENT |
@@ -46,18 +47,19 @@ internal object NotionToolCall {
         } catch (e: Throwable) {
             throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "通信に失敗しました（${e::class.simpleName}）")
         }
-        if (result.isError) throw failureOf(result.content)
+        if (result.isError) throw failureOf(result.content, result.denial)
         return result.content
     }
 
-    fun failureOf(content: String): NotionWriteException {
+    /** [denial] is the policy host's reason code; the kind of a policy denial depends on it, never on the text. */
+    fun failureOf(content: String, denial: DenyCode? = null): NotionWriteException {
         val c = content.trim()
-        if (c.startsWith(DENIED_PREFIX)) {
+        if (denial != null || c.startsWith(DENIED_PREFIX)) {
             val reason = c.removePrefix(DENIED_PREFIX).trimStart(':', ' ', '：')
-            val kind = when {
-                reason == NotionScopePolicy.GENERIC_REASON -> NotionWriteException.Kind.TRANSIENT // internal error / offline
-                "確認できません" in reason -> NotionWriteException.Kind.TRANSIENT // scope could not be verified (yet)
-                else -> NotionWriteException.Kind.PERMANENT
+            val kind = when (denial) {
+                DenyCode.POLICY -> NotionWriteException.Kind.PERMANENT
+                // UNVERIFIED, or a denial text without a code: retry later (bounded by the op's attempt limit)
+                DenyCode.UNVERIFIED, null -> NotionWriteException.Kind.TRANSIENT
             }
             return NotionWriteException(kind, "許可されませんでした: ${echo(reason)}")
         }

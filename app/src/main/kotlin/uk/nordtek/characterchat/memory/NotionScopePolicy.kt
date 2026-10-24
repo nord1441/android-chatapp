@@ -9,13 +9,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.doubleOrNull
+import uk.nordtek.characterchat.mcp.DenyCode
 
 sealed interface Verdict {
     /** Allowed; forward exactly [argsJson] (re-serialized from what was audited, possibly rewritten). */
     data class Allow(val argsJson: String) : Verdict
 
     /** Refused; [reason] is short Japanese text safe to show to the LLM and the user. */
-    data class Deny(val reason: String) : Verdict
+    data class Deny(val reason: String, val code: DenyCode = DenyCode.POLICY) : Verdict
 }
 
 /**
@@ -50,9 +51,9 @@ class NotionScopePolicy(
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        Verdict.Deny(GENERIC)
+        Verdict.Deny(GENERIC, DenyCode.UNVERIFIED)
     } catch (_: StackOverflowError) {
-        Verdict.Deny(GENERIC)
+        Verdict.Deny(GENERIC, DenyCode.UNVERIFIED)
     }
 
     private suspend fun auditUnchecked(toolName: String, argsJson: String): Verdict {
@@ -70,7 +71,7 @@ class NotionScopePolicy(
             "notion-fetch" -> fetch(args, db)
             "notion-create-pages" -> create(args, db)
             "notion-update-page" -> update(args, db)
-            else -> Verdict.Deny(GENERIC)
+            else -> Verdict.Deny(GENERIC, DenyCode.UNVERIFIED)
         }
     }
 
@@ -108,10 +109,10 @@ class NotionScopePolicy(
                 if (!DOCS_ID.matches(raw)) return Verdict.Deny(BAD_ARGS)
                 raw
             }
-            lower.isEmpty() || lower == "memory" || lower.startsWith("view://") -> return Verdict.Deny(OUT_OF_SCOPE)
+            lower.isEmpty() || lower == "memory" || lower.startsWith("view://") -> return Verdict.Deny(PAGE_UNAVAILABLE)
             lower.startsWith(COLLECTION) -> {
                 val n = NotionIds.normalize(raw) ?: return Verdict.Deny(BAD_ARGS)
-                if (n !in allowedParents(db)) return Verdict.Deny(OUT_OF_SCOPE)
+                if (n !in allowedParents(db)) return Verdict.Deny(PAGE_UNAVAILABLE)
                 COLLECTION + NotionIds.dashed(n)
             }
             else -> {
@@ -183,7 +184,7 @@ class NotionScopePolicy(
         if ("instructions_version" in args && args.string("instructions_version") == null) return Verdict.Deny(BAD_ARGS)
 
         val n = args.string("page_id")?.let { NotionIds.normalize(it) } ?: return Verdict.Deny(BAD_ARGS)
-        if (n in allowedParents(db)) return Verdict.Deny(OUT_OF_SCOPE)
+        if (n in allowedParents(db)) return Verdict.Deny(PAGE_UNAVAILABLE)
         pageScope(n, db)?.let { return it }
         val out = LinkedHashMap<String, JsonElement>(args)
         out.remove("allow_deleting_content")
@@ -200,8 +201,8 @@ class NotionScopePolicy(
     private suspend fun pageScope(id32: String, db: String): Verdict? {
         if (guarded { isKnownInScope(id32) } == true) return null
         val parent = guarded { parentOf(id32) }?.let { NotionIds.normalize(it) }
-            ?: return Verdict.Deny("対象ページが専用データベース内か確認できません")
-        return if (parent in allowedParents(db)) null else Verdict.Deny(OUT_OF_SCOPE)
+            ?: return Verdict.Deny(PAGE_UNAVAILABLE, DenyCode.UNVERIFIED)
+        return if (parent in allowedParents(db)) null else Verdict.Deny(PAGE_UNAVAILABLE)
     }
 
     private suspend fun <T> guarded(block: suspend () -> T): T? = try {
@@ -227,7 +228,7 @@ class NotionScopePolicy(
      */
     private suspend fun checkPropertyNames(keys: Set<String>): Verdict? {
         val denied = guarded { deniedPropertyNames() }?.map(::propertyKey)?.toSet()
-            ?: return Verdict.Deny("プロパティの種類を確認できません")
+            ?: return Verdict.Deny("プロパティの種類を確認できません", DenyCode.UNVERIFIED)
         if (denied.isEmpty()) return null
         for (key in keys) {
             val name = propertyNameOf(key)
@@ -336,7 +337,11 @@ class NotionScopePolicy(
         const val GENERIC_REASON = "安全性を確認できませんでした"
         private const val GENERIC = GENERIC_REASON
         private const val BAD_ARGS = "引数の形式が正しくありません"
-        private const val OUT_OF_SCOPE = "専用データベースの外は操作できません"
+        /**
+         * The ONE text for every page-level refusal (page outside the dedicated DB, unknown, or not resolvable), so the
+         * wording is no existence oracle. The retry classification lives in [DenyCode], not in this text.
+         */
+        const val PAGE_UNAVAILABLE = "このページは操作できません（専用データベース内のページとして確認できませんでした）"
         private const val RELATION = "プロパティにページ・ユーザーへの参照やURLは使用できません"
         private const val CREATE_PARENT = "ページは専用データベースの中にのみ作成できます"
 

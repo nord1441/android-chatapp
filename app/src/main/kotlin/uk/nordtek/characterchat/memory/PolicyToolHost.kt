@@ -2,6 +2,7 @@ package uk.nordtek.characterchat.memory
 
 import kotlinx.coroutines.CancellationException
 import uk.nordtek.characterchat.llm.ToolDef
+import uk.nordtek.characterchat.mcp.DenyCode
 import uk.nordtek.characterchat.mcp.ToolHost
 import uk.nordtek.characterchat.mcp.ToolResult
 
@@ -34,13 +35,13 @@ class PolicyToolHost(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            Verdict.Deny(GENERIC)
+            Verdict.Deny(GENERIC, DenyCode.UNVERIFIED)
         } catch (_: StackOverflowError) {
-            Verdict.Deny(GENERIC)
+            Verdict.Deny(GENERIC, DenyCode.UNVERIFIED)
         }
         return when (verdict) {
             is Verdict.Allow -> inner.call(name, verdict.argsJson)
-            is Verdict.Deny -> ToolResult("この操作は許可されていません: ${verdict.reason}", true)
+            is Verdict.Deny -> ToolResult("この操作は許可されていません: ${verdict.reason}", true, verdict.code)
         }
     }
 

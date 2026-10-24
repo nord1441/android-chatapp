@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.memory
 
+import uk.nordtek.characterchat.mcp.DenyCode
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -578,6 +579,19 @@ class NotionScopePolicyTest {
         assertEquals("URL", NotionScopePolicy.propertyNameOf("userDefined:URL"))
         assertEquals("Name", NotionScopePolicy.propertyNameOf("Name"))
         assertEquals("date:", NotionScopePolicy.propertyNameOf("date:"))
+    }
+
+    @Test fun pageRefusalsUseOneTextButDifferentCodes() = runTest {
+        suspend fun verdict(tool: String, args: String) = policy().audit(tool, args) as Verdict.Deny
+        val outside = verdict("notion-fetch", """{"id":"$OUT_PAGE"}""")
+        val unresolved = verdict("notion-fetch", """{"id":"$NULL_PAGE"}""")
+        val thrown = verdict("notion-fetch", """{"id":"$THROW_PAGE"}""")
+        val updateOutside = verdict("notion-update-page", """{"page_id":"$OUT_PAGE","command":"update_properties","properties":{"a":"b"}}""")
+        // the user/LLM-facing text is identical: no existence oracle
+        assertEquals(setOf(NotionScopePolicy.PAGE_UNAVAILABLE), setOf(outside.reason, unresolved.reason, thrown.reason, updateOutside.reason))
+        // ... while the internal retry classification differs
+        assertEquals(DenyCode.POLICY, outside.code); assertEquals(DenyCode.POLICY, updateOutside.code)
+        assertEquals(DenyCode.UNVERIFIED, unresolved.code); assertEquals(DenyCode.UNVERIFIED, thrown.code)
     }
 
     @Test fun deniedPropertyProviderThrowsDenies() = runTest {

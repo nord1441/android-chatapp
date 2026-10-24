@@ -77,6 +77,7 @@ class PolicyToolHostTest {
         val r = host.call("${pre}notion-update-page", """{"page_id":"$outPage","command":"update_properties","properties":{}}""")
         assertTrue(r.isError)
         assertTrue(r.content.startsWith("この操作は許可されていません: "))
+        assertEquals(uk.nordtek.characterchat.mcp.DenyCode.POLICY, r.denial)
         val r2 = host.call("${pre}notion-fetch", "not json")
         assertTrue(r2.isError)
         assertTrue(inner.calls.isEmpty())

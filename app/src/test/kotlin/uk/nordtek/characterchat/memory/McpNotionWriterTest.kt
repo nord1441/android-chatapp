@@ -19,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import uk.nordtek.characterchat.mcp.DenyCode
 import uk.nordtek.characterchat.mcp.ToolResult
 import java.io.IOException
 import java.time.Instant
@@ -180,13 +181,23 @@ class McpNotionWriterTest {
 
     // ---------------- error mapping ----------------
 
+    /** Policy denials are classified by the reason CODE, whatever the wording says. */
+    @Test fun policyDenialKindDependsOnTheCodeNotTheText() = runTest {
+        val text = "この操作は許可されていません: ${NotionScopePolicy.PAGE_UNAVAILABLE}"
+        for ((code, kind) in listOf(DenyCode.POLICY to NotionWriteException.Kind.PERMANENT, DenyCode.UNVERIFIED to NotionWriteException.Kind.TRANSIENT)) {
+            policyHost.handler = { _, _ -> ToolResult(text, true, code) }
+            expect(kind) { writer().appendSummary(page, "x", clock.instant()) }
+            expect(kind) { writer().createSessionPage(db, "t", "c", "l", clock.instant()) }
+        }
+        // a misleading wording must not change the outcome
+        policyHost.handler = { _, _ -> ToolResult("この操作は許可されていません: 確認できません", true, DenyCode.POLICY) }
+        expect(NotionWriteException.Kind.PERMANENT) { writer().appendSummary(page, "x", clock.instant()) }
+        policyHost.handler = { _, _ -> ToolResult("この操作は許可されていません: 専用データベースの外は操作できません", true, DenyCode.UNVERIFIED) }
+        expect(NotionWriteException.Kind.TRANSIENT) { writer().appendSummary(page, "x", clock.instant()) }
+    }
+
     @Test fun errorMappingTable() = runTest {
         val table = listOf(
-            "この操作は許可されていません: 対象ページが専用データベース内か確認できません" to NotionWriteException.Kind.TRANSIENT,
-            "この操作は許可されていません: 安全性を確認できませんでした" to NotionWriteException.Kind.TRANSIENT,
-            "この操作は許可されていません: プロパティの種類を確認できません" to NotionWriteException.Kind.TRANSIENT,
-            "この操作は許可されていません: 専用データベースの外は操作できません" to NotionWriteException.Kind.PERMANENT,
-            "この操作は許可されていません: 専用データベースが設定されていません" to NotionWriteException.Kind.PERMANENT,
             "認証が必要です。設定画面からログインしてください" to NotionWriteException.Kind.TRANSIENT,
             "Unauthorized to access this resource" to NotionWriteException.Kind.TRANSIENT,
             "Validation error: body.pages[0] is invalid" to NotionWriteException.Kind.PERMANENT,
