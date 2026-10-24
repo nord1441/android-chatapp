@@ -49,16 +49,18 @@ class OpenAiCompatClient(
     private suspend fun readStream(src: okio.BufferedSource, emit: suspend (LlmEvent) -> Unit) {
         val calls = sortedMapOf<Int, PartialCall>()
         var stopReason: String? = null
+        var chars = 0
+        var sawDone = false
         for (data in SseReader.dataLines(src)) {
             val payload = data.trim()
-            if (payload == "[DONE]") break
+            if (payload == "[DONE]") { sawDone = true; break }
             if (payload.isEmpty()) continue
             val choice = try {
                 Json.parseToJsonElement(payload).jsonObject["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             } catch (_: Exception) { null } ?: continue
             val delta = choice["delta"] as? JsonObject
             delta?.get("content")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
-                ?.let { emit(LlmEvent.TextDelta(it)) }
+                ?.let { chars += it.length; emit(LlmEvent.TextDelta(it)) }
             (delta?.get("tool_calls") as? JsonArray)?.forEach { el ->
                 val tc = el.jsonObject
                 val index = tc["index"]?.jsonPrimitive?.intOrNull ?: 0
@@ -70,8 +72,13 @@ class OpenAiCompatClient(
             }
             (choice["finish_reason"] as? JsonPrimitive)?.contentOrNull?.let { stopReason = it }
         }
+        diag("stream end: finish_reason=$stopReason done=$sawDone chars=$chars toolCalls=${calls.size}")
         for ((index, p) in calls) emit(LlmEvent.ToolCall(p.id ?: "call_$index", p.name ?: "", p.args.toString().ifEmpty { "{}" }))
         emit(LlmEvent.Done(stopReason))
+    }
+
+    private fun diag(message: String) {
+        try { android.util.Log.i("LlmStream", message) } catch (_: Throwable) { }
     }
 
     private suspend fun readSingle(text: String, emit: suspend (LlmEvent) -> Unit) {
