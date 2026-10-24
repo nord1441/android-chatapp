@@ -61,7 +61,9 @@ class ChatEngine(
 
     fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent> = flow {
         val llm = client() ?: throw LlmException(LlmErrorKind.INVALID_KEY, "APIキーが設定されていません")
+        diag("turn start: model=$model")
         val offered = if (llm.capabilities.tools) listToolsSafely() else emptyList()
+        diag("tools listed: ${offered.size}")
         val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty())
         val messages = (trimHistory(history) + LlmMessage.User(userText)).toMutableList()
         val turn = TurnState(this)
@@ -74,6 +76,7 @@ class ChatEngine(
             val roundText = StringBuilder()
             val calls = mutableListOf<LlmEvent.ToolCall>()
             val roundSystem = if (forced) system + "\n\n" + FINAL_ANSWER_ADDENDUM else system
+            diag("round ${toolRounds + 1}: request (forced=$forced)")
             llm.stream(LlmRequest(model, roundSystem, messages.toList(), offered)).collect { event ->
                 when (event) {
                     is LlmEvent.TextDelta -> turn.show(tagStream.push(event.text), roundText, fromFinish = false)

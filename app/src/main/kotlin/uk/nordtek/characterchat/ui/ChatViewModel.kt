@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.AvatarController
@@ -297,14 +298,17 @@ class ChatViewModel(
         val engine = deps.engineFactory({ deps.clientFor(sel) }, deps.tools, deps.notionDatabaseId)
         var terminal: ChatEvent? = null
         try {
-            engine.send(turn.character, turn.history, turn.text, sel.model).flowOn(deps.ioDispatcher).collect { ev ->
-                if (terminal != null) return@collect // the contract says terminal is last; ignore anything after
-                when (ev) {
-                    is ChatEvent.EmotionDetected -> showEmotion(turn.character, ev.emotion)
-                    is ChatEvent.Text -> _state.update { it.copy(streamingText = it.streamingText + ev.delta) }
-                    is ChatEvent.ToolRunning -> _state.update { it.copy(toolStatus = "ツールを実行中: ${toolLabel(ev.name)}") }
-                    is ChatEvent.ToolFinished -> _state.update { it.copy(toolStatus = null) }
-                    is ChatEvent.TurnComplete, is ChatEvent.Failed -> terminal = ev
+            // A turn that never ends would leave `busy` set and swallow every later send: give up after TURN_TIMEOUT_MS.
+            withTimeoutOrNull(TURN_TIMEOUT_MS) {
+                engine.send(turn.character, turn.history, turn.text, sel.model).flowOn(deps.ioDispatcher).collect { ev ->
+                    if (terminal != null) return@collect // the contract says terminal is last; ignore anything after
+                    when (ev) {
+                        is ChatEvent.EmotionDetected -> showEmotion(turn.character, ev.emotion)
+                        is ChatEvent.Text -> _state.update { it.copy(streamingText = it.streamingText + ev.delta) }
+                        is ChatEvent.ToolRunning -> _state.update { it.copy(toolStatus = "ツールを実行中: ${toolLabel(ev.name)}") }
+                        is ChatEvent.ToolFinished -> _state.update { it.copy(toolStatus = null) }
+                        is ChatEvent.TurnComplete, is ChatEvent.Failed -> terminal = ev
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -467,6 +471,7 @@ class ChatViewModel(
         const val EMOTION_REVERT_MS = 5_000L
         const val NO_CHARACTER = "キャラクターが未設定です"
         const val NO_LLM = "LLMが選択されていません"
+        const val TURN_TIMEOUT_MS = 300_000L
         const val INTERRUPTED = "応答が途中で終了しました"
         const val SAVE_FAILED = "メッセージを保存できませんでした"
         const val REPORT_SUBJECT = "[Character Chat] AIの返事の報告"
