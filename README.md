@@ -47,6 +47,8 @@ echo "sdk.dir=/path/to/Android/sdk" > local.properties   # git管理外
 ./gradlew :app:assembleRelease
 ```
 
+`RELEASE_STORE_FILE` は `app/` ディレクトリからの相対パスとして解決されるため、絶対パスで指定してください。4つのうち一部だけ設定した場合は警告を出して未署名のままビルドします。リリースしたビルドごとに `app/build/outputs/mapping/release/mapping.txt` を保管してください（クラッシュログの難読化解除に必要です）。
+
 署名設定が無いと **未署名APK**（`app-release-unsigned.apk`）ができます。署名するには、Gradleプロパティまたは環境変数で次の4つをすべて渡します（鍵ファイルやパスワードはリポジトリに入れないでください）。
 
 ```sh

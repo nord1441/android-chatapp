@@ -120,21 +120,46 @@ class NotionDatabaseInfoProviderTest {
 
     @Test fun lastFailureKindIsRememberedAndClearedOnSuccess() = runTest {
         val p = provider()
-        assertNull(p.lastFailure())
+        assertNull(p.lastFailure(db))
         world.schemaOutput = "garbage"
         expectFailure(NotionWriteException.Kind.PERMANENT) { p.get(db) }
-        assertEquals(NotionDatabaseInfoProvider.Failure.UNREADABLE, p.lastFailure())
+        assertEquals(NotionDatabaseInfoProvider.Failure.UNREADABLE, p.lastFailure(db))
         world.schemaOutput = NotionSchemaParserTest.SQLITE_COLLECTION
         p.get(db, forceRefresh = true)
-        assertNull(p.lastFailure())
+        assertNull(p.lastFailure(db))
         world.override = { _, _ -> ToolResult("Could not find database with ID", true) }
         expectFailure(NotionWriteException.Kind.PERMANENT) { p.get(db, forceRefresh = true) }
-        assertEquals(NotionDatabaseInfoProvider.Failure.PERMANENT, p.lastFailure())
+        assertEquals(NotionDatabaseInfoProvider.Failure.PERMANENT, p.lastFailure(db))
         world.override = { _, _ -> ToolResult("ツールの実行に失敗しました", true) }
         expectFailure(NotionWriteException.Kind.TRANSIENT) { p.get(db, forceRefresh = true) }
-        assertEquals(NotionDatabaseInfoProvider.Failure.TRANSIENT, p.lastFailure())
+        assertEquals(NotionDatabaseInfoProvider.Failure.TRANSIENT, p.lastFailure(db))
         p.invalidate()
-        assertNull(p.lastFailure())
+        assertNull(p.lastFailure(db))
+    }
+
+    @Test fun failureIsScopedToItsDatabase() = runTest {
+        val other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val p = provider()
+        world.schemaOutput = "garbage"
+        expectFailure(NotionWriteException.Kind.PERMANENT) { p.get(db) }
+        assertEquals(NotionDatabaseInfoProvider.Failure.UNREADABLE, p.lastFailure(db))
+        assertNull(p.lastFailure(other))
+        assertNull(p.lastFailure("not an id"))
+    }
+
+    @Test fun staleServedTransientFailureRecordsNothing() = runTest {
+        provider().get(db)
+        val fresh = provider() // memory empty, store filled
+        world.override = { _, _ -> ToolResult("ツールがタイムアウトしました", true) }
+        assertEquals(store.saved, fresh.get(db))
+        assertNull(fresh.lastFailure(db))
+    }
+
+    @Test fun transientWithNoCacheIsRecordedAsTransient() = runTest {
+        val p = provider()
+        world.override = { _, _ -> ToolResult("ツールがタイムアウトしました", true) }
+        expectFailure(NotionWriteException.Kind.TRANSIENT) { p.get(db) }
+        assertEquals(NotionDatabaseInfoProvider.Failure.TRANSIENT, p.lastFailure(db))
     }
 
     @Test fun cachedReadsMemoryThenStoreWithoutNetwork() = runTest {

@@ -324,7 +324,7 @@ class AppContainer(
         override suspend fun ensureDatabaseProperties(databaseId: String) = notionWriter.ensureDatabaseProperties(databaseId)
         override suspend fun cachedDatabaseStatus(databaseId: String): DbStatus? {
             val provider = notionAccess.value?.infoProvider ?: return null
-            return when (provider.lastFailure()) {
+            return when (provider.lastFailure(databaseId)) {
                 NotionDatabaseInfoProvider.Failure.UNREADABLE -> DbStatus.UNREADABLE
                 NotionDatabaseInfoProvider.Failure.PERMANENT -> DbStatus.PERMANENT
                 NotionDatabaseInfoProvider.Failure.TRANSIENT -> DbStatus.TRANSIENT

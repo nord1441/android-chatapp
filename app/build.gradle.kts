@@ -27,6 +27,10 @@ android {
     val releaseKeyPassword = (findProperty("RELEASE_KEY_PASSWORD") as String?) ?: System.getenv("RELEASE_KEY_PASSWORD")
     val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
         .all { !it.isNullOrBlank() }
+    val releaseSigningValues = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    if (!hasReleaseSigning && releaseSigningValues.any { !it.isNullOrBlank() }) {
+        logger.warn("Release signing skipped: RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS and RELEASE_KEY_PASSWORD must ALL be set; building an unsigned release APK.")
+    }
     if (hasReleaseSigning) {
         signingConfigs {
             create("release") {
