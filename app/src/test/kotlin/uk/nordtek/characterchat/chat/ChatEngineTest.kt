@@ -98,6 +98,22 @@ class ChatEngineTest {
         )
     }
 
+    @Test fun toolCallSignatureIsReplayedUnchanged() = runTest {
+        val c = LlmEvent.ToolCall("c1", "notion_search", "{\"q\":\"x\"}", "SIG")
+        val client = FakeLlmClient(responses = listOf(listOf(c, done), listOf(text("[emotion:joy]ok"), done)))
+        ChatEngine({ client }, FakeToolHost()).run()
+        val replayed = (client.requests[1].messages[1] as LlmMessage.Assistant).toolCalls.single()
+        assertEquals("SIG", replayed.signature)
+        assertEquals(c, replayed)
+    }
+
+    @Test fun textOfSeparateRoundsIsJoinedWithANewline() = runTest {
+        val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]調べるね"), call("c1"), done), listOf(text("見つけた"), done)))
+        val events = ChatEngine({ client }, FakeToolHost()).run()
+        assertEquals(ChatEvent.TurnComplete("調べるね\n見つけた", Emotion.JOY), events.last())
+        assertEquals(listOf("調べるね", "\n見つけた"), events.filterIsInstance<ChatEvent.Text>().map { it.delta })
+    }
+
     @Test fun toolCallRoundTrip() = runTest {
         val c = call("c1")
         val client = FakeLlmClient(responses = listOf(listOf(c, done), listOf(text("[emotion:joy]見つけた"), done)))
@@ -319,7 +335,7 @@ class ChatEngineTest {
             listOf(
                 ChatEvent.EmotionDetected(Emotion.TROUBLED), ChatEvent.Text("調べて"), ChatEvent.Text("みるね"),
                 ChatEvent.ToolRunning("notion_search"), ChatEvent.ToolFinished("notion_search", false),
-                ChatEvent.Text("あったよ"), ChatEvent.TurnComplete("調べてみるねあったよ", Emotion.TROUBLED),
+                ChatEvent.Text("\nあったよ"), ChatEvent.TurnComplete("調べてみるね\nあったよ", Emotion.TROUBLED),
             ),
             events,
         )

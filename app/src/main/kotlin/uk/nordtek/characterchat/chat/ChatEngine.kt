@@ -115,9 +115,11 @@ class ChatEngine(
                 out.emit(ChatEvent.EmotionDetected(e))
             }
             if (o.text.isNotEmpty()) {
-                out.emit(ChatEvent.Text(o.text))
+                // text of a later round is separated from the earlier rounds' text by a newline
+                val sep = if (roundText.isEmpty() && text.isNotEmpty()) "\n" else ""
+                out.emit(ChatEvent.Text(sep + o.text))
                 roundText.append(o.text)
-                text.append(o.text)
+                text.append(sep + o.text)
             }
         }
 

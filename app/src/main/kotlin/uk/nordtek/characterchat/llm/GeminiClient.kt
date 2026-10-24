@@ -34,6 +34,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * `{"error": content}`. Consecutive messages that map to the same role are merged into one content with several
  * parts (Gemini expects alternating roles, and all responses to parallel calls belong in one `user` content).
  *
+ * `thoughtSignature`: read from the part that carries a `functionCall` and stored on [LlmEvent.ToolCall.signature];
+ * a signature on a non-call part is attached to the next call without its own (dropped when no call follows).
+ * It is echoed back as `thoughtSignature` next to `functionCall` in the replayed model message. Parallel calls
+ * keep their own signature (Gemini only signs the first).
+ *
  * Gemini sends no call ids, so emitted [LlmEvent.ToolCall]s get the id `<name>_<n>`, `n` being the running index of
  * function calls within the response.
  *
@@ -63,6 +68,8 @@ class GeminiClient(
     private suspend fun readStream(src: okio.BufferedSource, emit: suspend (LlmEvent) -> Unit) {
         var stopReason: String? = null
         var callIndex = 0
+        // A signature carried by a non-call part (text/empty part) is kept for the next call lacking its own.
+        var pendingSignature: String? = null
         for (data in SseReader.dataLines(src)) {
             val ev = try { Json.parseToJsonElement(data.trim()).jsonObject } catch (_: Exception) { continue }
             (ev["error"] as? JsonObject)?.let { throw streamError(it) }
@@ -73,10 +80,16 @@ class GeminiClient(
                 val p = part as? JsonObject ?: continue
                 if ((p["thought"] as? JsonPrimitive)?.booleanOrNull == true) continue
                 p["text"].str()?.takeIf { it.isNotEmpty() }?.let { emit(LlmEvent.TextDelta(it)) }
-                (p["functionCall"] as? JsonObject)?.let { f ->
-                    val name = f["name"].str() ?: return@let
-                    val args = (f["args"] as? JsonObject) ?: JsonObject(emptyMap())
-                    emit(LlmEvent.ToolCall("${name}_${callIndex++}", name, args.toString()))
+                val partSignature = p["thoughtSignature"].str()?.takeIf { it.isNotEmpty() }
+                val fc = p["functionCall"] as? JsonObject
+                val callName = fc?.get("name").str()
+                if (fc != null && callName != null) {
+                    val args = (fc["args"] as? JsonObject) ?: JsonObject(emptyMap())
+                    val sig = partSignature ?: pendingSignature
+                    pendingSignature = null
+                    emit(LlmEvent.ToolCall("${callName}_${callIndex++}", callName, args.toString(), sig))
+                } else if (partSignature != null) {
+                    pendingSignature = partSignature
                 }
             }
             cand["finishReason"].str()?.let { stopReason = it }
@@ -168,6 +181,7 @@ class GeminiClient(
                 m.toolCalls.forEach { c ->
                     add(buildJsonObject {
                         putJsonObject("functionCall") { put("name", c.name); put("args", parseObject(c.argsJson)) }
+                        c.signature?.let { put("thoughtSignature", it) }
                     })
                 }
             })
@@ -201,7 +215,8 @@ class GeminiClient(
          * - `allOf` merges all branches (earlier keys win; `properties` maps are merged, `required` is unioned).
          * - A nested schema that still has no `type` (bare `$ref`, `{}`) becomes `type: "string"`, and a nested
          *   `object` without properties also becomes `string` (Gemini rejects both): a documented lossy fallback.
-         * - Integer/number `enum`s become string enums (Gemini only accepts string enums).
+         * - Numeric/boolean `enum`s (also when `type` is missing) become string enums with `type: "string"`.
+         * - An `array` without `items` gets `items: {"type":"string"}`.
          * - `required` entries naming absent properties are removed.
          * The top-level schema is never given a default type. Whether `parameters` is sent at all is decided by the
          * caller (omitted when there are no properties).
@@ -239,7 +254,8 @@ class GeminiClient(
             if (!top) {
                 val enum = m["enum"] as? JsonArray
                 val type = (m["type"] as? JsonPrimitive)?.contentOrNull
-                if (enum != null && (type == "integer" || type == "number")) {
+                val nonStringEnum = enum != null && enum.any { !((it as? JsonPrimitive)?.isString ?: false) }
+                if (enum != null && (type == "integer" || type == "number" || type == "boolean" || (type == null && nonStringEnum))) {
                     m["enum"] = JsonArray(enum.map { JsonPrimitive((it as? JsonPrimitive)?.contentOrNull ?: it.toString()) })
                     m["type"] = JsonPrimitive("string")
                 }
@@ -247,6 +263,9 @@ class GeminiClient(
                 if (m["type"] == null || (type == "object" && noProps)) {
                     m["type"] = JsonPrimitive("string")
                     m.remove("properties"); m.remove("required"); m.remove("items")
+                }
+                if ((m["type"] as? JsonPrimitive)?.contentOrNull == "array" && m["items"] == null) {
+                    m["items"] = buildJsonObject { put("type", "string") }
                 }
             }
             val names = (m["properties"] as? JsonObject)?.keys.orEmpty()

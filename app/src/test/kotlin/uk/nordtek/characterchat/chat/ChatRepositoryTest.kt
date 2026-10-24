@@ -153,9 +153,21 @@ class ChatRepositoryTest {
         repo.append(s.id, "user", "first", null, t0.plusSeconds(1))
         repo.append(s.id, "user", "third", null, t0.plusSeconds(3))
         assertEquals(
-            listOf(LlmMessage.User("first"), LlmMessage.Assistant("second", emptyList()), LlmMessage.User("third")),
+            listOf(LlmMessage.User("first"), LlmMessage.Assistant("[emotion:sad]second", emptyList()), LlmMessage.User("third")),
             repo.toHistory(s.id),
         )
+    }
+
+    @Test
+    fun historyPrefixesStoredEmotionOnlyAndDbTextStaysUntagged() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.append(s.id, "assistant", "tagged", Emotion.JOY, t0.plusSeconds(1))
+        repo.append(s.id, "assistant", "plain", null, t0.plusSeconds(2))
+        assertEquals(
+            listOf(LlmMessage.Assistant("[emotion:joy]tagged", emptyList()), LlmMessage.Assistant("plain", emptyList())),
+            repo.toHistory(s.id),
+        )
+        assertEquals(listOf("tagged", "plain"), repo.observeMessages(s.id).first().map { it.text })
     }
 
     @Test

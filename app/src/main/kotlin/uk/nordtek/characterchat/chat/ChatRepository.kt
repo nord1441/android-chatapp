@@ -104,7 +104,8 @@ class ChatRepository(private val dao: ChatDao) {
     suspend fun toHistory(sessionId: Long): List<LlmMessage> = dao.getMessages(sessionId).mapNotNull {
         when (it.role) {
             "user" -> LlmMessage.User(it.text)
-            "assistant" -> LlmMessage.Assistant(it.text, emptyList())
+            // The stored text is untagged (UI/DB); the LLM history shows the tag so the model keeps using it.
+            "assistant" -> LlmMessage.Assistant(it.emotion?.let { e -> "[emotion:$e]" }.orEmpty() + it.text, emptyList())
             else -> null
         }
     }

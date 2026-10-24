@@ -262,7 +262,7 @@ class ChatViewModelTest {
         val vm = newVm()
         vm.sendAndWait("一")
         vm.sendAndWait("二")
-        assertEquals(listOf(LlmMessage.User("一"), LlmMessage.Assistant("はい", emptyList())), turns.requests[1].history)
+        assertEquals(listOf(LlmMessage.User("一"), LlmMessage.Assistant("[emotion:joy]はい", emptyList())), turns.requests[1].history)
         assertEquals("二", turns.requests[1].text)
     }
 

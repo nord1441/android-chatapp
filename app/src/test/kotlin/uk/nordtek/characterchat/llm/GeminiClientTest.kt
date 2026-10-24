@@ -98,6 +98,40 @@ class GeminiClientTest {
         )
     }
 
+    @Test fun thoughtSignatureIsCarriedOnTheToolCall() = runBlocking {
+        server.enqueue(sse(chunk("""{"functionCall":{"name":"f","args":{}},"thoughtSignature":"SIG-A"}""", "STOP")))
+        assertEquals(
+            listOf(LlmEvent.ToolCall("f_0", "f", "{}", "SIG-A"), LlmEvent.Done("STOP")),
+            client().stream(req()).toList(),
+        )
+    }
+
+    @Test fun parallelCallsKeepTheirOwnSignatureAndAbsentStaysNull() = runBlocking {
+        server.enqueue(sse(chunk(
+            """{"functionCall":{"name":"f","args":{}},"thoughtSignature":"S1"},""" + fc("g") + """,{"functionCall":{"name":"h","args":{}},"thoughtSignature":"S3"}""", "STOP",
+        )))
+        val calls = client().stream(req()).toList().filterIsInstance<LlmEvent.ToolCall>()
+        assertEquals(listOf("S1", null, "S3"), calls.map { it.signature })
+    }
+
+    @Test fun signatureOnANonCallPartAttachesToTheNextCall() = runBlocking {
+        server.enqueue(sse(chunk("""{"text":"hm","thoughtSignature":"TS"},""" + fc("f"), "STOP")))
+        val call = client().stream(req()).toList().filterIsInstance<LlmEvent.ToolCall>().single()
+        assertEquals("TS", call.signature)
+    }
+
+    @Test fun signatureIsEchoedOnTheMatchingFunctionCallPart() {
+        val b = sentBody(req(messages = listOf(
+            LlmMessage.User("q"),
+            LlmMessage.Assistant("", listOf(LlmEvent.ToolCall("f_0", "f", "{}", "SIG"), LlmEvent.ToolCall("g_1", "g", "{}"))),
+            LlmMessage.ToolResult("f_0", "f", "r", false),
+        )))
+        val parts = b["contents"]!!.jsonArray[1].jsonObject["parts"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("SIG", parts[0]["thoughtSignature"]!!.jsonPrimitive.content)
+        assertEquals(null, parts[1]["thoughtSignature"])
+        assertTrue(parts[0].containsKey("functionCall"))
+    }
+
     @Test fun parallelFunctionCallsGetDistinctIds() = runBlocking {
         server.enqueue(sse(chunk(fc("f", """{"a":1}""") + "," + fc("f", """{"a":2}""")), chunk(fc("g"), "STOP")))
         val ev = client().stream(req()).toList()
@@ -388,6 +422,19 @@ class GeminiClientTest {
     @Test fun numericEnumBecomesStringEnum() {
         val a = props("""{"type":"object","properties":{"a":{"type":"integer","enum":[1,2]}}}""")["a"]!!.jsonObject
         assertEquals("string", a.str("type")); assertEquals(listOf("1", "2"), a["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun typelessNumericAndBooleanEnumsBecomeStringEnums() {
+        val p = props("""{"type":"object","properties":{"a":{"enum":[1,2]},"b":{"type":"boolean","enum":[true]}}}""")
+        assertEquals("string", p["a"]!!.jsonObject.str("type"))
+        assertEquals(listOf("1", "2"), p["a"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("string", p["b"]!!.jsonObject.str("type"))
+        assertEquals(listOf("true"), p["b"]!!.jsonObject["enum"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+
+    @Test fun arrayWithoutItemsGetsStringItems() {
+        val a = props("""{"type":"object","properties":{"a":{"type":"array"}}}""")["a"]!!.jsonObject
+        assertEquals("string", a["items"]!!.jsonObject.str("type"))
     }
 
     @Test fun topLevelStaysObjectAndEmptyToolStillOmitsParameters() {

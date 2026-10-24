@@ -17,7 +17,11 @@ data class LlmRequest(val model: String, val system: String, val messages: List<
 
 sealed interface LlmEvent {
     data class TextDelta(val text: String) : LlmEvent
-    data class ToolCall(val id: String, val name: String, val argsJson: String) : LlmEvent
+    /**
+     * [signature] is an opaque provider token (Gemini `thoughtSignature`) that must be replayed unchanged with the call
+     * in later requests; other providers ignore it.
+     */
+    data class ToolCall(val id: String, val name: String, val argsJson: String, val signature: String? = null) : LlmEvent
     data class Done(val stopReason: String?) : LlmEvent
 }
 
