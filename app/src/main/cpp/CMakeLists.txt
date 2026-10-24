@@ -111,3 +111,6 @@ find_library(jnigraphics-lib jnigraphics)
 target_link_libraries(mmdchat
     saba_mmd glm spdlog
     ${log-lib} ${gles-lib} ${egl-lib} ${android-lib} ${jnigraphics-lib})
+
+# 16 KB page-size devices (Android 15+): align LOAD segments to 16384 bytes.
+target_link_options(mmdchat PRIVATE -Wl,-z,max-page-size=16384)

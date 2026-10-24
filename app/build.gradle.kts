@@ -5,6 +5,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.devtools.ksp")
 }
+ksp {
+    // Room schema export (committed under app/schemas/) so future migrations can be tested.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
 android {
     namespace = "uk.nordtek.characterchat"
     compileSdk = 34

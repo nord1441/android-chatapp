@@ -6,7 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 // Unreleased: stays at version 1; later tasks append entities/DAOs here.
-@Database(entities = [CharacterEntity::class, SessionEntity::class, MessageEntity::class, McpServerEntity::class, PendingOpEntity::class], version = 1, exportSchema = false)
+@Database(entities = [CharacterEntity::class, SessionEntity::class, MessageEntity::class, McpServerEntity::class, PendingOpEntity::class], version = 1, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun characterDao(): CharacterDao
     abstract fun chatDao(): ChatDao
