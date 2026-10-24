@@ -190,6 +190,30 @@ class ChatEngineTest {
         assertFalse(events.any { it is ChatEvent.Failed })
     }
 
+    @Test fun emptyAnswerAfterToolResultIsRetriedOnceWithTheFinalAnswerPrompt() = runTest {
+        val client = FakeLlmClient(responses = listOf(
+            listOf(call("c1"), done), listOf(done), listOf(text("[emotion:joy]見つけたよ"), done),
+        ))
+        val events = ChatEngine({ client }, FakeToolHost()).run()
+        assertEquals(3, client.requests.size)
+        assertTrue(client.requests[2].system.endsWith(ChatEngine.FINAL_ANSWER_ADDENDUM))
+        assertEquals(ChatEvent.TurnComplete("見つけたよ", Emotion.JOY), events.last())
+    }
+
+    @Test fun stillEmptyAfterTheRetryFallsBackInsteadOfShowingNothing() = runTest {
+        val client = FakeLlmClient(responses = listOf(listOf(call("c1"), done), listOf(done), listOf(done)))
+        val events = ChatEngine({ client }, FakeToolHost()).run()
+        assertEquals(3, client.requests.size)
+        assertEquals(ChatEvent.TurnComplete(ChatEngine.FALLBACK_REPLY, Emotion.TROUBLED), events.last())
+    }
+
+    @Test fun emptyReplyWithoutAnyToolFallsBack() = runTest {
+        val client = FakeLlmClient(responses = listOf(listOf(done)))
+        val events = ChatEngine({ client }, FakeToolHost()).run()
+        assertEquals(1, client.requests.size)
+        assertEquals(ChatEvent.TurnComplete(ChatEngine.FALLBACK_REPLY, Emotion.TROUBLED), events.last())
+    }
+
     @Test fun forcedFinalCallIgnoresToolCallsAndFallsBack() = runTest {
         val client = FakeLlmClient(script = { i -> flow { emit(call("c$i")); emit(done) } })
         val host = FakeToolHost()

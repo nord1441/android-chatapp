@@ -67,8 +67,9 @@ class ChatEngine(
         val turn = TurnState(this)
 
         var toolRounds = 0
+        var emptyAfterTools = false // the model answered a tool result with nothing: ask once more for a text answer
         while (true) {
-            val forced = toolRounds == MAX_TOOL_ROUNDS // final call: tools kept, told to answer in text
+            val forced = toolRounds == MAX_TOOL_ROUNDS || emptyAfterTools // final call: tools kept, told to answer in text
             val tagStream = EmotionTagStream()
             val roundText = StringBuilder()
             val calls = mutableListOf<LlmEvent.ToolCall>()
@@ -86,7 +87,11 @@ class ChatEngine(
                 if (turn.text.isEmpty()) turn.fallback()
                 break
             }
-            if (calls.isEmpty() || offered.isEmpty()) break
+            if (calls.isEmpty() || offered.isEmpty()) {
+                if (turn.text.isEmpty() && toolRounds > 0) { emptyAfterTools = true; continue }
+                if (turn.text.isEmpty()) turn.fallback()
+                break
+            }
             toolRounds++
             messages += LlmMessage.Assistant(roundText.toString(), calls.toList())
             for (call in calls) { // ids may repeat across rounds: results are paired per call, never via a map
@@ -145,12 +150,16 @@ class ChatEngine(
         if (offered.none { it.name == call.name }) return ToolResult("未知のツールです", isError = true)
         if (!isJsonObject(call.argsJson)) return ToolResult("引数が不正です", isError = true)
         return try {
-            tools.call(call.name, call.argsJson)
+            tools.call(call.name, call.argsJson).also { diag("tool ${call.name}: args=${call.argsJson.length}B result=${it.content.length}B error=${it.isError}") }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
             ToolResult("ツールの実行に失敗しました", isError = true) // exception text may carry secrets
         }
+    }
+
+    private fun diag(message: String) {
+        try { android.util.Log.i("ChatEngine", message) } catch (_: Throwable) { }
     }
 
     private fun isJsonObject(s: String): Boolean =
