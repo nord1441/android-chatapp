@@ -248,6 +248,18 @@ class CharacterEditorViewModelTest {
         assertEquals(1, vm.state.value.draft.emotions.getValue(Emotion.SAD).morphs.size)
     }
 
+    @Test fun suggestMorphsFillsOnlyEmptyEmotions() {
+        val vm = newVm()
+        port.morphs = listOf("まばたき", "笑い", "困る")
+        vm.importModel(EmptyTree)
+        vm.addMorph(Emotion.TROUBLED, "mine")
+        vm.suggestMorphs()
+        val e = vm.state.value.draft.emotions
+        assertEquals(listOf("笑い"), e.getValue(Emotion.JOY).morphs.map { it.name })
+        assertEquals(listOf("mine"), e.getValue(Emotion.TROUBLED).morphs.map { it.name })
+        assertNull(e[Emotion.NEUTRAL])
+    }
+
     @Test fun morphNameAndWeightEditing() {
         val vm = newVm()
         vm.addMorph(Emotion.JOY)

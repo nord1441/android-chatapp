@@ -236,6 +236,8 @@
     <string name="editor_morph_limit">1つの感情に設定できるモーフは8個までです</string>
     <string name="editor_morph_name">モーフ名</string>
     <string name="editor_morph_suggest">候補</string>
+    <string name="editor_morph_autofill">モーフ名から自動で当てはめる</string>
+    <string name="editor_morph_autofill_note">モデルのモーフ名から感情ごとの候補を入れます。すでに入力した感情はそのままです。</string>
     <string name="editor_morph_suggest_desc">モデルのモーフ名の候補を表示</string>
     <string name="editor_morph_weight">強さ %1$s</string>
     <string name="editor_morph_remove_desc">モーフ行を削除</string>

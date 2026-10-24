@@ -144,6 +144,7 @@ private fun CharacterEditorScreen(container: AppContainer, id: Long, onClose: ()
             onClearModel = vm::clearModel,
             onPickMotions = { pickMotions.launch(arrayOf("*/*")) },
             onRemoveIdle = vm::removeIdleMotion,
+            onSuggestMorphs = vm::suggestMorphs,
             onAddMorph = { vm.addMorph(it) },
             onMorphName = vm::setMorphName,
             onMorphWeight = vm::setMorphWeight,

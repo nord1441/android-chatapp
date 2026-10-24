@@ -54,6 +54,7 @@ data class CharacterEditorCallbacks(
     val onClearModel: () -> Unit = {},
     val onPickMotions: () -> Unit = {},
     val onRemoveIdle: (String) -> Unit = {},
+    val onSuggestMorphs: () -> Unit = {},
     val onAddMorph: (Emotion) -> Unit = {},
     val onMorphName: (Emotion, Int, String) -> Unit = { _, _, _ -> },
     val onMorphWeight: (Emotion, Int, Float) -> Unit = { _, _, _ -> },
@@ -225,6 +226,12 @@ private fun Form(state: CharacterEditorState, cb: CharacterEditorCallbacks) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionTitle(stringResource(R.string.editor_section_emotion))
+                if (state.morphNames.isNotEmpty()) {
+                    OutlinedButton(onClick = cb.onSuggestMorphs, enabled = !busy, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                        Text(stringResource(R.string.editor_morph_autofill))
+                    }
+                    Text(stringResource(R.string.editor_morph_autofill_note), style = MaterialTheme.typography.bodySmall)
+                }
                 Emotion.entries.forEachIndexed { i, e ->
                     if (i > 0) HorizontalDivider()
                     EmotionSection(e, d.emotions[e] ?: EmotionDraft(), state.morphNames, busy, cb)

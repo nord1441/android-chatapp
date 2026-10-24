@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.Emotion
+import uk.nordtek.characterchat.avatar.EmotionMorphSuggester
 import uk.nordtek.characterchat.character.AssetError
 import uk.nordtek.characterchat.character.AssetImportException
 import uk.nordtek.characterchat.character.Character
@@ -231,6 +232,22 @@ class CharacterEditorViewModel(
         edit {
             val cur = it.emotions[e] ?: EmotionDraft()
             it.copy(emotions = it.emotions + (e to cur.copy(morphs = cur.morphs + MorphRow(key, CharacterInput.sanitizeLine(name, CharacterInput.MORPH_NAME_MAX), 1f))))
+        }
+    }
+
+    /** Fills every emotion that has no morph rows yet from the model's morph names; rows the user made are kept. */
+    fun suggestMorphs() {
+        val suggestions = EmotionMorphSuggester.suggest(_state.value.morphNames)
+        if (suggestions.isEmpty()) return
+        edit { d ->
+            var next = d.emotions
+            for ((e, specs) in suggestions) {
+                val cur = next[e] ?: EmotionDraft()
+                if (cur.morphs.isNotEmpty()) continue
+                val rows = specs.take(CharacterInput.MAX_MORPH_ROWS).map { MorphRow(nextKey++, it.name, it.weight) }
+                next = next + (e to cur.copy(morphs = rows))
+            }
+            d.copy(emotions = next)
         }
     }
 
