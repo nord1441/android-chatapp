@@ -49,6 +49,24 @@ class LlmKeyStoreTest {
         assertEquals("••••", keys.masked(Provider.GEMINI))
     }
 
+    @Test fun keysUnderTwelveCharactersAreFullyMasked() {
+        keys.set(Provider.GEMINI, "abcdefghijk") // 11
+        assertEquals("••••", keys.masked(Provider.GEMINI))
+        keys.set(Provider.GEMINI, "abcdefghijkl") // 12
+        assertEquals("••••ijkl", keys.masked(Provider.GEMINI))
+    }
+
+    @Test fun apiKeysAreWrittenDurably() {
+        val durable = mutableListOf<String>(); val plain = mutableListOf<String>()
+        val rec = object : SecretStore by InMemorySecretStore() {
+            override fun put(key: String, value: String) { plain += key }
+            override fun putDurable(key: String, value: String) { durable += key }
+        }
+        LlmKeyStore(rec).set(Provider.OPENAI, "sk-proj-abcdefgh1234")
+        assertEquals(listOf("llm.key.OPENAI"), durable)
+        assertTrue(plain.isEmpty())
+    }
+
     @Test fun clearRemovesTheKey() {
         keys.set(Provider.GEMINI, "AIzaSyA-1234567890")
         keys.clear(Provider.GEMINI)

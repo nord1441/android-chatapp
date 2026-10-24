@@ -8,7 +8,6 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.IOException
 import java.security.KeyStore
-import java.security.UnrecoverableKeyException
 import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -59,9 +58,7 @@ class EncryptedPrefsSecretStore(private val prefs: SharedPreferences, private va
             drop(key)
         } catch (_: KeyPermanentlyInvalidatedException) {
             drop(key)
-        } catch (_: UnrecoverableKeyException) {
-            drop(key)
-        } catch (_: Exception) { // transient Keystore failure: keep the entry
+        } catch (_: Exception) { // incl. UnrecoverableKeyException: possibly transient Keystore failure, keep the entry
             null
         }
     }
@@ -94,19 +91,55 @@ internal object KeyLock {
     fun <K : Any> getOrCreate(load: () -> K?, create: () -> K): K = locked { load() ?: create() }
 }
 
+/** The Keystore operations [KeystoreSecretCipher] needs; a seam so the recovery policy is unit-testable. */
+internal interface KeystoreKeyAccess {
+    /** The key, or null when the alias does not exist. May throw (UnrecoverableKeyException, KeyStoreException, ...). */
+    fun load(): SecretKey?
+    fun create(): SecretKey
+    fun delete()
+}
+
+internal object AndroidKeystoreKeyAccess : KeystoreKeyAccess {
+    private const val PROVIDER = "AndroidKeyStore"
+    private const val ALIAS = "characterchat.secret.v1"
+
+    private fun store(): KeyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
+
+    override fun load(): SecretKey? {
+        val ks = store()
+        if (!ks.containsAlias(ALIAS)) return null
+        return ks.getKey(ALIAS, null) as? SecretKey
+    }
+
+    override fun create(): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(false)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).apply { init(spec) }.generateKey()
+    }
+
+    override fun delete() { store().deleteEntry(ALIAS) }
+}
+
 /**
  * AES-256-GCM with a non-exportable Android Keystore key (no user authentication, randomized encryption required:
- * the Cipher picks the IV). Blob = 12-byte IV || ciphertext+tag. If the key is permanently invalidated/unrecoverable
- * it is regenerated; old ciphertext then fails to decrypt (the store reports that as "no key stored").
+ * the Cipher picks the IV). Blob = 12-byte IV || ciphertext+tag.
+ *
+ * Recovery policy: the key is REGENERATED (destroying every stored secret) only when it is definitively gone:
+ * [KeyPermanentlyInvalidatedException], or the alias does not exist. An [UnrecoverableKeyException] can be transient
+ * (Keystore daemon hiccup), so it is just propagated: the store keeps its entries and [SecretStore.get] returns null.
  */
-class KeystoreSecretCipher : SecretCipher {
+class KeystoreSecretCipher internal constructor(private val access: KeystoreKeyAccess) : SecretCipher {
+    constructor() : this(AndroidKeystoreKeyAccess)
+
     override fun encrypt(plain: ByteArray, aad: ByteArray): ByteArray {
         val c = Cipher.getInstance(TRANSFORM)
         try {
             c.init(Cipher.ENCRYPT_MODE, key())
         } catch (_: KeyPermanentlyInvalidatedException) {
-            c.init(Cipher.ENCRYPT_MODE, regenerate())
-        } catch (_: UnrecoverableKeyException) {
             c.init(Cipher.ENCRYPT_MODE, regenerate())
         }
         c.updateAAD(aad)
@@ -122,36 +155,19 @@ class KeystoreSecretCipher : SecretCipher {
             c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob.copyOfRange(0, IV_BYTES)))
         } catch (e: KeyPermanentlyInvalidatedException) {
             regenerate(); throw e
-        } catch (e: UnrecoverableKeyException) {
-            regenerate(); throw e
         }
         c.updateAAD(aad)
         return c.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
     }
 
-    private fun key(): SecretKey = KeyLock.getOrCreate(
-        load = { KeyStore.getInstance(PROVIDER).apply { load(null) }.getKey(ALIAS, null) as? SecretKey },
-        create = ::generate,
-    )
+    private fun key(): SecretKey = KeyLock.getOrCreate(load = access::load, create = access::create)
 
     private fun regenerate(): SecretKey = KeyLock.locked {
-        KeyStore.getInstance(PROVIDER).apply { load(null) }.deleteEntry(ALIAS)
-        generate()
-    }
-
-    private fun generate(): SecretKey {
-        val spec = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setUserAuthenticationRequired(false)
-            .build()
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER).apply { init(spec) }.generateKey()
+        access.delete()
+        access.create()
     }
 
     private companion object {
-        const val PROVIDER = "AndroidKeyStore"
-        const val ALIAS = "characterchat.secret.v1"
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
         const val TAG_BITS = 128

@@ -30,12 +30,10 @@
     <string name="avatar_renderer_failed">アバターを表示できませんでした</string>
 
     <string name="nav_back">戻る</string>
-    <string name="nav_coming_soon">準備中</string>
     <string name="sessions_title">会話履歴</string>
     <string name="settings_title">設定</string>
 
     <!-- Settings home -->
-    <string name="settings_group_ai">AI・記憶</string>
     <string name="settings_item_llm">LLM（APIキー・モデル）</string>
     <string name="settings_item_notion">Notion（長期記憶）</string>
     <string name="settings_item_mcp">MCPサーバー</string>
@@ -152,6 +150,7 @@
     <string name="llm_model_save">モデルを保存</string>
     <string name="llm_use">使用する</string>
     <string name="llm_in_use">使用中</string>
+    <string name="llm_model_invalid">モデル名に使えるのは半角英数字と . _ : / - のみ（128文字まで）です</string>
     <string name="llm_need_model">モデルを選んでから「使用する」を押してください</string>
     <string name="llm_sakana_note">ツール呼び出し（記憶の検索）は未確認のため無効です</string>
 

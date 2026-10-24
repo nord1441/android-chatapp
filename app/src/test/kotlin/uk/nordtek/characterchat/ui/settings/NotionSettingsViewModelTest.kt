@@ -61,6 +61,8 @@ private class FakePort : NotionSettingsPort {
         log += "ensure:$databaseId"
         ensureError?.let { throw it }
     }
+    var cachedStatus: DbStatus? = null
+    override suspend fun cachedDatabaseStatus(databaseId: String): DbStatus? { log += "cached:$databaseId"; return cachedStatus }
     override suspend fun retryFailed(): Int { log += "retry"; return retryResult }
 }
 
@@ -91,6 +93,28 @@ class NotionSettingsViewModelTest {
         assertEquals(listOf("save:notion", "login:notion"), port.log)
         assertEquals("https://mcp.notion.com/authorize?x=1", vm.openLogin.first().toString())
         assertFalse(vm.state.value.connecting)
+    }
+
+    @Test fun resumeShowsTheCachedDatabaseStatusWithoutNetwork() = runBlocking {
+        port.db.value = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        port.cachedStatus = DbStatus.UNREADABLE
+        vm.refresh()
+        assertEquals(DbStatus.UNREADABLE, vm.state.value.dbStatus)
+        assertTrue(port.log.contains("cached:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+        assertTrue(port.log.none { it.startsWith("ensure:") }) // no network check
+        port.cachedStatus = DbStatus.READY
+        vm.refresh()
+        assertEquals(DbStatus.READY, vm.state.value.dbStatus)
+        port.cachedStatus = null // unknown: leaves the status alone
+        vm.refresh()
+        assertEquals(DbStatus.READY, vm.state.value.dbStatus)
+    }
+
+    @Test fun withoutADatabaseResumeDoesNotQueryTheStatus() = runBlocking {
+        port.cachedStatus = DbStatus.UNREADABLE
+        vm.refresh()
+        assertEquals(DbStatus.NONE, vm.state.value.dbStatus)
+        assertTrue(port.log.none { it.startsWith("cached:") })
     }
 
     @Test fun secondTapDoesNotCreateADuplicate() = runBlocking {

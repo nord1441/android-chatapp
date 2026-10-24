@@ -95,8 +95,19 @@ class LlmSettingsServiceTest {
         assertEquals(LlmSelection(Provider.GEMINI, "gemini-x"), settings.llmSelection.first())
         assertFalse(service.select(LlmSelection(Provider.GEMINI, "  ")))
         assertFalse(service.select(LlmSelection(Provider.GEMINI, "a\nb")))
-        assertFalse(service.select(LlmSelection(Provider.GEMINI, "x".repeat(201))))
+        assertFalse(service.select(LlmSelection(Provider.GEMINI, "x".repeat(129))))
         assertEquals(LlmSelection(Provider.GEMINI, "gemini-x"), settings.llmSelection.first())
+    }
+
+    @Test fun modelNamesOutsideTheAllowedCharsetAreRejected() = runBlocking {
+        service.select(LlmSelection(Provider.GEMINI, "ok-model"))
+        listOf("my model", "a?b", "a#b", "モデル", "gpt\u3000x", "x".repeat(129), "a b/c", "a%20b", "a;b", "a\\b").forEach {
+            assertFalse("should reject '$it'", service.select(LlmSelection(Provider.OPENAI, it)))
+        }
+        assertEquals(LlmSelection(Provider.GEMINI, "ok-model"), settings.llmSelection.first())
+        listOf("gpt-4o", "models/gemini-2.5-pro", "claude-3.5:beta", "x".repeat(128), "a.b_c-d:e/f").forEach {
+            assertTrue("should accept '$it'", service.select(LlmSelection(Provider.OPENAI, " $it ")))
+        }
     }
 
     @Test fun choicesListConfiguredProvidersWithTheirLastModel() = runBlocking {

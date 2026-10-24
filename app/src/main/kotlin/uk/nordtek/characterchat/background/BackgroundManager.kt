@@ -56,12 +56,13 @@ class BackgroundManager(
         lock.withLock {
             val mime = try { appContext.contentResolver.getType(uri) } catch (_: Exception) { null }
             if (mime != null && !mime.startsWith("image/") && !mime.startsWith("video/")) throw AssetImportException(AssetError.UNSUPPORTED)
-            val type = BackgroundType.fromMimeType(mime)
+            val name = if (mime == null) displayName(uri) else null
+            val type = BackgroundType.resolve(mime, name)
             val limit = if (type == BackgroundType.VIDEO) MAX_VIDEO_BYTES else MAX_IMAGE_BYTES
             val size = declaredSize(uri)
             if (size != null && size > limit) throw AssetImportException(AssetError.TOO_LARGE)
             val path = try {
-                importer.importFile(uri, "backgrounds", "bg-${newToken()}.${extensionFor(mime, type)}", maxBytes = limit,
+                importer.importFile(uri, "backgrounds", "bg-${newToken()}.${extensionFor(mime, type, name)}", maxBytes = limit,
                     checkpoint = { if (job?.isActive == false) throw CancellationException("import cancelled") })
             } catch (t: Throwable) {
                 throw t.toAssetError()
@@ -116,14 +117,27 @@ class BackgroundManager(
         return next
     }
 
-    /** Deletes [path] only when it is a file directly inside `backgrounds/`. */
+    /** Deletes [path] only when it is a file directly inside `backgrounds/` and not the generated `default.png`. */
     private fun deleteOwned(path: String) {
         try {
             val f = File(path).canonicalFile
-            if (f.parentFile == dir.canonicalFile) f.delete()
+            if (f.parentFile == dir.canonicalFile && f.name != DEFAULT_NAME) f.delete()
         } catch (e: Exception) {
             Log.w(TAG, "could not delete the previous background: ${e.javaClass.simpleName}")
         }
+    }
+
+    /** The provider's display name, or the last path segment; only used to guess the type when there is no MIME type. */
+    private fun displayName(uri: Uri): String? {
+        val fromProvider = try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0 && c.moveToFirst() && !c.isNull(i)) c.getString(i) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        return fromProvider ?: uri.lastPathSegment
     }
 
     private fun declaredSize(uri: Uri): Long? = try {
@@ -160,7 +174,7 @@ class BackgroundManager(
         const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
         const val MAX_VIDEO_BYTES = 200L * 1024 * 1024
 
-        internal fun extensionFor(mime: String?, type: BackgroundType): String = when (mime?.lowercase()) {
+        internal fun extensionFor(mime: String?, type: BackgroundType, name: String? = null): String = when (mime?.lowercase()) {
             "image/jpeg", "image/jpg" -> "jpg"
             "image/png" -> "png"
             "image/webp" -> "webp"
@@ -170,7 +184,8 @@ class BackgroundManager(
             "video/webm" -> "webm"
             "video/3gpp" -> "3gp"
             "video/x-matroska" -> "mkv"
-            else -> if (type == BackgroundType.VIDEO) "mp4" else "img"
+            else -> BackgroundType.knownExtension(name)?.takeIf { mime == null }?.let { if (it == "jpeg") "jpg" else it }
+                ?: if (type == BackgroundType.VIDEO) "mp4" else "img"
         }
     }
 }

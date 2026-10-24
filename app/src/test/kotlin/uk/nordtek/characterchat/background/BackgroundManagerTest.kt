@@ -149,11 +149,22 @@ class BackgroundManagerTest {
         assertTrue(File(d.path).length() > 0)
         assertFalse(File(custom.path).exists())
         assertEquals(d, settings.background.first())
-        // idempotent, and picking again later removes the default file
+        // idempotent, and picking again later must NOT delete the default file
         assertEquals(d, mgr.reset())
         val again = mgr.setFromUri(pick("b.png", "image/png"))
-        assertFalse(File(d.path).exists())
+        assertTrue(File(d.path).exists())
         assertNotNull(again)
+    }
+
+    @Test fun mimeLessVideoIsDetectedByFileName() = runBlocking {
+        val v = mgr.setFromUri(pick("clip.MP4", null))
+        assertEquals(BackgroundType.VIDEO, v.type)
+        assertTrue(v.path.endsWith(".mp4"))
+        val i = mgr.setFromUri(pick("pic.png", null))
+        assertEquals(BackgroundType.IMAGE, i.type)
+        assertTrue(i.path.endsWith(".png"))
+        val u = mgr.setFromUri(pick("mystery", null))
+        assertEquals(BackgroundType.IMAGE, u.type)
     }
 
     @Test fun foreignOldPathsAreNeverDeleted() = runBlocking {

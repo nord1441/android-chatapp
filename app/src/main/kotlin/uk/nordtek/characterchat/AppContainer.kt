@@ -67,6 +67,9 @@ import uk.nordtek.characterchat.mcp.SaveResult
 import uk.nordtek.characterchat.mcp.TokenStore
 import uk.nordtek.characterchat.mcp.ToolHost
 import uk.nordtek.characterchat.memory.DatabaseInfoStore
+import uk.nordtek.characterchat.memory.McpNotionWriter
+import uk.nordtek.characterchat.memory.NotionDatabaseInfoProvider
+import uk.nordtek.characterchat.ui.settings.DbStatus
 import uk.nordtek.characterchat.memory.FlushScheduler
 import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.MemoryRecorder
@@ -319,6 +322,16 @@ class AppContainer(
         override suspend fun logout(serverId: String) = logoutMcp(serverId)
         override suspend fun setDatabaseId(id: String?) = setNotionDatabase(id)
         override suspend fun ensureDatabaseProperties(databaseId: String) = notionWriter.ensureDatabaseProperties(databaseId)
+        override suspend fun cachedDatabaseStatus(databaseId: String): DbStatus? {
+            val provider = notionAccess.value?.infoProvider ?: return null
+            return when (provider.lastFailure()) {
+                NotionDatabaseInfoProvider.Failure.UNREADABLE -> DbStatus.UNREADABLE
+                NotionDatabaseInfoProvider.Failure.PERMANENT -> DbStatus.PERMANENT
+                NotionDatabaseInfoProvider.Failure.TRANSIENT -> DbStatus.TRANSIENT
+                null -> provider.cached(databaseId)
+                    ?.takeIf { McpNotionWriter.hasRequiredColumns(it) }?.let { DbStatus.READY }
+            }
+        }
         override suspend fun retryFailed(): Int = retryFailedNotionRecords()
     }
 

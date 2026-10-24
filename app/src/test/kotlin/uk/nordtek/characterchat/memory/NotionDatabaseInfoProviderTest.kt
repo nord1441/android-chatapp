@@ -118,6 +118,34 @@ class NotionDatabaseInfoProviderTest {
         assertTrue(e.message!!, !e.message!!.contains("secret"))
     }
 
+    @Test fun lastFailureKindIsRememberedAndClearedOnSuccess() = runTest {
+        val p = provider()
+        assertNull(p.lastFailure())
+        world.schemaOutput = "garbage"
+        expectFailure(NotionWriteException.Kind.PERMANENT) { p.get(db) }
+        assertEquals(NotionDatabaseInfoProvider.Failure.UNREADABLE, p.lastFailure())
+        world.schemaOutput = NotionSchemaParserTest.SQLITE_COLLECTION
+        p.get(db, forceRefresh = true)
+        assertNull(p.lastFailure())
+        world.override = { _, _ -> ToolResult("Could not find database with ID", true) }
+        expectFailure(NotionWriteException.Kind.PERMANENT) { p.get(db, forceRefresh = true) }
+        assertEquals(NotionDatabaseInfoProvider.Failure.PERMANENT, p.lastFailure())
+        world.override = { _, _ -> ToolResult("ツールの実行に失敗しました", true) }
+        expectFailure(NotionWriteException.Kind.TRANSIENT) { p.get(db, forceRefresh = true) }
+        assertEquals(NotionDatabaseInfoProvider.Failure.TRANSIENT, p.lastFailure())
+        p.invalidate()
+        assertNull(p.lastFailure())
+    }
+
+    @Test fun cachedReadsMemoryThenStoreWithoutNetwork() = runTest {
+        provider().get(db)
+        val fresh = provider()
+        val calls = world.host.calls.size
+        assertEquals(store.saved, fresh.cached(db))
+        assertNull(fresh.cached("zzzz"))
+        assertEquals(calls, world.host.calls.size)
+    }
+
     @Test fun invalidDatabaseIdIsPermanent() = runTest {
         expectFailure(NotionWriteException.Kind.PERMANENT) { provider().get("not an id") }
         assertTrue(world.host.calls.isEmpty())

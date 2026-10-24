@@ -143,6 +143,11 @@ class LlmSettingsContentTest {
         assertEquals(listOf("type:GEMINI:gemini-x"), calls)
     }
 
+    @Test fun invalidModelNameShowsInlineJapaneseError() {
+        show(LlmSettingsState(cards(LlmCardState(Provider.GEMINI, maskedKey = "••••1", modelsUnavailable = true, model = "a b", modelInvalid = true))))
+        rule.onNodeWithTag(SettingsTags.modelInvalid(Provider.GEMINI)).assertExists()
+    }
+
     @Test fun useRadioNeedsAKeyAndCallsBack() {
         show(LlmSettingsState(cards(LlmCardState(Provider.OPENAI, maskedKey = "••••1", model = "m"), LlmCardState(Provider.ANTHROPIC, maskedKey = "••••2", selected = true))))
         rule.onNodeWithText("使用中").assertExists()

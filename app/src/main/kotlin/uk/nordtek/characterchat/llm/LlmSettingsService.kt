@@ -79,15 +79,19 @@ class LlmSettingsService(
         }
     }
 
-    /** Persists the selection; false (nothing saved) when the model name is blank, too long or has control characters. */
+    /** Persists the selection; false (nothing saved) when the model name is not `[A-Za-z0-9._:/-]{1,128}` after trimming. */
     suspend fun select(selection: LlmSelection): Boolean {
         val model = selection.model.trim()
-        if (model.isEmpty() || model.length > MAX_MODEL_LENGTH || model.any { it.isISOControl() }) return false
+        if (!isValidModelName(model)) return false
         settings.setLlmSelection(selection.copy(model = model))
         return true
     }
 
     companion object {
-        const val MAX_MODEL_LENGTH = 200
+        const val MAX_MODEL_LENGTH = 128
+        private val MODEL_NAME = Regex("[A-Za-z0-9._:/-]{1,$MAX_MODEL_LENGTH}")
+
+        /** [model] must already be trimmed. */
+        fun isValidModelName(model: String): Boolean = MODEL_NAME.matches(model)
     }
 }

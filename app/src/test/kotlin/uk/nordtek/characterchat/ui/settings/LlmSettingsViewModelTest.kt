@@ -169,6 +169,16 @@ class LlmSettingsViewModelTest {
         assertFalse(card(Provider.GEMINI).needModel)
     }
 
+    @Test fun aModelNameWithBadCharactersShowsTheInlineErrorAndSavesNothing() = runBlocking {
+        vm.onModelChange(Provider.GEMINI, "my model?")
+        vm.useProvider(Provider.GEMINI)
+        eventually { card(Provider.GEMINI).modelInvalid }
+        assertFalse(card(Provider.GEMINI).needModel)
+        assertNull(settings.llmSelection.first())
+        vm.onModelChange(Provider.GEMINI, "gemini-ok")
+        assertFalse(card(Provider.GEMINI).modelInvalid)
+    }
+
     @Test fun editingTheActiveModelMarksItDirtyAndSavesOnRequest() = runBlocking {
         settings.setLlmSelection(LlmSelection(Provider.ANTHROPIC, "claude-a"))
         eventually { card(Provider.ANTHROPIC).selected }

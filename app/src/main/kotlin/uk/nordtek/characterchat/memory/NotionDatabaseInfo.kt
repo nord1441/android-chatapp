@@ -103,6 +103,31 @@ class NotionDatabaseInfoProvider(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?) = size > MAX_ENTRIES
     }
 
+    /** Why the last discovery failed (kept in memory, cleared by a successful discovery or [invalidate]). */
+    enum class Failure { UNREADABLE, PERMANENT, TRANSIENT }
+
+    @Volatile private var lastFailure: Failure? = null
+
+    /** The last discovery failure, or null when the last discovery succeeded (or none ran). No network. */
+    fun lastFailure(): Failure? = lastFailure
+
+    /**
+     * The cached info for [databaseId] from memory (even if past its ttl) or the persisted store; never touches the
+     * network. Null when nothing is cached.
+     */
+    suspend fun cached(databaseId: String): DatabaseInfo? {
+        val db = NotionIds.normalize(databaseId) ?: return null
+        return entry(db)?.info ?: quietly { store.load(db) }
+    }
+
+    private fun record(e: NotionWriteException) {
+        lastFailure = when {
+            e.kind == NotionWriteException.Kind.PERMANENT && e.message == NotionSchemaParser.UNREADABLE -> Failure.UNREADABLE
+            e.kind == NotionWriteException.Kind.PERMANENT -> Failure.PERMANENT
+            else -> Failure.TRANSIENT
+        }
+    }
+
     private fun entry(db: String): Entry? = synchronized(entries) { entries[db] }
 
     private fun remember(db: String, gen: Long, e: Entry) = synchronized(entries) { if (gen == generation.get()) entries[db] = e }
@@ -122,10 +147,12 @@ class NotionDatabaseInfoProvider(
             val gen = generation.get()
             try {
                 val info = discover(db)
+                lastFailure = null
                 remember(db, gen, Entry(info, clock.instant().plus(ttl.toJavaDuration())))
                 if (isCurrent(db)) quietly { store.save(info) }
                 info
             } catch (e: NotionWriteException) {
+                record(e)
                 if (forceRefresh || e.kind != NotionWriteException.Kind.TRANSIENT) throw e
                 val stale = entry(db)?.info ?: quietly { store.load(db) } ?: throw e
                 remember(db, gen, Entry(stale, clock.instant().plus(STALE_RETRY.toJavaDuration())))
@@ -139,6 +166,7 @@ class NotionDatabaseInfoProvider(
         synchronized(entries) {
             generation.incrementAndGet()
             entries.clear()
+            lastFailure = null
         }
     }
 

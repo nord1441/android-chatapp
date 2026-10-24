@@ -46,7 +46,8 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
      * are durably deleted BEFORE the new configuration is written, so a token can never follow the server to another
      * host. A path-only change keeps the login. Blocks on the encrypted store: call off the main thread.
      */
-    suspend fun save(server: McpServer, bearerToken: String?): SaveResult {
+    suspend fun save(input: McpServer, bearerToken: String?): SaveResult {
+        val server = input.copy(url = input.url.trim()) // store exactly what was validated
         require(ID_REGEX.matches(server.id)) { "サーバーIDは英小文字・数字・ハイフンの1〜32文字にしてください" }
         require(isAllowedUrl(server.url)) { "URLはhttps://で始まる必要があります" }
         require(bearerToken == null || bearerToken.all { it.code in 0x20..0x7e }) { "トークンに使えない文字が含まれています" }

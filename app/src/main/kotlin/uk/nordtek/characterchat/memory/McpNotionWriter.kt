@@ -139,6 +139,9 @@ class McpNotionWriter(
         private val SAFE_STATEMENT = Regex("^($ADD)(; $ADD)*$")
         private val NOTION_URL = Regex("https://(?:[a-z0-9-]+\\.)*notion\\.(?:so|site)/[^\\s\"'<>)\\]}]*", RegexOption.IGNORE_CASE)
 
+        /** True when [info] already has every column the app writes (no schema change needed). */
+        fun hasRequiredColumns(info: DatabaseInfo): Boolean = REQUIRED.all { (name, _) -> name in info.properties }
+
         /** Hard guard for the app's DDL: only `ADD COLUMN` of the three app columns with their types. */
         fun isSafeStatement(s: String): Boolean = SAFE_STATEMENT.matches(s)
 

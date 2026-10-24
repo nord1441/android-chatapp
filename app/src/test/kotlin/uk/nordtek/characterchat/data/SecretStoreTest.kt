@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import javax.crypto.Cipher
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.*
@@ -170,6 +171,53 @@ class SecretStoreTest {
         fail = true
         val s2 = storeWith { throw java.security.KeyStoreException("x") }
         assertNull(s2.get("k")); assertTrue(prefs.contains("k"))
+    }
+
+    @Test fun unrecoverableKeyIsTransientAndKeepsEntry() {
+        val s = storeWith { throw java.security.UnrecoverableKeyException("flaky") }
+        s.put("k", secret)
+        assertNull(s.get("k")); assertTrue(prefs.contains("k"))
+    }
+
+    /** Fake Keystore access recording regeneration. */
+    private class FakeAccess(var onLoad: () -> SecretKey? = { null }) : KeystoreKeyAccess {
+        var created = 0; var deleted = 0
+        val aes = SecretKeySpec(ByteArray(32) { it.toByte() }, "AES")
+        override fun load(): SecretKey? = onLoad()
+        override fun create(): SecretKey { created++; return aes }
+        override fun delete() { deleted++ }
+    }
+
+    @Test fun cipherUnrecoverableKeyPropagatesWithoutRegenerating() {
+        val a = FakeAccess { throw java.security.UnrecoverableKeyException("x") }
+        val c = KeystoreSecretCipher(a)
+        assertThrows(java.security.UnrecoverableKeyException::class.java) { c.encrypt(byteArrayOf(1), byteArrayOf()) }
+        assertThrows(java.security.UnrecoverableKeyException::class.java) { c.decrypt(ByteArray(40), byteArrayOf()) }
+        assertEquals(0, a.created); assertEquals(0, a.deleted)
+    }
+
+    @Test fun cipherPermanentlyInvalidatedKeyIsRegenerated() {
+        var first = true
+        val a = FakeAccess { if (first) { first = false; throw android.security.keystore.KeyPermanentlyInvalidatedException() } else null }
+        val c = KeystoreSecretCipher(a)
+        val blob = c.encrypt("hi".toByteArray(), byteArrayOf(1))
+        assertEquals(1, a.deleted)
+        assertTrue(a.created >= 1)
+        assertEquals("hi", String(c.decrypt(blob, byteArrayOf(1))))
+    }
+
+    @Test fun cipherDecryptWithInvalidatedKeyRegeneratesAndRethrows() {
+        val a = FakeAccess { throw android.security.keystore.KeyPermanentlyInvalidatedException() }
+        val c = KeystoreSecretCipher(a)
+        assertThrows(android.security.keystore.KeyPermanentlyInvalidatedException::class.java) { c.decrypt(ByteArray(40), byteArrayOf()) }
+        assertEquals(1, a.deleted); assertEquals(1, a.created)
+    }
+
+    @Test fun cipherMissingAliasCreatesKey() {
+        val a = FakeAccess { null }
+        val c = KeystoreSecretCipher(a)
+        c.encrypt(byteArrayOf(1), byteArrayOf())
+        assertEquals(1, a.created); assertEquals(0, a.deleted)
     }
 
     @Test fun keyLockCreatesKeyOnceUnderRace() {

@@ -172,7 +172,7 @@ private fun ModelSection(card: LlmCardState, cb: LlmSettingsCallbacks) {
             onValueChange = { cb.onModelChange(p, it) },
             label = { Text(stringResource(R.string.llm_model_input_hint)) },
             singleLine = true,
-            isError = card.needModel,
+            isError = card.needModel || card.modelInvalid,
             modifier = Modifier.fillMaxWidth().testTag(SettingsTags.modelInput(p)),
         )
         if (card.modelsUnavailable) {
@@ -182,6 +182,10 @@ private fun ModelSection(card: LlmCardState, cb: LlmSettingsCallbacks) {
     if (card.needModel) {
         Text(stringResource(R.string.llm_need_model), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    }
+    if (card.modelInvalid) {
+        Text(stringResource(R.string.llm_model_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag(SettingsTags.modelInvalid(p)))
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { cb.onLoadModels(p) }, enabled = card.hasKey && !card.modelsLoading, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
@@ -260,4 +264,5 @@ private fun KeyError.messageRes() = when (this) {
 object SettingsTags {
     const val KEY_INPUT = "settings.keyInput"
     fun modelInput(p: Provider) = "settings.modelInput.${p.name}"
+    fun modelInvalid(p: Provider) = "settings.modelInvalid.${p.name}"
 }

@@ -28,6 +28,12 @@ interface NotionSettingsPort {
     /** Makes sure the database has the app's columns. Throws [uk.nordtek.characterchat.memory.NotionWriteException]. */
     suspend fun ensureDatabaseProperties(databaseId: String)
 
+    /**
+     * The database status derivable WITHOUT network: the last discovery failure kind, else READY when the cached
+     * schema has all of the app's columns; null when unknown. Never throws.
+     */
+    suspend fun cachedDatabaseStatus(databaseId: String): DbStatus?
+
     /** Re-queues failed records and wakes the background flush; returns how many were re-queued. */
     suspend fun retryFailed(): Int
 }

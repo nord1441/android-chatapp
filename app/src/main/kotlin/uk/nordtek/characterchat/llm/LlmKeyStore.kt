@@ -10,7 +10,7 @@ import uk.nordtek.characterchat.data.SecretStore
 /**
  * API keys per provider in the [SecretStore] (the names [ProviderRegistry] reads). Only keys accepted by
  * [ApiKeyValidator] are ever written. The key is never exposed except as [masked]. Calls may block on the
- * encrypted store: call off the main thread. [set] can throw if the Keystore is unavailable.
+ * encrypted store (the key is written durably, so a process kill right after saving cannot lose it): call off the main thread. [set] can throw if the Keystore is unavailable.
  */
 class LlmKeyStore(private val secrets: SecretStore) {
     private val _revision = MutableStateFlow(0)
@@ -29,7 +29,7 @@ class LlmKeyStore(private val secrets: SecretStore) {
     fun set(provider: Provider, raw: String): ApiKeyValidator.Result {
         val result = ApiKeyValidator.validate(raw)
         if (result is ApiKeyValidator.Result.Valid) {
-            secrets.put(ProviderRegistry.secretKey(provider), result.key)
+            secrets.putDurable(ProviderRegistry.secretKey(provider), result.key)
             _revision.update { it + 1 }
         }
         return result
@@ -43,6 +43,6 @@ class LlmKeyStore(private val secrets: SecretStore) {
     private companion object {
         const val MASK = "••••"
         const val SUFFIX = 4
-        const val MIN_LENGTH_FOR_SUFFIX = 8
+        const val MIN_LENGTH_FOR_SUFFIX = 12
     }
 }

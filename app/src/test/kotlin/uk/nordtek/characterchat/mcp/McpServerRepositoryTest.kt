@@ -52,6 +52,12 @@ class McpServerRepositoryTest {
         assertNull(BearerAuthProvider(secrets).authorizationHeader(s(auth = McpAuth.NONE)))
     }
 
+    @Test fun paddedUrlIsStoredTrimmed() = runBlocking {
+        repo.save(s(url = "  https://x.example/mcp \n"), "TOK")
+        assertEquals("https://x.example/mcp", db.mcpServerDao().get("gh")!!.url)
+        assertEquals("https://x.example/mcp", repo.observeAll().first().single().url)
+    }
+
     @Test fun nullTokenKeepsExistingAndNonBearerClearsIt() = runBlocking {
         repo.save(s(), "TOK")
         repo.save(s(), null)

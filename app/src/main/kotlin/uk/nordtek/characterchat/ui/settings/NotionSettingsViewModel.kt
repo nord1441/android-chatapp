@@ -73,7 +73,26 @@ class NotionSettingsViewModel(
 
     /** Re-reads the login state (call when the screen resumes: the OAuth redirect lands in another activity launch). */
     fun refresh() {
-        launch { refreshConnection(port.servers.first()) }
+        launch {
+            refreshConnection(port.servers.first())
+            refreshDatabaseStatus()
+        }
+    }
+
+    /**
+     * Re-reads the database status from the app's cache (no network): shows the last discovery failure (e.g. UNREADABLE)
+     * persistently and READY when the cached schema is complete. Never overrides an in-progress check.
+     */
+    private suspend fun refreshDatabaseStatus() {
+        val id = port.databaseId.first()?.takeIf(String::isNotBlank) ?: return
+        val status = try {
+            port.cachedDatabaseStatus(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return
+        _state.update { if (it.dbStatus == DbStatus.CHECKING) it else it.copy(dbStatus = status) }
     }
 
     private suspend fun refreshConnection(servers: List<McpServer>) {

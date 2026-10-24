@@ -46,6 +46,8 @@ data class LlmCardState(
     val selected: Boolean = false,
     /** 「使用する」 was pressed without a model. */
     val needModel: Boolean = false,
+    /** The typed model name contains characters outside `[A-Za-z0-9._:/-]` (or is too long). */
+    val modelInvalid: Boolean = false,
     /** Tool calls (memory search) are disabled for this provider; driven by SAKANA_CAPABILITIES.tools. */
     val toolsDisabledNote: Boolean = false,
 ) {
@@ -186,13 +188,13 @@ class LlmSettingsViewModel(
     /** Typing: only the draft changes (saved by [saveModel] / [useProvider]). */
     fun onModelChange(p: Provider, text: String) {
         drafts = drafts + (p to text)
-        updateCard(p) { it.copy(needModel = false) }
+        updateCard(p) { it.copy(needModel = false, modelInvalid = false) }
     }
 
     /** Picking from the list: persisted at once when [p] is the active provider. */
     fun onModelPicked(p: Provider, model: String) {
         drafts = drafts + (p to model)
-        updateCard(p) { it.copy(needModel = false) }
+        updateCard(p) { it.copy(needModel = false, modelInvalid = false) }
         if (selection?.provider == p) saveModel(p)
     }
 
@@ -212,9 +214,9 @@ class LlmSettingsViewModel(
                 selection = LlmSelection(p, model) // optimistic: the settings stream confirms it a moment later
                 remembered = remembered + (p to model)
                 drafts = drafts - p
-                updateCard(p) { it.copy(needModel = false) }
+                updateCard(p) { it.copy(needModel = false, modelInvalid = false) }
             } else {
-                updateCard(p) { it.copy(needModel = true) }
+                updateCard(p) { it.copy(needModel = false, modelInvalid = true) }
             }
         }
     }

@@ -422,7 +422,7 @@ class ChatViewModel(
 
     fun deleteSession(id: Long) {
         if (session.value == id) resetConversation()
-        launch { runCatchingNonCancel { chats.deleteLocal(id) } }
+        inAppScope { chats.deleteLocal(id) } // survives a quick screen exit (not viewModelScope)
     }
 
     private fun persistCharacter(id: Long) = inAppScope { deps.settings.setSelectedCharacterId(id) }
