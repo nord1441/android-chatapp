@@ -144,6 +144,11 @@ class AvatarRenderThread(
 
             val s = startState
             guarded("initial background") { doSetBackground(s.backgroundPath, s.backgroundType) }
+            // Big PMX textures take seconds to decode: show the background first instead of a black surface.
+            guarded("first frame") {
+                NativeRenderer.nativeRenderFrame(handle, 0.0)
+                EGL14.eglSwapBuffers(display, eglSurface)
+            }
             guarded("initial assets") { doLoadAssets(s.modelPath, s.idleVmds) }
             guarded("initial transform") {
                 NativeRenderer.nativeSetTransform(handle, s.x, s.y, s.scale, s.rotYDeg, 0f, 0f)

@@ -124,6 +124,7 @@ class NotionDatabaseInfoProvider(
     }
 
     private fun record(db: String, e: NotionWriteException) {
+        android.util.Log.w("NotionDbInfo", "discovery failed (${e.kind}): ${e.message}")
         failures[db] = when {
             e.kind == NotionWriteException.Kind.PERMANENT && e.message == NotionSchemaParser.UNREADABLE -> Failure.UNREADABLE
             e.kind == NotionWriteException.Kind.PERMANENT -> Failure.PERMANENT

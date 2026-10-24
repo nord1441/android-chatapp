@@ -21,6 +21,7 @@ class NotionIdsTest {
             "https://www.notion.so/Some-Long-Title-Words-$id",
             "https://www.notion.so/$id",
             "https://notion.so/$id",
+            "https://app.notion.com/p/$id?v=0123456789abcdef0123456789abcdef",
             "https://www.notion.so/workspace/Title-$id",
             "https://www.notion.so/workspace/Title-$id/",
             "https://xyz.notion.site/Page-Title-$id",

@@ -47,7 +47,10 @@ internal object NotionToolCall {
         } catch (e: Throwable) {
             throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "通信に失敗しました（${e::class.simpleName}）")
         }
-        if (result.isError) throw failureOf(result.content, result.denial)
+        if (result.isError) {
+            android.util.Log.w("NotionToolCall", "$name failed: ${result.content.take(700)}")
+            throw failureOf(result.content, result.denial)
+        }
         return result.content
     }
 
