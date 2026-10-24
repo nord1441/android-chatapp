@@ -34,9 +34,9 @@ class FadeProfile(val stops: List<FadeStop>) {
     }
 
     companion object {
-        /** Layout B: top fully transparent, ~25% -> 25%, ~55% -> 70%, ~80% -> opaque. */
+        /** Layout B: the overlay spans the bottom ~2/3 of the screen; fully transparent at its top (the face area), opaque from its 25% down, i.e. the lower half of the screen is not faded. */
         val DEFAULT = FadeProfile(
-            listOf(FadeStop(0f, 0f), FadeStop(0.25f, 0.25f), FadeStop(0.55f, 0.70f), FadeStop(0.80f, 1f), FadeStop(1f, 1f)),
+            listOf(FadeStop(0f, 0f), FadeStop(0.10f, 0.30f), FadeStop(0.25f, 1f), FadeStop(1f, 1f)),
         )
     }
 }

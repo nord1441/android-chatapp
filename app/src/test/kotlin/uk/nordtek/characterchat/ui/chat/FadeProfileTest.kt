@@ -13,15 +13,14 @@ class FadeProfileTest {
     }
 
     @Test fun valuesAtStops() {
-        assertEquals(0.25f, p.alphaAt(0.25f), 1e-6f)
-        assertEquals(0.70f, p.alphaAt(0.55f), 1e-6f)
-        assertEquals(1f, p.alphaAt(0.80f), 1e-6f)
+        assertEquals(0.30f, p.alphaAt(0.10f), 1e-6f)
+        assertEquals(1f, p.alphaAt(0.25f), 1e-6f)
+        assertEquals(1f, p.alphaAt(0.60f), 1e-6f)
     }
 
     @Test fun interpolatesLinearly() {
-        assertEquals(0.125f, p.alphaAt(0.125f), 1e-6f)
-        assertEquals(0.475f, p.alphaAt(0.40f), 1e-6f)
-        assertEquals(0.85f, p.alphaAt(0.675f), 1e-6f)
+        assertEquals(0.15f, p.alphaAt(0.05f), 1e-6f)
+        assertEquals(0.65f, p.alphaAt(0.175f), 1e-6f)
     }
 
     @Test fun clampsOutOfRange() {
@@ -49,8 +48,8 @@ class FadeProfileTest {
     }
 
     @Test fun blendTowardOpaque() {
-        assertEquals(p.alphaAt(0.25f), p.alphaAt(0.25f, opaque = 0f), 1e-6f)
+        assertEquals(p.alphaAt(0.1f), p.alphaAt(0.1f, opaque = 0f), 1e-6f)
         assertEquals(1f, p.alphaAt(0f, opaque = 1f), 1e-6f)
-        assertEquals(0.625f, p.alphaAt(0.25f, opaque = 0.5f), 1e-6f)
+        assertEquals(0.65f, p.alphaAt(0.1f, opaque = 0.5f), 1e-6f)
     }
 }

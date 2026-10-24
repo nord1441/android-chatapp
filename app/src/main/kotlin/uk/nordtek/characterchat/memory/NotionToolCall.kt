@@ -48,10 +48,15 @@ internal object NotionToolCall {
             throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "通信に失敗しました（${e::class.simpleName}）")
         }
         if (result.isError) {
-            android.util.Log.w("NotionToolCall", "$name failed: ${result.content.take(700)}")
+            logFailure("$name failed: ${result.content.take(300)}")
             throw failureOf(result.content, result.denial)
         }
         return result.content
+    }
+
+    /** Diagnostic only; a no-op where android.util.Log is unavailable (JVM unit tests). */
+    private fun logFailure(message: String) {
+        try { android.util.Log.w("NotionToolCall", message) } catch (_: Throwable) { }
     }
 
     /** [denial] is the policy host's reason code; the kind of a policy denial depends on it, never on the text. */

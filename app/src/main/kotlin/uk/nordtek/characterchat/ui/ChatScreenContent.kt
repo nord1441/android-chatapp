@@ -91,7 +91,7 @@ data class ChatCallbacks(
     val onReport: (Long) -> Unit = {},
 )
 
-private const val NORMAL_HEIGHT_FRACTION = 0.4f
+private const val NORMAL_HEIGHT_FRACTION = 0.67f
 private const val SCRIM_ALPHA = 0.55f
 
 /**
@@ -308,7 +308,7 @@ private fun NoCharacterHint(modifier: Modifier = Modifier) {
 // ---- history -----------------------------------------------------------------------------------------------
 
 /**
- * Newest message at the bottom (reverseLayout). In NORMAL mode the list takes ~40% of the area and a vertical
+ * Newest message at the bottom (reverseLayout). In NORMAL mode the list takes ~2/3 of the area and a vertical
  * gradient mask (DstIn on an offscreen layer) makes older messages progressively transparent; [reading] (0..1)
  * widens it to the full area and relaxes the mask to opaque.
  */
