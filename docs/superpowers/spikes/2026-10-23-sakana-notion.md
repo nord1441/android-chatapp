@@ -134,3 +134,7 @@ www-authenticate: Bearer realm="OAuth", resource_metadata="https://mcp.notion.co
 - 戻り先URI: `uk.nordtek.characterchat://oauth`（登録 URI と認可リクエストの `redirect_uri` は完全一致させる）。
 - 認可応答に `iss` パラメータが付く（RFC 9207）。検証してもよい。
 - refresh_token grant は登録・サポートされている。
+
+## 追記 2026-10-24: 実機での確認結果（ユーザー端末のSakanaキー、アプリ経由）
+- `sakana-namazu` + tools: Notion の検索ツール呼び出し（notion-search）が往復し、結果を踏まえた回答が返った → **tools=true**。`SAKANA_CAPABILITIES` を `streaming=true, tools=true` に変更。
+- ストリーミング表示も実機で動作を確認。`fugu` は未確認。

@@ -6,11 +6,11 @@ import uk.nordtek.characterchat.data.Provider
 import uk.nordtek.characterchat.data.SecretStore
 
 /**
- * Sakana capabilities. UNVERIFIED default (needs a user API key): streaming=true, tools=false.
+ * Sakana capabilities. Verified on a device (sakana-namazu, 2026-10-24): streaming=true, tools=true (a Notion search tool call round-tripped).
  * See docs/superpowers/spikes/2026-10-23-sakana-notion.md and docs/superpowers/manual-checks.md.
  * Change ONLY here after the manual check (and update the pinning test in ProviderRegistryTest).
  */
-internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = false)
+internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = true)
 
 class ProviderRegistry(private val secrets: SecretStore, private val http: OkHttpClient) {
     /** Returns null when no (non-blank) API key is stored for the provider. */

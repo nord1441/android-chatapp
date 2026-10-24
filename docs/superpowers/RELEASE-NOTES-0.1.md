@@ -27,7 +27,7 @@ Deferred (NOT done, needs a device/accounts): everything in `docs/superpowers/ma
 
 ## Known limitations
 
-- Sakana tool calling unverified (disabled); Notion `notion-fetch` / `create-pages` / `search` output formats unverified (parsers fail closed: memory may not work until checked).
+- Sakana tool calling verified on a device with `sakana-namazu` only (`fugu` not checked); Notion `notion-fetch` / `create-pages` / `search` output formats unverified (parsers fail closed: memory may not work until checked).
 - Plain Markdown links in LLM-written Notion text remain a possible data-exfiltration vector (auto-fetching constructs are rejected).
 - `update_content` is disabled; only `update_properties` and `insert_content` are allowed.
 - Not addressed: UNREADABLE as a BLOCKED state (it is a permanent failure with banner + retry), the 6 h cached property deny-list (allow-list would be stricter), relation-column LLM writes beyond the type deny-list, SSE multi-line `data:` / mid-stream error events, queued ops fail permanently when the database setting is cleared, SELECT values containing commas, tool descriptions are not narrowed to the allowed use, `surfaceDestroyed` join is unbounded, background sweep asymmetry.

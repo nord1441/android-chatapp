@@ -35,9 +35,9 @@ class ProviderRegistryTest {
     }
 
     @Test fun sakanaCapabilitiesMatchSpikeRecord() {
-        // docs/superpowers/spikes/2026-10-23-sakana-notion.md: "streaming=true, tools=false" (UNVERIFIED default).
+        // Verified on a device (2026-10-24, sakana-namazu): a Notion search tool call round-tripped, so tools=true.
         // If you flip SAKANA_CAPABILITIES after the manual check, update this test and the spike doc together.
-        assertEquals(LlmCapabilities(streaming = true, tools = false), SAKANA_CAPABILITIES)
+        assertEquals(LlmCapabilities(streaming = true, tools = true), SAKANA_CAPABILITIES)
     }
 
     @Test fun anthropic() {
