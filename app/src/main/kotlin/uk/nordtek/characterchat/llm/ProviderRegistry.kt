@@ -6,7 +6,7 @@ import uk.nordtek.characterchat.data.Provider
 import uk.nordtek.characterchat.data.SecretStore
 
 /**
- * Sakana capabilities. Verified on a device (sakana-namazu, 2026-10-24): streaming=true, tools=true (a Notion search tool call round-tripped).
+ * Sakana capabilities. Verified on a device (sakana-namazu and fugu, 2026-10-24): streaming=true, tools=true (a Notion search tool call round-tripped).
  * See docs/superpowers/spikes/2026-10-23-sakana-notion.md and docs/superpowers/manual-checks.md.
  * Change ONLY here after the manual check (and update the pinning test in ProviderRegistryTest).
  */

@@ -86,7 +86,7 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 
 ## 既知の制限（0.1）
 
-- Sakana のツール呼び出し（記憶の検索）は `sakana-namazu` で実機確認済みです（`fugu` は未確認）。
+- Sakana のツール呼び出し（記憶の検索）は `sakana-namazu` と `fugu` の両方で実機確認済みです。
 - **Notion の応答形式（notion-fetch / create-pages / search）は実際のNotionでの検証が未実施**です。形式が想定と違うと、安全側に倒れて記録や閲覧が拒否されます。出荷前の最優先確認項目です。
 - **本文中の通常のリンクは情報漏えい経路になり得ます**: 要約にはリンクが書けるため、悪意ある内容でLLMが外部URLを含むリンクを書く可能性が理論上あります。画像・埋め込み・メンションなどの自動取得されるものは拒否しています。
 - 本文の部分置換（`update_content`）は無効にしています（挿入 `insert_content` とプロパティ更新のみ）。

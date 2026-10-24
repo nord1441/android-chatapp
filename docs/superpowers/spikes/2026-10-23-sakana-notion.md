@@ -137,4 +137,4 @@ www-authenticate: Bearer realm="OAuth", resource_metadata="https://mcp.notion.co
 
 ## 追記 2026-10-24: 実機での確認結果（ユーザー端末のSakanaキー、アプリ経由）
 - `sakana-namazu` + tools: Notion の検索ツール呼び出し（notion-search）が往復し、結果を踏まえた回答が返った → **tools=true**。`SAKANA_CAPABILITIES` を `streaming=true, tools=true` に変更。
-- ストリーミング表示も実機で動作を確認。`fugu` は未確認。
+- ストリーミング表示も実機で動作を確認。`fugu` でも同様に Notion 検索のツール呼び出しが往復し、回答が返った（tools=true）。
