@@ -132,7 +132,7 @@ class McpServerRepositoryTest {
     }
 
     @Test fun idValidation() {
-        for (id in listOf("", "A", "a_b", "a b", "x".repeat(33), "a__b")) rejects { repo.save(s(id = id), null) }
+        for (id in listOf("", "A", "a_b", "a b", "x".repeat(33), "a__b", "1a", "-a", "9")) rejects { repo.save(s(id = id), null) }
     }
 
     @Test fun tokenWithControlCharsRejected() {

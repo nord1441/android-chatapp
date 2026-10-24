@@ -48,7 +48,7 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
      */
     suspend fun save(input: McpServer, bearerToken: String?): SaveResult {
         val server = input.copy(url = input.url.trim()) // store exactly what was validated
-        require(ID_REGEX.matches(server.id)) { "サーバーIDは英小文字・数字・ハイフンの1〜32文字にしてください" }
+        require(ID_REGEX.matches(server.id)) { "サーバーIDは英小文字で始まる英小文字・数字・ハイフンの1〜32文字にしてください" }
         require(isAllowedUrl(server.url)) { "URLはhttps://で始まる必要があります" }
         require(bearerToken == null || bearerToken.all { it.code in 0x20..0x7e }) { "トークンに使えない文字が含まれています" }
         val origin = requireNotNull(McpOrigin.of(server.url)) { "URLはhttps://で始まる必要があります" }
@@ -109,7 +109,7 @@ class McpServerRepository(private val dao: McpServerDao, private val secrets: Se
     )
 
     companion object {
-        private val ID_REGEX = Regex("[a-z0-9-]{1,32}")
+        private val ID_REGEX = Regex("[a-z][a-z0-9-]{0,31}") // leading letter: Gemini function names must start with a letter or underscore
         private val DEV_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
         private val json = Json
         private val listSer = ListSerializer(String.serializer())

@@ -4,10 +4,10 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Generates the immutable MCP server id from the display name. The result always matches `[a-z0-9-]{1,32}`
+ * Generates the immutable MCP server id from the display name. The result always matches `[a-z][a-z0-9-]{0,31}`
  * (the repository's id rule): compatibility-decomposed (full-width letters become ASCII, accents drop), lower-cased,
  * every other character (Japanese, emoji, punctuation, whitespace) becomes a hyphen, hyphens collapse and are trimmed.
- * Empty results fall back to [FALLBACK]. Collisions with [taken] get `-2`, `-3`, ... within the 32-character limit.
+ * A result starting with a digit gets the prefix `s-` (the id must start with a letter). Empty results fall back to [FALLBACK]. Collisions with [taken] get `-2`, `-3`, ... within the 32-character limit.
  */
 object McpServerSlug {
     const val FALLBACK = "server"
@@ -35,7 +35,8 @@ object McpServerSlug {
             else if (ch.category == CharCategory.NON_SPACING_MARK) continue // accent left over from NFKD
             else if (sb.isNotEmpty() && sb.last() != '-') sb.append('-')
         }
-        val slug = sb.toString().trim('-').take(MAX_LENGTH).trimEnd('-')
+        val slug = sb.toString().trim('-').let { if (it.firstOrNull()?.isDigit() == true) "s-$it" else it }
+            .take(MAX_LENGTH).trimEnd('-')
         return slug.ifEmpty { FALLBACK }
     }
 

@@ -49,7 +49,7 @@ class PolicyToolHost(
         if (name.startsWith(prefix, ignoreCase = true)) name.substring(prefix.length) else null
 
     private companion object {
-        val SERVER_ID = Regex("[a-zA-Z0-9_-]{1,40}")
+        val SERVER_ID = Regex("[a-zA-Z_][a-zA-Z0-9_-]{0,39}")
         const val GENERIC = NotionScopePolicy.GENERIC_REASON
     }
 }

@@ -21,7 +21,7 @@ import uk.nordtek.characterchat.mcp.ToolResult
  * Not covered (cannot be detected by URL): a self-hosted proxy on an unrelated host that relays to Notion.
  */
 object NotionServers {
-    private val POLICY_ID = Regex("[a-zA-Z0-9_-]{1,40}") // PolicyToolHost's accepted ids
+    private val POLICY_ID = Regex("[a-zA-Z_][a-zA-Z0-9_-]{0,39}") // PolicyToolHost's accepted ids (leading letter/underscore, like the MCP id rule)
 
     fun isNotionLike(url: String): Boolean {
         val s = url.trim()

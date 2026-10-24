@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class McpServerSlugTest {
-    private val regex = Regex("[a-z0-9-]{1,32}")
+    private val regex = Regex("[a-z][a-z0-9-]{0,31}")
 
     @Test fun table() {
         val cases = listOf(
@@ -24,6 +24,9 @@ class McpServerSlugTest {
             "a--b" to "a-b",
             "-lead and trail-" to "lead-and-trail",
             "😀 emoji 😀" to "emoji",
+            "123 api" to "s-123-api",
+            "7" to "s-7",
+            "２４時間" to "s-24",
         )
         for ((name, want) in cases) assertEquals("name=$name", want, McpServerSlug.generate(name, emptySet()))
     }
