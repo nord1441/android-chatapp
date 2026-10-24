@@ -246,7 +246,11 @@ private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?
         statusText(state.toolStatus)?.let { ToolStatusChip(it) }
         state.error?.let { ErrorBanner(it, cb.onRetry, cb.onOpenSettings) }
         avatarNotice?.let {
-            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                contentColor = MaterialTheme.colorScheme.onSurface, // a translucent colour has no automatic content colour
+            ) {
                 Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -258,6 +262,7 @@ private fun ToolStatusChip(label: String) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Text(
@@ -300,7 +305,12 @@ private fun ErrorBanner(error: ChatError, onRetry: () -> Unit, onOpenSettings: (
 
 @Composable
 private fun NoCharacterHint(modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.padding(24.dp), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)) {
+    Surface(
+        modifier = modifier.padding(24.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Text(stringResource(R.string.chat_no_character), Modifier.padding(16.dp), style = MaterialTheme.typography.bodyLarge)
     }
 }
