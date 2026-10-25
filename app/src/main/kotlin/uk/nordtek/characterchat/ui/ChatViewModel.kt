@@ -139,6 +139,7 @@ class ChatViewModel(
     private val session = MutableStateFlow<Long?>(null)
     private var skipGapOnce = false
     private var turnJob: Job? = null
+    private var activeTurn: Turn? = null // the turn the screen follows; a turn left behind by a session switch is detached
     private var revertJob: Job? = null
     private var retryTurn: Turn? = null
     private var controller: AvatarController? = null
@@ -297,11 +298,16 @@ class ChatViewModel(
     private suspend fun runTurn(turn: Turn, sel: LlmSelection) {
         val engine = deps.engineFactory({ deps.clientFor(sel) }, deps.tools, deps.notionDatabaseId)
         var terminal: ChatEvent? = null
+        activeTurn = turn
         try {
             // A turn that never ends would leave `busy` set and swallow every later send: give up after TURN_TIMEOUT_MS.
             withTimeoutOrNull(TURN_TIMEOUT_MS) {
                 engine.send(turn.character, turn.history, turn.text, sel.model).flowOn(deps.ioDispatcher).collect { ev ->
                     if (terminal != null) return@collect // the contract says terminal is last; ignore anything after
+                    if (activeTurn !== turn) { // detached by a session switch: keep running, but leave the screen alone
+                        if (ev is ChatEvent.TurnComplete || ev is ChatEvent.Failed) terminal = ev
+                        return@collect
+                    }
                     when (ev) {
                         is ChatEvent.EmotionDetected -> showEmotion(turn.character, ev.emotion)
                         is ChatEvent.Text -> _state.update { it.copy(streamingText = it.streamingText + ev.delta) }
@@ -319,9 +325,10 @@ class ChatViewModel(
         }
         when (val t = terminal) {
             is ChatEvent.TurnComplete -> complete(turn, sel, t)
-            is ChatEvent.Failed -> fail(turn, ChatError(t.error.kind, t.error.message ?: INTERRUPTED, true))
-            else -> fail(turn, ChatError(null, INTERRUPTED, true))
+            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, ChatError(t.error.kind, t.error.message ?: INTERRUPTED, true))
+            else -> if (activeTurn === turn) fail(turn, ChatError(null, INTERRUPTED, true))
         }
+        if (activeTurn === turn) activeTurn = null
     }
 
     private suspend fun complete(turn: Turn, sel: LlmSelection, ev: ChatEvent.TurnComplete) {
@@ -337,6 +344,10 @@ class ChatViewModel(
         } catch (_: Exception) {
             null
         }
+        if (activeTurn !== turn) { // switched away meanwhile: the reply is saved in its own session, the screen is not touched
+            if (row != null && reply.isNotBlank()) recordMemory(row, turn, label, reply, now)
+            return
+        }
         _state.update { it.copy(busy = false, streamingText = "", toolStatus = null, error = null) }
         if (row == null) { // deleted meanwhile: nothing was stored, so do not keep showing / animating it
             if (session.value == turn.sessionId) {
@@ -347,19 +358,21 @@ class ChatViewModel(
             cancelRevert()
             return
         }
-        if (reply.isNotBlank()) {
-            val name = turn.character.displayName
-            deps.appScope.launch { // never viewModelScope: must survive rotation; never awaited by the chat
-                try {
-                    deps.recorder.onTurnComplete(row, name, label, turn.text, reply, now)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    // best effort by contract
-                }
+        if (reply.isNotBlank()) recordMemory(row, turn, label, reply, now)
+        scheduleRevert(turn.character)
+    }
+
+    private fun recordMemory(row: SessionRow, turn: Turn, label: String, reply: String, now: Instant) {
+        val name = turn.character.displayName
+        deps.appScope.launch { // never viewModelScope: must survive rotation; never awaited by the chat
+            try {
+                deps.recorder.onTurnComplete(row, name, label, turn.text, reply, now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // best effort by contract
             }
         }
-        scheduleRevert(turn.character)
     }
 
     private fun fail(turn: Turn?, error: ChatError) {
@@ -371,7 +384,8 @@ class ChatViewModel(
     // ---- sessions / switching ------------------------------------------------------------------------------
 
     private fun resetConversation() {
-        turnJob?.cancel()
+        if (activeTurn != null) activeTurn = null // a turn in flight finishes in the background and is saved to its session
+        else turnJob?.cancel() // not started yet: nothing to keep
         turnJob = null
         neutralNow()
         retryTurn = null
