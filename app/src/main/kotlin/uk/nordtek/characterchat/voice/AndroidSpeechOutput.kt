@@ -31,7 +31,7 @@ class AndroidSpeechOutput(context: Context) : SpeechOutput {
     private val ready = CompletableDeferred<Boolean>()
     private var tts: TextToSpeech? = null
     private var batch = 0
-    private var pendingDone: (() -> Unit)? = null
+    private var pendingDone: ((Boolean) -> Unit)? = null
 
     init {
         tts = TextToSpeech(context.applicationContext) { status ->
@@ -46,16 +46,17 @@ class AndroidSpeechOutput(context: Context) : SpeechOutput {
     /** True when the engine started and has a Japanese voice. */
     suspend fun awaitReady(): Boolean = ready.await()
 
-    override fun speak(text: String, onDone: () -> Unit) {
+    override fun speak(text: String, onDone: (Boolean) -> Unit) {
         val engine = tts
         val chunks = splitForSpeech(text, minOf(TextToSpeech.getMaxSpeechInputLength(), 1000))
-        if (engine == null || chunks.isEmpty()) { onDone(); return }
+        if (engine == null) { onDone(false); return }
+        if (chunks.isEmpty()) { onDone(true); return }
         val id = ++batch
         pendingDone = onDone
         chunks.forEachIndexed { i, chunk ->
             val last = i == chunks.lastIndex
             val result = engine.speak(chunk, TextToSpeech.QUEUE_ADD, Bundle(), "v$id-${if (last) "last" else i}")
-            if (result != TextToSpeech.SUCCESS) { finish(id); return }
+            if (result != TextToSpeech.SUCCESS) { finish(id, false); return }
         }
     }
 
@@ -70,23 +71,23 @@ class AndroidSpeechOutput(context: Context) : SpeechOutput {
         tts = null
     }
 
-    private fun finish(id: Int) {
+    private fun finish(id: Int, ok: Boolean) {
         if (id != batch) return
         val done = pendingDone ?: return
         pendingDone = null
         tts?.stop()
-        done()
+        done(ok)
     }
 
     private val listener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) = Unit
-        override fun onDone(utteranceId: String?) { if (utteranceId?.endsWith("-last") == true) post(utteranceId) }
-        @Deprecated("Deprecated in Java") override fun onError(utteranceId: String?) { post(utteranceId) }
-        override fun onError(utteranceId: String?, errorCode: Int) { post(utteranceId) }
+        override fun onDone(utteranceId: String?) { if (utteranceId?.endsWith("-last") == true) post(utteranceId, true) }
+        @Deprecated("Deprecated in Java") override fun onError(utteranceId: String?) { post(utteranceId, false) }
+        override fun onError(utteranceId: String?, errorCode: Int) { post(utteranceId, false) }
 
-        private fun post(utteranceId: String?) {
+        private fun post(utteranceId: String?, ok: Boolean) {
             val id = utteranceId?.removePrefix("v")?.substringBefore('-')?.toIntOrNull() ?: return
-            main.post { finish(id) }
+            main.post { finish(id, ok) }
         }
     }
 }

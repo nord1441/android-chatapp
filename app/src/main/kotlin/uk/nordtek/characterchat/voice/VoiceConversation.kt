@@ -19,9 +19,9 @@ interface SpeechInput {
     fun stop()
 }
 
-/** [onDone] is called once when the text has been spoken (also when speaking failed). */
+/** [onDone] is called once when speaking ended: true = spoken, false = it failed. Not called after [stop]. */
 interface SpeechOutput {
-    fun speak(text: String, onDone: () -> Unit)
+    fun speak(text: String, onDone: (success: Boolean) -> Unit)
     fun stop()
 }
 
@@ -120,7 +120,9 @@ class VoiceConversation(
             VoiceReply.Failed -> end(VoiceEnd.ERROR)
             is VoiceReply.Reply -> if (reply.text.isBlank()) listen() else {
                 state = State.SPEAKING
-                output.speak(reply.text) { if (state == State.SPEAKING) listen() }
+                output.speak(reply.text) { ok ->
+                    if (state == State.SPEAKING) { if (ok) listen() else end(VoiceEnd.ERROR) }
+                }
             }
         }
     }

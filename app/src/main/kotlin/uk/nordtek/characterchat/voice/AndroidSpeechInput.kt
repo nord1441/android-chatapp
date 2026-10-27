@@ -2,7 +2,6 @@ package uk.nordtek.characterchat.voice
 
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,14 +13,11 @@ import android.speech.SpeechRecognizer
 class AndroidSpeechInput(private val context: Context) : SpeechInput {
     companion object {
         private const val RESTART_DELAY_MS = 300L
-        private val BEEP_STREAMS = intArrayOf(AudioManager.STREAM_NOTIFICATION, AudioManager.STREAM_SYSTEM)
 
         fun isAvailable(context: Context): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val mutedByUs = mutableListOf<Int>()
     private var recognizer: SpeechRecognizer? = null
     private var callback: ((SpeechEvent) -> Unit)? = null
     private var active = false
@@ -36,7 +32,6 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     override fun start(onEvent: (SpeechEvent) -> Unit) {
         callback = onEvent
         active = true
-        muteBeeps()
         listen()
     }
 
@@ -46,7 +41,6 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
         main.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         recognizer = null
-        unmuteBeeps()
     }
 
     private fun listen() {
@@ -61,6 +55,7 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
     /** Schedules the next listen first, then reports [event]; the receiver may [stop], which cancels the restart. */
     private fun deliver(event: SpeechEvent?) {
         if (!active) return
+        main.removeCallbacksAndMessages(null) // one pending restart at most, whatever the recognizer sends
         main.postDelayed({ listen() }, RESTART_DELAY_MS)
         if (event != null) callback?.invoke(event)
     }
@@ -86,29 +81,5 @@ class AndroidSpeechInput(private val context: Context) : SpeechInput {
         override fun onEndOfSpeech() = Unit
         override fun onPartialResults(partialResults: Bundle?) = Unit
         override fun onEvent(eventType: Int, params: Bundle?) = Unit
-    }
-
-    /** Best effort: the recognizer beeps on every restart. Never fails the conversation. */
-    private fun muteBeeps() {
-        for (stream in BEEP_STREAMS) {
-            try {
-                if (!audio.isStreamMute(stream)) {
-                    audio.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
-                    mutedByUs += stream
-                }
-            } catch (_: RuntimeException) {
-                // e.g. Do Not Disturb policy forbids it
-            }
-        }
-    }
-
-    private fun unmuteBeeps() {
-        for (stream in mutedByUs) {
-            try {
-                audio.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
-            } catch (_: RuntimeException) {
-            }
-        }
-        mutedByUs.clear()
     }
 }

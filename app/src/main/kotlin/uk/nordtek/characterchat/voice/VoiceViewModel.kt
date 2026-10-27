@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.voice
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,13 @@ class AndroidVoicePartsFactory(private val context: Context) {
     suspend fun create(): VoiceParts? {
         if (!AndroidSpeechInput.isAvailable(context)) return null
         val output = AndroidSpeechOutput(context)
-        if (withTimeoutOrNull(READY_TIMEOUT_MS) { output.awaitReady() } != true) {
+        val ready = try {
+            withTimeoutOrNull(READY_TIMEOUT_MS) { output.awaitReady() } == true
+        } catch (e: CancellationException) {
+            output.shutdown() // begin() was superseded while the engine was starting
+            throw e
+        }
+        if (!ready) {
             output.shutdown()
             return null
         }

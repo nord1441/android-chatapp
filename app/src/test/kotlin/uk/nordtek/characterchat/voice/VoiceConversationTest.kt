@@ -28,10 +28,10 @@ class VoiceConversationTest {
     private class FakeOutput : SpeechOutput {
         val spoken = mutableListOf<String>()
         var stops = 0
-        private var done: (() -> Unit)? = null
-        override fun speak(text: String, onDone: () -> Unit) { spoken += text; done = onDone }
+        private var done: ((Boolean) -> Unit)? = null
+        override fun speak(text: String, onDone: (Boolean) -> Unit) { spoken += text; done = onDone }
         override fun stop() { stops++ }
-        fun finish() { done!!.invoke() }
+        fun finish(success: Boolean = true) { done!!.invoke(success) }
     }
 
     private class FakeChat : VoiceChatPort {
@@ -102,6 +102,15 @@ class VoiceConversationTest {
         f.output.finish()
         assertEquals(2, f.input.starts)
         assertEquals(listOf(Cue.START, Cue.SENT), f.cues)
+    }
+
+    @Test fun aFailureWhileSpeakingEndsWithAnErrorCue() = run { f ->
+        f.input.say("やあ、どうぞ")
+        f.chat.flow.emit(VoiceReply.Reply("こんにちは"))
+        f.output.finish(success = false)
+        assertEquals(listOf(VoiceEnd.ERROR), f.ended)
+        assertEquals(Cue.END, f.cues.last())
+        assertEquals(1, f.input.starts) // never resumed listening
     }
 
     @Test fun conversationContinuesWithASecondMessage() = run { f ->

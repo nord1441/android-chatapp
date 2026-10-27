@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withStarted
 import kotlinx.coroutines.flow.first
 import uk.nordtek.characterchat.voice.AndroidVoicePartsFactory
 import uk.nordtek.characterchat.voice.ChatVoicePort
@@ -37,13 +38,16 @@ class MainActivity : ComponentActivity() {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                // Capture no Activity: this ViewModel outlives it across rotations.
                 val parts = AndroidVoicePartsFactory(applicationContext)
+                val settings = container.settings
+                val chat = chatViewModel
                 return VoiceViewModel(
-                    isEnabled = { container.settings.voiceModeEnabled.first() },
+                    isEnabled = { settings.voiceModeEnabled.first() },
                     chat = ChatVoicePort(
-                        isBusy = { chatViewModel.uiState.value.busy },
-                        send = chatViewModel::send,
-                        replies = chatViewModel.voiceReplies,
+                        isBusy = { chat.uiState.value.busy },
+                        send = chat::send,
+                        replies = chat.voiceReplies,
                     ),
                     partsFactory = parts::create,
                 ) as T
@@ -51,8 +55,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var launchGeneration = 0
+
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) voiceViewModel.begin()
+        if (granted) { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) voiceViewModel.begin() }
         else Toast.makeText(this, R.string.voice_no_permission, Toast.LENGTH_LONG).show()
     }
 
@@ -80,14 +86,17 @@ class MainActivity : ComponentActivity() {
     /** The mic must not stay open in the background; a rotation (configuration change) keeps the session. */
     override fun onStop() {
         super.onStop()
+        launchGeneration++ // a launch still waiting to start voice mode is void
         if (!isChangingConfigurations) voiceViewModel.end()
     }
 
     /** A fresh launch from the launcher or the assistant ("open the app") starts voice mode when the setting is on. */
     private fun startVoiceModeIfRequested(intent: Intent?) {
         if (intent?.action != Intent.ACTION_MAIN) return
+        val generation = ++launchGeneration
         lifecycleScope.launch {
-            if (!container.settings.voiceModeEnabled.first()) return@launch
+            lifecycle.withStarted { }
+            if (!container.settings.voiceModeEnabled.first() || generation != launchGeneration) return@launch
             val granted = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
             if (granted) voiceViewModel.begin() else micPermission.launch(Manifest.permission.RECORD_AUDIO)

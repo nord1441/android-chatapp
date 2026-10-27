@@ -786,7 +786,7 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun voiceRepliesStaysSilentForATurnDetachedBySwitchingCharacter() {
+    fun voiceRepliesFailsOnceWhenTheTurnIsDetachedBySwitchingCharacterAndStaysSilentAfter() {
         saveCharacters(miku, rin)
         val gate = CompletableDeferred<Unit>()
         turns.script = { flow { gate.await(); emit(ChatEvent.TurnComplete("遅い返事", Emotion.NEUTRAL)) } }
@@ -796,8 +796,24 @@ class ChatViewModelTest {
         awaitUntil { vm.uiState.value.busy && turns.requests.isNotEmpty() }
         vm.switchCharacter(rin.id)
         settle()
+        assertEquals(listOf<VoiceReply>(VoiceReply.Failed), got.toList()) // voice mode must not wait forever
         gate.complete(Unit)
         settle(300)
-        assertTrue(got.toList().toString(), got.isEmpty())
+        assertEquals(listOf<VoiceReply>(VoiceReply.Failed), got.toList()) // the late reply is not announced
+    }
+
+    @Test
+    fun voiceRepliesFailsWhenNewConversationAbandonsARunningTurn() {
+        saveCharacters(miku)
+        val gate = CompletableDeferred<Unit>()
+        turns.script = { flow { gate.await(); emit(ChatEvent.TurnComplete("遅い返事", Emotion.NEUTRAL)) } }
+        val vm = newVm()
+        val got = collectVoice(vm)
+        vm.send("やあ")
+        awaitUntil { vm.uiState.value.busy && turns.requests.isNotEmpty() }
+        vm.newConversation()
+        settle()
+        assertEquals(listOf<VoiceReply>(VoiceReply.Failed), got.toList())
+        gate.complete(Unit)
     }
 }

@@ -398,7 +398,10 @@ class ChatViewModel(
     // ---- sessions / switching ------------------------------------------------------------------------------
 
     private fun resetConversation() {
-        if (activeTurn != null) activeTurn = null // a turn in flight finishes in the background and is saved to its session
+        if (activeTurn != null) { // a turn in flight finishes in the background and is saved to its session
+            activeTurn = null
+            _voiceReplies.tryEmit(VoiceReply.Failed) // its reply will not reach the screen: voice mode must not wait for it
+        }
         else turnJob?.cancel() // not started yet: nothing to keep
         turnJob = null
         neutralNow()

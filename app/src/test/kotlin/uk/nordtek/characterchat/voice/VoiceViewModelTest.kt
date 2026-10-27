@@ -28,7 +28,7 @@ class VoiceViewModelTest {
     }
 
     private class Output : SpeechOutput {
-        override fun speak(text: String, onDone: () -> Unit) = onDone()
+        override fun speak(text: String, onDone: (Boolean) -> Unit) = onDone(true)
         override fun stop() = Unit
     }
 
