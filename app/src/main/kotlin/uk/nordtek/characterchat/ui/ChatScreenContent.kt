@@ -89,6 +89,7 @@ data class ChatCallbacks(
     val onSwitchLlm: (LlmSelection) -> Unit = {},
     val onCopy: (String) -> Unit = {},
     val onReport: (Long) -> Unit = {},
+    val onVoiceToggle: () -> Unit = {},
 )
 
 private const val NORMAL_HEIGHT_FRACTION = 0.67f
@@ -108,6 +109,8 @@ fun ChatScreenContent(
     modifier: Modifier = Modifier,
     llmChoices: List<LlmSelection> = emptyList(),
     avatarNotice: String? = null,
+    /** Voice conversation mode is running (the mic button then stops it). */
+    voiceActive: Boolean = false,
     avatarLayer: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -166,6 +169,8 @@ fun ChatScreenContent(
             }
             InputBar(
                 busy = state.busy,
+                voiceActive = voiceActive,
+                onVoiceToggle = callbacks.onVoiceToggle,
                 onSend = { text ->
                     callbacks.onSend(text)
                     scope.launch { listState.scrollToItem(0) }
@@ -423,7 +428,7 @@ private fun Bubble(
 // ---- input -------------------------------------------------------------------------------------------------
 
 @Composable
-private fun InputBar(busy: Boolean, onSend: (String) -> Unit) {
+private fun InputBar(busy: Boolean, voiceActive: Boolean, onVoiceToggle: () -> Unit, onSend: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val canSend = !busy && text.isNotBlank()
     fun submit() {
@@ -450,6 +455,11 @@ private fun InputBar(busy: Boolean, onSend: (String) -> Unit) {
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { submit() }),
         )
+        val voiceDesc = stringResource(if (voiceActive) R.string.chat_voice_stop else R.string.chat_voice_start)
+        IconButton(
+            onClick = onVoiceToggle,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = voiceDesc },
+        ) { Text(if (voiceActive) "⏹" else "🎤", style = MaterialTheme.typography.titleLarge) }
         val desc = stringResource(R.string.chat_send)
         IconButton(
             onClick = ::submit,

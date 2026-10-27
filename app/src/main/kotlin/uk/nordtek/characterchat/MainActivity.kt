@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
@@ -56,16 +58,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private var launchGeneration = 0
+    private var askedByHand = false // the pending mic permission request came from the mic button
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) voiceViewModel.begin() }
+        if (granted) { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) voiceViewModel.begin(ignoreSetting = askedByHand) }
         else Toast.makeText(this, R.string.voice_no_permission, Toast.LENGTH_LONG).show()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { AppRoot(container, chatViewModel) }
+        setContent {
+            val voiceActive by voiceViewModel.active.collectAsStateWithLifecycle()
+            AppRoot(container, chatViewModel, voiceActive = voiceActive, onVoiceToggle = ::toggleVoiceByHand)
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 voiceViewModel.notice.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
@@ -99,8 +105,16 @@ class MainActivity : ComponentActivity() {
             if (!container.settings.voiceModeEnabled.first() || generation != launchGeneration) return@launch
             val granted = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-            if (granted) voiceViewModel.begin() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            if (granted) voiceViewModel.begin() else { askedByHand = false; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
         }
+    }
+
+    /** The mic button: stops a running session, otherwise starts one whatever the start-up switch says. */
+    private fun toggleVoiceByHand() {
+        if (voiceViewModel.active.value) { voiceViewModel.end(); return }
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) voiceViewModel.begin(ignoreSetting = true)
+        else { askedByHand = true; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
     }
 
     /**

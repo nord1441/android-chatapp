@@ -82,10 +82,11 @@ class VoiceViewModel(
     private var conversation: VoiceConversation? = null
     private var parts: VoiceParts? = null
 
-    fun begin() {
+    /** [ignoreSetting] = the user asked by hand (mic button), so the start-up switch does not apply. */
+    fun begin(ignoreSetting: Boolean = false) {
         stopCurrent()
         beginJob = viewModelScope.launch(dispatcher) {
-            if (!isEnabled()) return@launch
+            if (!ignoreSetting && !isEnabled()) return@launch
             val made = partsFactory()
             if (!isActive) { made?.release?.invoke(); return@launch }
             if (made == null) { _notice.tryEmit(R.string.voice_unavailable); return@launch }

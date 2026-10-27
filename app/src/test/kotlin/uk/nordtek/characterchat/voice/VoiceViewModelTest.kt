@@ -70,6 +70,14 @@ class VoiceViewModelTest {
         assertFalse(vm.active.value)
     }
 
+    @Test fun ignoreSettingStartsEvenWhenTheSwitchIsOff() {
+        enabled = false
+        val vm = newVm()
+        vm.begin(ignoreSetting = true)
+        assertTrue(vm.active.value)
+        assertEquals(1, made.size)
+    }
+
     @Test fun unavailableEnginesPostANoticeAndStartNothing() {
         available = false
         val vm = newVm()
