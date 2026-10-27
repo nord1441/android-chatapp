@@ -102,7 +102,15 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { it[CONSENT_AT] = epochMillis }
     }
 
+    /** Voice conversation mode on app start. Missing, corrupt or wrongly typed = false. */
+    val voiceModeEnabled: Flow<Boolean> = data.map { p -> try { p[VOICE_MODE] ?: false } catch (_: ClassCastException) { false } }
+
+    suspend fun setVoiceModeEnabled(enabled: Boolean) {
+        ds.edit { it[VOICE_MODE] = enabled }
+    }
+
     private companion object {
+        val VOICE_MODE = booleanPreferencesKey("voice.enabled")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding.done")
         val CONSENT_AT = longPreferencesKey("consent.acceptedAt")
         fun providerModelKey(p: Provider) = stringPreferencesKey("llm.model.${p.name}")

@@ -28,6 +28,13 @@ class SettingsHomeContentTest {
         assertEquals(expected.map { it.second }, opened)
     }
 
+    @Test fun voiceModeSwitchReportsTheNewValue() {
+        val changes = mutableListOf<Boolean>()
+        rule.setContent { SettingsHomeContent(onOpen = {}, onBack = {}, voiceModeEnabled = false, onVoiceModeChange = { changes += it }) }
+        rule.onNodeWithText("起動時に音声会話モードで始める").performClick()
+        assertEquals(listOf(true), changes)
+    }
+
     @Test fun backArrowLeavesSettings() {
         var back = 0
         rule.setContent { SettingsHomeContent(onOpen = {}, onBack = { back++ }) }

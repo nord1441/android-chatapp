@@ -102,6 +102,14 @@ class SettingsStoreTest {
         assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
     }
 
+    @Test fun voiceModeDefaultsToFalseAndPersists() = runBlocking {
+        assertFalse(store.voiceModeEnabled.first())
+        store.setVoiceModeEnabled(true)
+        assertTrue(store.voiceModeEnabled.first())
+        store.setVoiceModeEnabled(false)
+        assertFalse(store.voiceModeEnabled.first())
+    }
+
     @Test fun onboardingFlagsPersist() = runBlocking {
         store.setConsentAcceptedAt(1_700_000_000_000L); store.setOnboardingDone(true)
         assertEquals(1_700_000_000_000L, store.consentAcceptedAt.first()); assertTrue(store.onboardingDone.first())

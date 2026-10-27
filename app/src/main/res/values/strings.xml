@@ -38,6 +38,7 @@
     <string name="settings_item_notion">Notion（長期記憶）</string>
     <string name="settings_item_mcp">MCPサーバー</string>
     <string name="settings_item_characters">キャラクター</string>
+    <string name="settings_voice_mode">起動時に音声会話モードで始める</string>
     <string name="settings_item_background">背景</string>
     <string name="settings_item_licenses">ライセンス</string>
 
