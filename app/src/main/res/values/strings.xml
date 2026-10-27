@@ -38,6 +38,8 @@
     <string name="settings_item_notion">Notion（長期記憶）</string>
     <string name="settings_item_mcp">MCPサーバー</string>
     <string name="settings_item_characters">キャラクター</string>
+    <string name="voice_unavailable">この端末では音声会話を使えません</string>
+    <string name="voice_no_permission">マイクの許可がないため、音声会話を始められません</string>
     <string name="settings_voice_mode">起動時に音声会話モードで始める</string>
     <string name="settings_item_background">背景</string>
     <string name="settings_item_licenses">ライセンス</string>

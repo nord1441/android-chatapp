@@ -1,12 +1,25 @@
 package uk.nordtek.characterchat
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
+import uk.nordtek.characterchat.voice.AndroidVoicePartsFactory
+import uk.nordtek.characterchat.voice.ChatVoicePort
+import uk.nordtek.characterchat.voice.VoiceViewModel
 import uk.nordtek.characterchat.ui.AppRoot
 import uk.nordtek.characterchat.ui.ChatViewModel
 import uk.nordtek.characterchat.ui.ChatViewModelFactory
@@ -20,16 +33,65 @@ class MainActivity : ComponentActivity() {
         ChatViewModelFactory(container.chatDeps(), java.time.Clock.systemDefaultZone())
     }
 
+    private val voiceViewModel: VoiceViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val parts = AndroidVoicePartsFactory(applicationContext)
+                return VoiceViewModel(
+                    isEnabled = { container.settings.voiceModeEnabled.first() },
+                    chat = ChatVoicePort(
+                        isBusy = { chatViewModel.uiState.value.busy },
+                        send = chatViewModel::send,
+                        replies = chatViewModel.voiceReplies,
+                    ),
+                    partsFactory = parts::create,
+                ) as T
+            }
+        }
+    }
+
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) voiceViewModel.begin()
+        else Toast.makeText(this, R.string.voice_no_permission, Toast.LENGTH_LONG).show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { AppRoot(container, chatViewModel) }
-        if (savedInstanceState == null) handleOAuthRedirect(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                voiceViewModel.notice.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
+            }
+        }
+        if (savedInstanceState == null) {
+            handleOAuthRedirect(intent)
+            startVoiceModeIfRequested(intent)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleOAuthRedirect(intent)
+        startVoiceModeIfRequested(intent)
+    }
+
+    /** The mic must not stay open in the background; a rotation (configuration change) keeps the session. */
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) voiceViewModel.end()
+    }
+
+    /** A fresh launch from the launcher or the assistant ("open the app") starts voice mode when the setting is on. */
+    private fun startVoiceModeIfRequested(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_MAIN) return
+        lifecycleScope.launch {
+            if (!container.settings.voiceModeEnabled.first()) return@launch
+            val granted = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            if (granted) voiceViewModel.begin() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     /**
