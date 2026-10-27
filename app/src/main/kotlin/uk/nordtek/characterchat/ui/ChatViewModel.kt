@@ -12,7 +12,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -105,6 +107,12 @@ data class ChatUiState(
     val ready: Boolean = false,
 )
 
+/** How the turn the screen follows ended; voice mode speaks [Reply] and gives up on [Failed]. A blank reply is Reply(""). */
+sealed interface VoiceReply {
+    data class Reply(val text: String) : VoiceReply
+    data object Failed : VoiceReply
+}
+
 /** Content for a "report this reply" email intent. */
 data class ReportDraft(val recipient: String, val subject: String, val body: String)
 
@@ -132,6 +140,10 @@ class ChatViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _state.asStateFlow()
+
+    private val _voiceReplies = MutableSharedFlow<VoiceReply>(extraBufferCapacity = 1)
+    /** One event per finished turn that the screen follows (not for a turn detached by a session switch). */
+    val voiceReplies: SharedFlow<VoiceReply> = _voiceReplies
 
     private class Turn(val sessionId: Long, val character: Character, val history: List<LlmMessage>, val text: String)
 
@@ -349,6 +361,7 @@ class ChatViewModel(
             return
         }
         _state.update { it.copy(busy = false, streamingText = "", toolStatus = null, error = null) }
+        _voiceReplies.tryEmit(VoiceReply.Reply(reply))
         if (row == null) { // deleted meanwhile: nothing was stored, so do not keep showing / animating it
             if (session.value == turn.sessionId) {
                 session.value = null
@@ -378,6 +391,7 @@ class ChatViewModel(
     private fun fail(turn: Turn?, error: ChatError) {
         retryTurn = turn?.takeIf { error.canRetry }
         _state.update { it.copy(busy = false, streamingText = "", toolStatus = null, error = error) }
+        _voiceReplies.tryEmit(VoiceReply.Failed)
         turn?.let { scheduleRevert(it.character) }
     }
 
