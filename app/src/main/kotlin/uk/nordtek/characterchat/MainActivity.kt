@@ -22,6 +22,7 @@ import androidx.lifecycle.withStarted
 import kotlinx.coroutines.flow.first
 import uk.nordtek.characterchat.voice.AndroidVoicePartsFactory
 import uk.nordtek.characterchat.voice.ChatVoicePort
+import uk.nordtek.characterchat.voice.ServiceKeepAlive
 import uk.nordtek.characterchat.voice.VoiceViewModel
 import uk.nordtek.characterchat.ui.AppRoot
 import uk.nordtek.characterchat.ui.ChatViewModel
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
                         replies = chat.voiceReplies,
                     ),
                     partsFactory = parts::create,
+                    keepAlive = ServiceKeepAlive(applicationContext),
                 ) as T
             }
         }
@@ -60,7 +62,8 @@ class MainActivity : ComponentActivity() {
     private var launchGeneration = 0
     private var askedByHand = false // the pending mic permission request came from the mic button
 
-    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = result[Manifest.permission.RECORD_AUDIO] ?: hasMicPermission()
         if (granted) { if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) voiceViewModel.begin(ignoreSetting = askedByHand) }
         else Toast.makeText(this, R.string.voice_no_permission, Toast.LENGTH_LONG).show()
     }
@@ -89,11 +92,22 @@ class MainActivity : ComponentActivity() {
         startVoiceModeIfRequested(intent)
     }
 
-    /** The mic must not stay open in the background; a rotation (configuration change) keeps the session. */
+    /** A running session continues in the background (the foreground service keeps it alive); only a launch still waiting is void. */
     override fun onStop() {
         super.onStop()
-        launchGeneration++ // a launch still waiting to start voice mode is void
-        if (!isChangingConfigurations) voiceViewModel.end()
+        launchGeneration++
+    }
+
+    private fun hasMicPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** The first ask also requests the notification permission (Android 13+) so the "voice chat running" notice shows. */
+    private fun requestMicPermission() {
+        val wanted = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (android.os.Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        micPermission.launch(wanted.toTypedArray())
     }
 
     /** A fresh launch from the launcher or the assistant ("open the app") starts voice mode when the setting is on. */
@@ -103,18 +117,15 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             lifecycle.withStarted { }
             if (!container.settings.voiceModeEnabled.first() || generation != launchGeneration) return@launch
-            val granted = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-            if (granted) voiceViewModel.begin() else { askedByHand = false; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+            if (hasMicPermission()) voiceViewModel.begin() else { askedByHand = false; requestMicPermission() }
         }
     }
 
     /** The mic button: stops a running session, otherwise starts one whatever the start-up switch says. */
     private fun toggleVoiceByHand() {
         if (voiceViewModel.active.value) { voiceViewModel.end(); return }
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (granted) voiceViewModel.begin(ignoreSetting = true)
-        else { askedByHand = true; micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+        if (hasMicPermission()) voiceViewModel.begin(ignoreSetting = true)
+        else { askedByHand = true; requestMicPermission() }
     }
 
     /**

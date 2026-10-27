@@ -69,6 +69,7 @@ class VoiceViewModel(
     private val isEnabled: suspend () -> Boolean,
     private val chat: VoiceChatPort,
     private val partsFactory: suspend () -> VoiceParts?,
+    private val keepAlive: KeepAlive = KeepAlive.None,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ViewModel() {
     private val _active = MutableStateFlow(false)
@@ -95,6 +96,7 @@ class VoiceViewModel(
             val c = VoiceConversation(scope, made.input, made.output, made.cues, chat, onEnded = { finished() })
             conversation = c
             _active.value = true
+            keepAlive.start { end() }
             c.start()
         }
     }
@@ -104,6 +106,7 @@ class VoiceViewModel(
     private fun finished() {
         conversation = null
         releaseParts()
+        keepAlive.stop()
         _active.value = false
     }
 
@@ -113,6 +116,7 @@ class VoiceViewModel(
         conversation?.stop()
         conversation = null
         releaseParts()
+        keepAlive.stop()
         _active.value = false
     }
 

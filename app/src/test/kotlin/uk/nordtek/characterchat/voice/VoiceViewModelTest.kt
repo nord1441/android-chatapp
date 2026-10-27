@@ -37,11 +37,20 @@ class VoiceViewModelTest {
         override val replies: Flow<VoiceReply> = MutableSharedFlow()
     }
 
+    private class FakeKeepAlive : KeepAlive {
+        var starts = 0
+        var stops = 0
+        var onStopRequested: (() -> Unit)? = null
+        override fun start(onStopRequested: () -> Unit) { starts++; this.onStopRequested = onStopRequested }
+        override fun stop() { stops++ }
+    }
+
     private class Made(val input: Input = Input(), var released: Boolean = false, val cues: MutableList<Cue> = mutableListOf())
 
     private val store = ViewModelStore()
     private val dispatcher = UnconfinedTestDispatcher()
     private val made = mutableListOf<Made>()
+    private val keepAlive = FakeKeepAlive()
     private var available = true
     private var enabled = true
 
@@ -58,6 +67,7 @@ class VoiceViewModelTest {
                     VoiceParts(m.input, Output(), { m.cues += it }, release = { m.released = true })
                 }
             },
+            keepAlive = keepAlive,
             dispatcher = dispatcher,
         ) as T
     })[VoiceViewModel::class.java]
@@ -128,6 +138,44 @@ class VoiceViewModelTest {
         val vm = newVm()
         vm.begin()
         store.clear()
+        assertTrue(made.single().released)
+    }
+
+    @Test fun keepAliveStartsWithTheSessionAndStopsWhenItEnds() {
+        val vm = newVm()
+        vm.begin()
+        assertEquals(1, keepAlive.starts)
+        val stopsWhileRunning = keepAlive.stops // begin() first clears any previous session
+        vm.end()
+        assertTrue(keepAlive.stops > stopsWhileRunning)
+    }
+
+    @Test fun keepAliveStopsWhenTheConversationEndsByItself() {
+        val vm = newVm()
+        vm.begin()
+        made.single().input.onEvent!!(SpeechEvent.Result("以上"))
+        assertTrue(keepAlive.stops >= 1)
+    }
+
+    @Test fun keepAliveStopsWhenTheViewModelIsCleared() {
+        val vm = newVm()
+        vm.begin()
+        store.clear()
+        assertTrue(keepAlive.stops >= 1)
+    }
+
+    @Test fun keepAliveIsNotStartedWhenVoiceModeCannotStart() {
+        available = false
+        val vm = newVm()
+        vm.begin()
+        assertEquals(0, keepAlive.starts)
+    }
+
+    @Test fun stopRequestFromTheNotificationEndsTheSession() {
+        val vm = newVm()
+        vm.begin()
+        keepAlive.onStopRequested!!.invoke()
+        assertFalse(vm.active.value)
         assertTrue(made.single().released)
     }
 }
