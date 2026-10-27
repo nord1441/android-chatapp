@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import uk.nordtek.characterchat.R
+import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.ui.VoiceReply
 
 /** The Android pieces of one voice session; [release] frees the mic, the speech engine and the tone generator. */
@@ -37,10 +39,10 @@ class ChatVoicePort(
 }
 
 /** Builds the real recognizer / text-to-speech / tones; null when this device cannot do Japanese voice chat. */
-class AndroidVoicePartsFactory(private val context: Context) {
+class AndroidVoicePartsFactory(private val context: Context, private val settings: SettingsStore) {
     suspend fun create(): VoiceParts? {
         if (!AndroidSpeechInput.isAvailable(context)) return null
-        val output = AndroidSpeechOutput(context)
+        val output = AndroidSpeechOutput(context, settings.voicePitch.first(), settings.voiceRate.first())
         val ready = try {
             withTimeoutOrNull(READY_TIMEOUT_MS) { output.awaitReady() } == true
         } catch (e: CancellationException) {

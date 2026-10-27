@@ -26,7 +26,7 @@ internal fun splitForSpeech(text: String, maxLen: Int): List<String> {
 }
 
 /** Android TextToSpeech in Japanese. Build, then [awaitReady]; call [shutdown] when done. Main thread. */
-class AndroidSpeechOutput(context: Context) : SpeechOutput {
+class AndroidSpeechOutput(context: Context, private val pitch: Float = 1f, private val rate: Float = 1f) : SpeechOutput {
     private val main = Handler(Looper.getMainLooper())
     private val ready = CompletableDeferred<Boolean>()
     private var tts: TextToSpeech? = null
@@ -38,7 +38,11 @@ class AndroidSpeechOutput(context: Context) : SpeechOutput {
             val engine = tts
             val ok = status == TextToSpeech.SUCCESS && engine != null &&
                 engine.setLanguage(Locale.JAPANESE).let { it != TextToSpeech.LANG_MISSING_DATA && it != TextToSpeech.LANG_NOT_SUPPORTED }
-            if (ok) engine!!.setOnUtteranceProgressListener(listener)
+            if (ok) {
+                engine!!.setOnUtteranceProgressListener(listener)
+                engine.setPitch(pitch)
+                engine.setSpeechRate(rate)
+            }
             ready.complete(ok)
         }
     }

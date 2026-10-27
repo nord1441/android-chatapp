@@ -6,6 +6,7 @@ import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -30,6 +31,13 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
     name = "settings",
     corruptionHandler = settingsCorruptionHandler,
 )
+
+/** Allowed range of the spoken voice's pitch and speed (1 = the engine's normal voice). */
+object VoiceRange {
+    const val MIN = 0.5f
+    const val MAX = 2f
+    fun clamp(v: Float): Float = if (v.isNaN()) 1f else v.coerceIn(MIN, MAX)
+}
 
 class SettingsStore(private val ds: DataStore<Preferences>) {
     private val data: Flow<Preferences> = ds.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
@@ -109,7 +117,15 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { it[VOICE_MODE] = enabled }
     }
 
+    val voicePitch: Flow<Float> = data.map { p -> try { VoiceRange.clamp(p[VOICE_PITCH] ?: 1f) } catch (_: ClassCastException) { 1f } }
+    val voiceRate: Flow<Float> = data.map { p -> try { VoiceRange.clamp(p[VOICE_RATE] ?: 1f) } catch (_: ClassCastException) { 1f } }
+
+    suspend fun setVoicePitch(v: Float) { ds.edit { it[VOICE_PITCH] = VoiceRange.clamp(v) } }
+    suspend fun setVoiceRate(v: Float) { ds.edit { it[VOICE_RATE] = VoiceRange.clamp(v) } }
+
     private companion object {
+        val VOICE_PITCH = floatPreferencesKey("voice.pitch")
+        val VOICE_RATE = floatPreferencesKey("voice.rate")
         val VOICE_MODE = booleanPreferencesKey("voice.enabled")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding.done")
         val CONSENT_AT = longPreferencesKey("consent.acceptedAt")

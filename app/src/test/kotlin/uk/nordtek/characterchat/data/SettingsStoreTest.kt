@@ -110,6 +110,22 @@ class SettingsStoreTest {
         assertFalse(store.voiceModeEnabled.first())
     }
 
+    @Test fun voicePitchAndRateDefaultToOneAndPersist() = runBlocking {
+        assertEquals(1f, store.voicePitch.first(), 0f)
+        assertEquals(1f, store.voiceRate.first(), 0f)
+        store.setVoicePitch(0.8f); store.setVoiceRate(1.5f)
+        assertEquals(0.8f, store.voicePitch.first(), 0f)
+        assertEquals(1.5f, store.voiceRate.first(), 0f)
+    }
+
+    @Test fun voicePitchAndRateAreClampedToTheSupportedRange() = runBlocking {
+        store.setVoicePitch(9f); store.setVoiceRate(0.01f)
+        assertEquals(2f, store.voicePitch.first(), 0f)
+        assertEquals(0.5f, store.voiceRate.first(), 0f)
+        store.setVoicePitch(0.1f)
+        assertEquals(0.5f, store.voicePitch.first(), 0f)
+    }
+
     @Test fun onboardingFlagsPersist() = runBlocking {
         store.setConsentAcceptedAt(1_700_000_000_000L); store.setOnboardingDone(true)
         assertEquals(1_700_000_000_000L, store.consentAcceptedAt.first()); assertTrue(store.onboardingDone.first())

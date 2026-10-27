@@ -18,6 +18,7 @@ import uk.nordtek.characterchat.ui.settings.McpSettingsScreen
 import uk.nordtek.characterchat.ui.settings.NotionSettingsScreen
 import uk.nordtek.characterchat.ui.settings.SettingsHomeContent
 import uk.nordtek.characterchat.ui.settings.SettingsRoute
+import uk.nordtek.characterchat.ui.settings.VoiceSettingsScreen
 
 /**
  * The settings area: a list of sub-screens (LLM / Notion / MCP / characters / background / licenses). The current
@@ -56,6 +57,7 @@ fun SettingsHomeScreen(
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected, startWithNew = entry == SettingsRoute.Characters && newCharacter)
+        SettingsRoute.Voice -> VoiceSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Background -> BackgroundSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Licenses -> LicensesScreen(container, onBack = toHome, modifier = modifier)
     }

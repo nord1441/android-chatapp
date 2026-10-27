@@ -42,8 +42,8 @@ class MainActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 // Capture no Activity: this ViewModel outlives it across rotations.
-                val parts = AndroidVoicePartsFactory(applicationContext)
                 val settings = container.settings
+                val parts = AndroidVoicePartsFactory(applicationContext, settings)
                 val chat = chatViewModel
                 return VoiceViewModel(
                     isEnabled = { settings.voiceModeEnabled.first() },
