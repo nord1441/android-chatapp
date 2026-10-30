@@ -6,6 +6,7 @@
     <!-- Voice conversation keeps running with the screen off: microphone foreground service + notification + wake lock -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Package visibility (Android 11+) for the speech recognizer and text-to-speech engines -->
@@ -41,5 +42,10 @@
             android:name=".voice.VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone"/>
+        <!-- Keeps a chat turn alive while it waits for the model with the screen off / app in the background -->
+        <service
+            android:name=".chat.TurnService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"/>
     </application>
 </manifest>

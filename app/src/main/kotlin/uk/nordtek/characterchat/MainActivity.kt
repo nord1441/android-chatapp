@@ -20,6 +20,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
 import kotlinx.coroutines.flow.first
+import uk.nordtek.characterchat.chat.ServiceTurnKeepAlive
+import uk.nordtek.characterchat.chat.TurnKeepAliveController
+import kotlinx.coroutines.flow.map
 import uk.nordtek.characterchat.voice.AndroidVoicePartsFactory
 import uk.nordtek.characterchat.voice.ChatVoicePort
 import uk.nordtek.characterchat.voice.ServiceKeepAlive
@@ -59,6 +62,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var turnKeepAlive: TurnKeepAliveController? = null
     private var launchGeneration = 0
     private var askedByHand = false // the pending mic permission request came from the mic button
 
@@ -75,6 +79,9 @@ class MainActivity : ComponentActivity() {
             val voiceActive by voiceViewModel.active.collectAsStateWithLifecycle()
             AppRoot(container, chatViewModel, voiceActive = voiceActive, onVoiceToggle = ::toggleVoiceByHand)
         }
+        turnKeepAlive = TurnKeepAliveController(
+            lifecycleScope, chatViewModel.uiState.map { it.busy }, voiceViewModel.active, ServiceTurnKeepAlive(applicationContext),
+        )
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 voiceViewModel.notice.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
@@ -90,6 +97,12 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleOAuthRedirect(intent)
         startVoiceModeIfRequested(intent)
+    }
+
+    override fun onDestroy() {
+        // Leaving for good (not a rotation): the turn dies with the view model, so its service must not linger.
+        if (isFinishing) turnKeepAlive?.release()
+        super.onDestroy()
     }
 
     /** A running session continues in the background (the foreground service keeps it alive); only a launch still waiting is void. */
