@@ -19,7 +19,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.withStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import uk.nordtek.characterchat.chat.ReplyNotifier
+import uk.nordtek.characterchat.ui.VoiceReply
 import uk.nordtek.characterchat.chat.ServiceTurnKeepAlive
 import uk.nordtek.characterchat.chat.TurnKeepAliveController
 import kotlinx.coroutines.flow.map
@@ -62,9 +65,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val replyNotifier by lazy { ReplyNotifier(applicationContext) }
     private var turnKeepAlive: TurnKeepAliveController? = null
     private var launchGeneration = 0
     private var askedByHand = false // the pending mic permission request came from the mic button
+
+    private var askedNotifications = false
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    /** Typed chats never ask for the microphone, so the reply notice needs its own one-time ask (Android 13+). */
+    private fun askNotificationsOnce() {
+        if (askedNotifications || android.os.Build.VERSION.SDK_INT < 33) return
+        askedNotifications = true
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val granted = result[Manifest.permission.RECORD_AUDIO] ?: hasMicPermission()
@@ -83,6 +99,21 @@ class MainActivity : ComponentActivity() {
             lifecycleScope, chatViewModel.uiState.map { it.busy }, voiceViewModel.active, ServiceTurnKeepAlive(applicationContext),
         )
         lifecycleScope.launch {
+            chatViewModel.uiState.map { it.busy }.distinctUntilChanged().collect { busy ->
+                if (busy && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) askNotificationsOnce()
+            }
+        }
+        // Not repeatOnLifecycle: a reply that lands while the app is out of sight is exactly the case to announce.
+        lifecycleScope.launch {
+            chatViewModel.voiceReplies.collect { reply ->
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || voiceViewModel.active.value) return@collect
+                when (reply) {
+                    is VoiceReply.Reply -> if (reply.text.isNotBlank()) replyNotifier.replyArrived(reply.text)
+                    VoiceReply.Failed -> replyNotifier.replyFailed()
+                }
+            }
+        }
+        lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 voiceViewModel.notice.collect { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
             }
@@ -91,6 +122,11 @@ class MainActivity : ComponentActivity() {
             handleOAuthRedirect(intent)
             startVoiceModeIfRequested(intent)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        replyNotifier.cancel() // the user is looking at the chat now
     }
 
     override fun onNewIntent(intent: Intent) {
