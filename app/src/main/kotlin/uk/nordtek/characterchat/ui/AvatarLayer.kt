@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,6 +55,8 @@ fun AvatarLayer(
     background: Flow<BackgroundSetting?>,
     onNoticeRes: (Int?) -> Unit,
     modifier: Modifier = Modifier,
+    /** Horizontal offset added to the character's own position (wide screens move it to the left pane). */
+    shiftX: Float = 0f,
 ) {
     val context = LocalContext.current
     val view = remember(context) { AvatarView(context) }
@@ -80,6 +83,7 @@ fun AvatarLayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    SideEffect { view.setShiftX(shiftX) }
     LaunchedEffect(view, background) {
         background.collect { b -> view.setBackground(b?.path, b?.type ?: BackgroundType.IMAGE) }
     }

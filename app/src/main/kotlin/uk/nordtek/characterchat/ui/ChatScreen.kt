@@ -61,7 +61,7 @@ fun ChatScreen(
         llmChoices = llmChoices,
         voiceActive = voiceActive,
         avatarNotice = noticeRes?.let { androidx.compose.ui.res.stringResource(it) },
-        avatarLayer = { AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }) },
+        avatarLayer = { shiftX -> AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }, shiftX = shiftX) },
     )
 }
 

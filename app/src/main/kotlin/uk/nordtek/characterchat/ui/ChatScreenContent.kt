@@ -6,7 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -92,6 +96,16 @@ data class ChatCallbacks(
     val onVoiceToggle: () -> Unit = {},
 )
 
+/** Wide screens (tablets, from nearly square to landscape): the character on the left, the thread on the right. */
+internal const val WIDE_MIN_ASPECT = 0.9f
+/** Share of the width the thread pane takes on a wide screen; the character is centred in the rest. */
+internal const val WIDE_THREAD_FRACTION = 0.55f
+
+internal fun isWideLayout(widthPx: Int, heightPx: Int): Boolean = heightPx > 0 && widthPx.toFloat() / heightPx >= WIDE_MIN_ASPECT
+
+/** Extra horizontal offset (NDC-like, -1 = left edge) that moves a centred character to the centre of the left pane. */
+internal fun wideAvatarShift(wide: Boolean): Float = if (wide) -WIDE_THREAD_FRACTION else 0f
+
 private const val NORMAL_HEIGHT_FRACTION = 0.67f
 private const val SCRIM_ALPHA = 0.55f
 
@@ -111,7 +125,7 @@ fun ChatScreenContent(
     avatarNotice: String? = null,
     /** Voice conversation mode is running (the mic button then stops it). */
     voiceActive: Boolean = false,
-    avatarLayer: @Composable () -> Unit,
+    avatarLayer: @Composable (shiftX: Float) -> Unit,
 ) {
     val density = LocalDensity.current
     val listState = rememberLazyListState()
@@ -141,41 +155,52 @@ fun ChatScreenContent(
     val reading by animateFloatAsState(if (mode == Mode.READING) 1f else 0f, label = "reading")
     val readingState = rememberUpdatedState(reading)
 
-    Box(modifier.fillMaxSize()) {
-        avatarLayer()
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val wide = isWideLayout(constraints.maxWidth, constraints.maxHeight)
+        avatarLayer(wideAvatarShift(wide))
         // Scrim over the avatar, below everything else (drawn only; no recomposition per animation frame).
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * readingState.value)) })
         Column(Modifier.fillMaxSize()) {
             ChatTopBar(state, callbacks, llmChoices)
             Notices(state, callbacks, avatarNotice)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (state.ready && state.character == null) {
-                    NoCharacterHint(Modifier.align(Alignment.Center))
+            val thread: @Composable ColumnScope.() -> Unit = {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (state.ready && state.character == null) {
+                        NoCharacterHint(Modifier.align(Alignment.Center))
+                    }
+                    HistoryOverlay(
+                        state = state,
+                        listState = listState,
+                        reading = readingState,
+                        onCopy = callbacks.onCopy,
+                        onReport = callbacks.onReport,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                    if (mode == Mode.READING) {
+                        TextButton(
+                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).sizeIn(minHeight = 48.dp),
+                        ) { Text(stringResource(R.string.chat_back_to_latest), color = Color.White) }
+                    }
                 }
-                HistoryOverlay(
-                    state = state,
-                    listState = listState,
-                    reading = readingState,
-                    onCopy = callbacks.onCopy,
-                    onReport = callbacks.onReport,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                InputBar(
+                    busy = state.busy,
+                    voiceActive = voiceActive,
+                    onVoiceToggle = callbacks.onVoiceToggle,
+                    onSend = { text ->
+                        callbacks.onSend(text)
+                        scope.launch { listState.scrollToItem(0) }
+                    },
                 )
-                if (mode == Mode.READING) {
-                    TextButton(
-                        onClick = { scope.launch { listState.animateScrollToItem(0) } },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).sizeIn(minHeight = 48.dp),
-                    ) { Text(stringResource(R.string.chat_back_to_latest), color = Color.White) }
-                }
             }
-            InputBar(
-                busy = state.busy,
-                voiceActive = voiceActive,
-                onVoiceToggle = callbacks.onVoiceToggle,
-                onSend = { text ->
-                    callbacks.onSend(text)
-                    scope.launch { listState.scrollToItem(0) }
-                },
-            )
+            if (wide) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f - WIDE_THREAD_FRACTION)) // the character lives here; nothing overlaps it
+                    Column(Modifier.weight(WIDE_THREAD_FRACTION).fillMaxHeight(), content = thread)
+                }
+            } else {
+                Column(Modifier.weight(1f).fillMaxWidth(), content = thread)
+            }
         }
     }
 }
