@@ -58,10 +58,11 @@ class ChatScreenContentTest {
         onSwitchLlm = { calls += "llm:${it.model}" },
         onCopy = { calls += "copy:$it" },
         onReport = { calls += "report:$it" },
+        onVoiceToggle = { calls += "voice" },
     )
 
-    private fun show(state: ChatUiState, choices: List<LlmSelection> = emptyList()) = rule.setContent {
-        ChatScreenContent(state, callbacks, llmChoices = choices, avatarLayer = {})
+    private fun show(state: ChatUiState, choices: List<LlmSelection> = emptyList(), voiceActive: Boolean = false) = rule.setContent {
+        ChatScreenContent(state, callbacks, llmChoices = choices, voiceActive = voiceActive, avatarLayer = {})
     }
 
     @Test fun messagesAppearInOrderOldestFirstTopToBottom() {
@@ -100,6 +101,24 @@ class ChatScreenContentTest {
         assertEquals(listOf("send:こんにちは"), calls)
         rule.onNodeWithText("こんにちは").assertDoesNotExist() // the field is empty again
         rule.onNodeWithContentDescription("送信").assertIsNotEnabled()
+    }
+
+    @Test fun micButtonTogglesVoiceMode() {
+        show(base)
+        rule.onNodeWithContentDescription("音声会話を始める").assertIsEnabled().performClick()
+        assertEquals(listOf("voice"), calls)
+    }
+
+    @Test fun micButtonIsStillUsableWhileBusy() {
+        show(base.copy(busy = true))
+        rule.onNodeWithContentDescription("音声会話を始める").assertIsEnabled()
+    }
+
+    @Test fun micButtonOffersToStopWhileVoiceModeIsActive() {
+        show(base, voiceActive = true)
+        rule.onNodeWithContentDescription("音声会話を始める").assertDoesNotExist()
+        rule.onNodeWithContentDescription("音声会話を止める").performClick()
+        assertEquals(listOf("voice"), calls)
     }
 
     @Test fun errorBannerWithRetry() {

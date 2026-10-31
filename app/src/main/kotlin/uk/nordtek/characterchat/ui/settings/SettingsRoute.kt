@@ -13,6 +13,8 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
 
     Characters(R.string.settings_item_characters),
 
+    Voice(R.string.settings_item_voice),
+
     Background(R.string.settings_item_background),
 
     Licenses(R.string.settings_item_licenses),

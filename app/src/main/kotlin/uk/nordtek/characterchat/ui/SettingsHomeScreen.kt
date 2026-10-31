@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import uk.nordtek.characterchat.AppContainer
 import uk.nordtek.characterchat.ui.settings.BackgroundSettingsScreen
 import uk.nordtek.characterchat.ui.settings.CharacterSettingsScreen
@@ -16,6 +18,7 @@ import uk.nordtek.characterchat.ui.settings.McpSettingsScreen
 import uk.nordtek.characterchat.ui.settings.NotionSettingsScreen
 import uk.nordtek.characterchat.ui.settings.SettingsHomeContent
 import uk.nordtek.characterchat.ui.settings.SettingsRoute
+import uk.nordtek.characterchat.ui.settings.VoiceSettingsScreen
 
 /**
  * The settings area: a list of sub-screens (LLM / Notion / MCP / characters / background / licenses). The current
@@ -42,11 +45,19 @@ fun SettingsHomeScreen(
     val toHome = { if (entry != null) onBack() else route = SettingsRoute.Home }
     BackHandler(enabled = route != SettingsRoute.Home) { toHome() }
     when (route) {
-        SettingsRoute.Home -> SettingsHomeContent(onOpen = { route = it }, onBack = onBack, onOpenGuide = onOpenGuide, modifier = modifier)
+        SettingsRoute.Home -> {
+            val voiceMode by container.settings.voiceModeEnabled.collectAsStateWithLifecycle(initialValue = false)
+            SettingsHomeContent(
+                onOpen = { route = it }, onBack = onBack, onOpenGuide = onOpenGuide, modifier = modifier,
+                voiceModeEnabled = voiceMode,
+                onVoiceModeChange = { container.appScope.launch { container.settings.setVoiceModeEnabled(it) } },
+            )
+        }
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected, startWithNew = entry == SettingsRoute.Characters && newCharacter)
+        SettingsRoute.Voice -> VoiceSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Background -> BackgroundSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Licenses -> LicensesScreen(container, onBack = toHome, modifier = modifier)
     }

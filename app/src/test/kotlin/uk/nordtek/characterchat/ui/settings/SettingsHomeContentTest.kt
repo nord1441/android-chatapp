@@ -4,6 +4,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -22,10 +23,17 @@ class SettingsHomeContentTest {
         val expected = listOf(
             "LLM（APIキー・モデル）" to SettingsRoute.Llm, "Notion（長期記憶）" to SettingsRoute.Notion,
             "MCPサーバー" to SettingsRoute.Mcp, "キャラクター" to SettingsRoute.Characters,
-            "背景" to SettingsRoute.Background, "ライセンス" to SettingsRoute.Licenses,
+            "声（高さ・速さ）" to SettingsRoute.Voice, "背景" to SettingsRoute.Background, "ライセンス" to SettingsRoute.Licenses,
         )
-        expected.forEach { (label, _) -> rule.onNodeWithText(label).performClick() }
+        expected.forEach { (label, _) -> rule.onNodeWithText(label).performScrollTo().performClick() }
         assertEquals(expected.map { it.second }, opened)
+    }
+
+    @Test fun voiceModeSwitchReportsTheNewValue() {
+        val changes = mutableListOf<Boolean>()
+        rule.setContent { SettingsHomeContent(onOpen = {}, onBack = {}, voiceModeEnabled = false, onVoiceModeChange = { changes += it }) }
+        rule.onNodeWithText("起動時に音声会話モードで始める").performClick()
+        assertEquals(listOf(true), changes)
     }
 
     @Test fun backArrowLeavesSettings() {

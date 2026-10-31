@@ -34,11 +34,13 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
     llmChoices: List<LlmSelection> = emptyList(),
+    voiceActive: Boolean = false,
+    onVoiceToggle: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var noticeRes by remember { mutableStateOf<Int?>(null) }
-    val callbacks = remember(viewModel, onOpenSessions, onOpenSettings, context) {
+    val callbacks = remember(viewModel, onOpenSessions, onOpenSettings, onVoiceToggle, context) {
         ChatCallbacks(
             onSend = viewModel::send,
             onRetry = viewModel::retry,
@@ -49,6 +51,7 @@ fun ChatScreen(
             onSwitchLlm = viewModel::switchLlm,
             onCopy = { copyToClipboard(context, it) },
             onReport = { id -> sendReport(context, viewModel.report(id)) },
+            onVoiceToggle = onVoiceToggle,
         )
     }
     ChatScreenContent(
@@ -56,8 +59,9 @@ fun ChatScreen(
         callbacks = callbacks,
         modifier = modifier,
         llmChoices = llmChoices,
+        voiceActive = voiceActive,
         avatarNotice = noticeRes?.let { androidx.compose.ui.res.stringResource(it) },
-        avatarLayer = { AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }) },
+        avatarLayer = { shiftX -> AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }, shiftX = shiftX) },
     )
 }
 

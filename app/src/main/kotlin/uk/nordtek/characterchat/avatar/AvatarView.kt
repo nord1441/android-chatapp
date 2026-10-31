@@ -45,8 +45,17 @@ class AvatarView(context: Context) : SurfaceView(context), SurfaceHolder.Callbac
 
     fun setTransform(x: Float, y: Float, scale: Float, rotYDeg: Float) {
         state = state.copy(x = x, y = y, scale = scale, rotYDeg = rotYDeg)
-        thread?.setTransform(x, y, scale, rotYDeg)
+        pushTransform()
     }
+
+    /** Extra x offset from the screen layout, on top of the character's own position. */
+    fun setShiftX(dx: Float) {
+        if (state.shiftX == dx) return
+        state = state.copy(shiftX = dx)
+        pushTransform()
+    }
+
+    private fun pushTransform() = thread?.setTransform(state.x + state.shiftX, state.y, state.scale, state.rotYDeg)
 
     // Morph/action commands are transient: dropped (not replayed) if there is no surface yet.
     override fun setMorph(name: String, weight: Float, fade: Float) {

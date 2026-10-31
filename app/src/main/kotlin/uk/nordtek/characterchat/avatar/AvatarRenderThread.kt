@@ -30,6 +30,8 @@ data class AvatarState(
     val y: Float = 0f,
     val scale: Float = 1f,
     val rotYDeg: Float = 0f,
+    /** Layout-driven extra x offset (wide screens), added to [x] when rendering. */
+    val shiftX: Float = 0f,
 )
 
 /**
@@ -151,7 +153,7 @@ class AvatarRenderThread(
             }
             guarded("initial assets") { doLoadAssets(s.modelPath, s.idleVmds) }
             guarded("initial transform") {
-                NativeRenderer.nativeSetTransform(handle, s.x, s.y, s.scale, s.rotYDeg, 0f, 0f)
+                NativeRenderer.nativeSetTransform(handle, s.x + s.shiftX, s.y, s.scale, s.rotYDeg, 0f, 0f)
             }
 
             loop()

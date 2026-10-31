@@ -43,7 +43,13 @@ fun startDestination(onboardingDone: Boolean, loaded: Boolean): Screen? = when {
 
 /** State-based navigation (no library): Chat is the root; Sessions and Settings go back to Chat. */
 @Composable
-fun AppRoot(container: AppContainer, viewModel: ChatViewModel, modifier: Modifier = Modifier) {
+fun AppRoot(
+    container: AppContainer,
+    viewModel: ChatViewModel,
+    modifier: Modifier = Modifier,
+    voiceActive: Boolean = false,
+    onVoiceToggle: () -> Unit = {},
+) {
     // null = the start destination is not decided yet (settings not read): draw only the background, never the chat.
     var screen by rememberSaveable { mutableStateOf<Screen?>(null) }
     var step by rememberSaveable { mutableStateOf(OnboardingStep.Characters) }
@@ -70,6 +76,8 @@ fun AppRoot(container: AppContainer, viewModel: ChatViewModel, modifier: Modifie
                 onOpenSettings = { screen = Screen.Settings },
                 modifier = modifier,
                 llmChoices = llmChoices,
+                voiceActive = voiceActive,
+                onVoiceToggle = onVoiceToggle,
             )
             Screen.Sessions -> SessionListScreen(
                 port = sessionPort,
