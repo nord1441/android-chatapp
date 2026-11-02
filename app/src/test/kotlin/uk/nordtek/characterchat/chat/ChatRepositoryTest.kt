@@ -21,6 +21,7 @@ import uk.nordtek.characterchat.character.CharacterRepository
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.CharacterEntity
 import uk.nordtek.characterchat.llm.LlmMessage
+import java.time.Duration
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -133,11 +134,11 @@ class ChatRepositoryTest {
     fun resumeSetsLastActivityToNow() = runBlocking {
         val s = repo.startSession(1, t0)
         val later = t0.plusSeconds(3 * 3600)
-        assertTrue(SessionPolicy().needsNewSession(s.lastActivityAt, later))
+        assertTrue(SessionPolicy(Duration.ofMinutes(30)).needsNewSession(s.lastActivityAt, later))
         val r = repo.resume(s.id, later)
         assertEquals(later, r.lastActivityAt)
         assertEquals(s.startedAt, r.startedAt)
-        assertFalse(SessionPolicy().needsNewSession(r.lastActivityAt, later))
+        assertFalse(SessionPolicy(Duration.ofMinutes(30)).needsNewSession(r.lastActivityAt, later))
         assertEquals(later, repo.observeSessions().first().single().lastActivityAt)
     }
 

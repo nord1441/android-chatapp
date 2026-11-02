@@ -124,8 +124,8 @@ object ReportConfig {
 /**
  * Chat screen state machine. All state is touched only on [dispatcher] (the main thread in production).
  *
- * Sessions: at start-up the selected character's most recent live session is continued only if it is within the
- * [SessionPolicy] gap; every send re-checks the gap (except the first send after an explicit [resume]). Switching
+ * Sessions: at start-up the selected character's most recent live session is continued if it is within the
+ * [SessionPolicy] gap (none by default); every send re-checks the gap (except the first send after an explicit [resume]). Switching
  * character or [newConversation] always starts a new session; switching LLM keeps it.
  *
  * Long-term memory is recorded in [ChatDeps.appScope] and never awaited, so rotation (viewModelScope cancelled)

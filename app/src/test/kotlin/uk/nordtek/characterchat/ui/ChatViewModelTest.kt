@@ -44,6 +44,7 @@ import uk.nordtek.characterchat.chat.ChatEvent
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.chat.FakeLlmClient
 import uk.nordtek.characterchat.chat.FakeToolHost
+import uk.nordtek.characterchat.chat.SessionPolicy
 import uk.nordtek.characterchat.chat.SessionRow
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.LlmSelection
@@ -140,7 +141,9 @@ class ChatViewModelTest {
         dsFile.delete()
     }
 
-    private fun deps() = ChatDeps(
+    private val thirtyMinutes = SessionPolicy(Duration.ofMinutes(30))
+
+    private fun deps(policy: SessionPolicy = SessionPolicy()) = ChatDeps(
         characters = characters,
         chats = chats,
         settings = settings,
@@ -155,10 +158,11 @@ class ChatViewModelTest {
         appScope = appScope,
         ioDispatcher = dispatcher,
         engineFactory = { _, _, _ -> turns },
+        sessionPolicy = policy,
     )
 
-    private fun newVm(attach: Boolean = true): ChatViewModel {
-        val vm = ViewModelProvider(store, ChatViewModelFactory(deps(), clock, dispatcher))[ChatViewModel::class.java]
+    private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy()): ChatViewModel {
+        val vm = ViewModelProvider(store, ChatViewModelFactory(deps(policy), clock, dispatcher))[ChatViewModel::class.java]
         if (attach) vm.attachAvatar(port, host)
         awaitUntil { vm.uiState.value.ready }
         return vm
@@ -401,10 +405,22 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun byDefaultAnOldSessionIsContinued() {
+        saveCharacters(miku)
+        val old = runBlocking { chats.startSession(miku.id, t0.minus(Duration.ofDays(3))) }
+        val vm = newVm()
+        awaitUntil { vm.uiState.value.sessionId == old.id }
+        vm.sendAndWait("一")
+        clock.now = t0.plus(Duration.ofHours(5))
+        vm.sendAndWait("二")
+        assertEquals(old.id, vm.uiState.value.sessionId)
+    }
+
+    @Test
     fun staleSessionStartsANewOne() {
         saveCharacters(miku)
         val old = runBlocking { chats.startSession(miku.id, t0.minus(Duration.ofMinutes(31))) }
-        val vm = newVm()
+        val vm = newVm(policy = thirtyMinutes)
         settle()
         assertNull(vm.uiState.value.sessionId)
         vm.sendAndWait("やあ")
@@ -415,7 +431,7 @@ class ChatViewModelTest {
     @Test
     fun thirtyMinuteGapDuringUseStartsNewSession() {
         saveCharacters(miku)
-        val vm = newVm()
+        val vm = newVm(policy = thirtyMinutes)
         vm.sendAndWait("一")
         val first = vm.uiState.value.sessionId
         clock.now = t0.plus(Duration.ofMinutes(30))
@@ -479,7 +495,7 @@ class ChatViewModelTest {
         val old = runBlocking {
             chats.startSession(rin.id, t0.minus(Duration.ofHours(5))).also { chats.append(it.id, "user", "昔の話", null, t0.minus(Duration.ofHours(5))) }
         }
-        val vm = newVm()
+        val vm = newVm(policy = thirtyMinutes)
         vm.resume(old.id)
         awaitUntil { vm.uiState.value.sessionId == old.id && vm.uiState.value.character?.id == rin.id && vm.uiState.value.messages.size == 1 }
         assertEquals(rin.id, host.applied.last())
