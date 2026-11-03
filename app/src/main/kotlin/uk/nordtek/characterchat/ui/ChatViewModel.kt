@@ -128,6 +128,8 @@ data class ChatUiState(
     /** The selected model takes image input (from the client's capabilities). */
     val photosSupported: Boolean = false,
     val notice: ChatNotice? = null,
+    /** Branch-edit mode: the draft is an edit of this user message, and sending continues it as a new session. */
+    val branchFromMessageId: Long? = null,
 )
 
 /** How the turn the screen follows ended; voice mode speaks [Reply] and gives up on [Failed]. A blank reply is Reply(""). */
@@ -341,6 +343,32 @@ class ChatViewModel(
         return false
     }
 
+    /**
+     * Enters branch-edit mode for a user message of the current session: the draft becomes its text and copies of its
+     * photos (the unsent draft photos are discarded). Ignored while busy and for other messages.
+     */
+    fun startBranchEdit(messageId: Long) {
+        val s = _state.value
+        if (s.busy) return
+        val m = s.messages.firstOrNull { it.id == messageId && it.role == "user" } ?: return
+        val sid = session.value ?: return
+        launch {
+            val copies = runCatchingNonCancel { withContext(deps.ioDispatcher) { chats.copyAttachmentsForDraft(m.id) } } ?: return@launch
+            if (_state.value.busy || session.value != sid) { copies.forEach(::discard); return@launch } // overtaken meanwhile
+            val old = _state.value.draftPhotos
+            _state.update { it.copy(draftText = m.text, draftPhotos = copies, branchFromMessageId = m.id, notice = null) }
+            old.forEach(::discard)
+        }
+    }
+
+    /** Leaves branch-edit mode: the draft is emptied and its photos (the copies) are discarded. Ignored while busy. */
+    fun cancelBranchEdit() {
+        val s = _state.value
+        if (s.busy || s.branchFromMessageId == null) return
+        _state.update { it.copy(draftText = "", draftPhotos = emptyList(), branchFromMessageId = null) }
+        s.draftPhotos.forEach(::discard)
+    }
+
     fun dismissNotice() = _state.update { it.copy(notice = null) }
 
     private fun discard(a: NewAttachment) {
@@ -361,7 +389,9 @@ class ChatViewModel(
     /**
      * Sends the draft (text and/or photos). Photos with a model that takes no images are refused with
      * [ChatNotice.PHOTOS_UNSUPPORTED] and stay in the draft. The draft is cleared when the turn starts and put back
-     * if the user message could not be stored.
+     * if the user message could not be stored. In branch-edit mode the current session is first branched at the
+     * edited message and the screen switches to the branch (the original is left as it was); if that fails the
+     * draft and the mode are kept.
      */
     fun send() {
         val s = _state.value
@@ -373,11 +403,14 @@ class ChatViewModel(
             _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
             return
         }
-        startTurn(t, photos, fromDraft = true)
+        startTurn(t, photos, fromDraft = true, branchAt = s.branchFromMessageId)
     }
 
-    /** [fromDraft]: the message is the draft, which is cleared now and put back if the turn cannot start. */
-    private fun startTurn(t: String, photos: List<NewAttachment>, fromDraft: Boolean) {
+    /**
+     * [fromDraft]: the message is the draft, which is cleared now and put back if the turn cannot start.
+     * [branchAt]: the user message of the current session to branch at before sending.
+     */
+    private fun startTurn(t: String, photos: List<NewAttachment>, fromDraft: Boolean, branchAt: Long? = null) {
         _state.update {
             val base = it.copy(busy = true, error = null, streamingText = "", toolStatus = null)
             if (fromDraft) base.copy(draftText = "", draftPhotos = emptyList(), notice = null) else base
@@ -394,6 +427,7 @@ class ChatViewModel(
             val sel = _state.value.llm ?: return@launch notStarted(NO_LLM)
             val imagesAllowed = refreshPhotoSupport(sel)
             val (row, history) = try {
+                if (branchAt != null) switchToBranch(branchAt)
                 val row = ensureSession(c)
                 // read BEFORE the new user message
                 val history = withContext(deps.ioDispatcher) { chats.toHistory(row.id, imagesAllowed) }
@@ -435,6 +469,15 @@ class ChatViewModel(
         cancelRevert()
         val next = transform(turn)
         turnJob = launch { runTurn(next, sel) }
+    }
+
+    /** Branches the current session at [messageId] and follows the branch; the first send there skips the gap rule. */
+    private suspend fun switchToBranch(messageId: Long) {
+        val source = requireNotNull(session.value) { "No session to branch" }
+        val row = chats.branch(source, messageId, clock.instant())
+        session.value = row.id
+        skipGapOnce = true
+        _state.update { it.copy(sessionId = row.id, branchFromMessageId = null) }
     }
 
     private suspend fun ensureSession(c: Character): SessionRow {
@@ -566,7 +609,12 @@ class ChatViewModel(
         skipGapOnce = false
         session.value = null
         val unsent = _state.value.draftPhotos
-        _state.update { it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, draftPhotos = emptyList(), notice = null) }
+        _state.update {
+            // A branch edit belongs to the conversation being left: its text goes too.
+            val text = if (it.branchFromMessageId != null) "" else it.draftText
+            it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, draftPhotos = emptyList(), notice = null,
+                draftText = text, branchFromMessageId = null)
+        }
         unsent.forEach(::discard)
     }
 

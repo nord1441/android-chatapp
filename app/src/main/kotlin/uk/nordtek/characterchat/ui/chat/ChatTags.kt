@@ -10,6 +10,9 @@ object ChatTags {
     const val BUBBLE_PHOTO = "bubble_photo"
     const val RETRY_WITHOUT_PHOTOS = "retry_without_photos"
     const val PHOTO_VIEWER = "photo_viewer"
+    const val BRANCH_EDIT = "branch_edit"
+    const val BRANCH_BANNER = "branch_banner"
+    const val BRANCH_CANCEL = "branch_cancel"
 
     /** Thumbnail [index] in the draft strip. */
     fun draftPhoto(index: Int) = "draft_photo_$index"

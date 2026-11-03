@@ -31,6 +31,9 @@
     <string name="chat_dismiss_error">エラーを閉じる</string>
     <string name="chat_copy">コピー</string>
     <string name="chat_report">報告</string>
+    <string name="chat_branch_edit">編集して分岐</string>
+    <string name="chat_branch_banner">✎ 分岐して送信（元の会話は残ります）</string>
+    <string name="chat_branch_cancel">分岐をやめる</string>
     <string name="chat_copied">コピーしました</string>
     <string name="chat_report_chooser">報告メールを送る</string>
     <string name="chat_report_no_app">メールアプリが見つかりません</string>

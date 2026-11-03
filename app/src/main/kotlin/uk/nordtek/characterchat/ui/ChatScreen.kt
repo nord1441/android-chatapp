@@ -94,6 +94,8 @@ fun ChatScreen(
             onCopy = { copyToClipboard(context, it) },
             onReport = { id -> sendReport(context, viewModel.report(id)) },
             onVoiceToggle = onVoiceToggle,
+            onBranchEdit = viewModel::startBranchEdit,
+            onCancelBranch = viewModel::cancelBranchEdit,
         )
     }
     ChatScreenContent(

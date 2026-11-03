@@ -75,6 +75,8 @@ class ChatScreenContentTest {
         onCopy = { calls += "copy:$it" },
         onReport = { calls += "report:$it" },
         onVoiceToggle = { calls += "voice" },
+        onBranchEdit = { calls += "branch:$it" },
+        onCancelBranch = { calls += "cancelBranch" },
     )
 
     private var draftSink: (String) -> Unit = {}
@@ -300,5 +302,39 @@ class ChatScreenContentTest {
     @Test fun retryWithoutPhotosHiddenOtherwise() {
         show(base.copy(error = ChatError(null, "失敗", canRetry = true)))
         rule.onNodeWithTag(ChatTags.RETRY_WITHOUT_PHOTOS).assertDoesNotExist()
+    }
+
+    // ---- edit and branch ----
+
+    @Test fun userBubbleMenuHasBranchEdit() {
+        show(base.copy(messages = listOf(msg(1, "user", "自分"), msg(2, "assistant", "返事"))))
+        rule.onNodeWithText("自分").performTouchInput { longClick() }
+        rule.onNodeWithTag(ChatTags.BRANCH_EDIT).assertIsEnabled()
+        rule.onNodeWithText("編集して分岐").performClick()
+        assertEquals(listOf("branch:1"), calls)
+        rule.onNodeWithText("返事").performTouchInput { longClick() }
+        rule.onNodeWithText("コピー").assertIsDisplayed()
+        rule.onNodeWithText("編集して分岐").assertDoesNotExist()
+    }
+
+    @Test fun branchEditDisabledWhileBusy() {
+        show(base.copy(messages = listOf(msg(1, "user", "自分")), busy = true))
+        rule.onNodeWithText("自分").performTouchInput { longClick() }
+        rule.onNodeWithTag(ChatTags.BRANCH_EDIT).assertIsNotEnabled()
+    }
+
+    @Test fun branchBannerShownAndCancellable() {
+        show(base)
+        rule.onNodeWithTag(ChatTags.BRANCH_BANNER).assertDoesNotExist()
+        rule.onNodeWithText("✎ 分岐して送信（元の会話は残ります）").assertDoesNotExist()
+    }
+
+    @Test fun branchBannerCancelCallsBack() {
+        show(base.copy(messages = listOf(msg(1, "user", "自分")), draftText = "自分", branchFromMessageId = 1))
+        rule.onNodeWithTag(ChatTags.BRANCH_BANNER).assertIsDisplayed()
+        rule.onNodeWithText("✎ 分岐して送信（元の会話は残ります）").assertIsDisplayed()
+        rule.onNodeWithTag(ChatTags.BRANCH_CANCEL).assertIsDisplayed()
+        rule.onNodeWithContentDescription("分岐をやめる").performClick()
+        assertEquals(listOf("cancelBranch"), calls)
     }
 }

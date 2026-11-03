@@ -1219,4 +1219,206 @@ class ChatViewModelTest {
         assertEquals("やあ", turns.requests.single().text)
         assertEquals("", vm.uiState.value.draftText)
     }
+
+    // ---- edit and branch ------------------------------------------------------------------------------------
+
+    private fun ChatViewModel.userMessage(text: String) = uiState.value.messages.first { it.role == "user" && it.text == text }
+
+    private fun ChatViewModel.branchAndWait(messageId: Long) {
+        startBranchEdit(messageId)
+        awaitUntil { uiState.value.branchFromMessageId == messageId }
+    }
+
+    @Test
+    fun branchEditPrefillsDraft() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("パスタにした")
+        vm.sendDraftAndWait()
+        val u1 = vm.userMessage("パスタにした")
+        vm.branchAndWait(u1.id)
+        val s = vm.uiState.value
+        assertEquals("パスタにした", s.draftText)
+        assertEquals(1, s.draftPhotos.size)
+        assertNotEquals(u1.attachments.single().path, s.draftPhotos.single().path)
+        assertTrue(File(attDir, s.draftPhotos.single().path).exists())
+        assertEquals(u1.id, s.branchFromMessageId)
+    }
+
+    @Test
+    fun branchEditOfPhotoOnlyMessage() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.sendDraftAndWait()
+        val u1 = vm.uiState.value.messages.first { it.role == "user" }
+        val original = vm.uiState.value.sessionId!!
+        vm.branchAndWait(u1.id)
+        assertEquals("", vm.uiState.value.draftText)
+        val copy = vm.uiState.value.draftPhotos.single()
+        vm.sendDraftAndWait()
+        assertEquals(2, turns.requests.size)
+        assertEquals("", turns.requests.last().text)
+        assertEquals(1, turns.requests.last().images.size)
+        val branch = vm.uiState.value.sessionId!!
+        assertNotEquals(original, branch)
+        val sent = messagesOf(branch).single { it.role == "user" }
+        assertEquals(copy.path, sent.attachments.single().path)
+        assertTrue("sent photo kept", File(attDir, copy.path).exists())
+        assertTrue(photos.discarded.isEmpty())
+    }
+
+    @Test
+    fun branchSendCreatesNewSessionAndKeepsOriginal() {
+        saveCharacters(miku)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        vm.sendAndWait("二")
+        val original = vm.uiState.value.sessionId!!
+        vm.branchAndWait(vm.userMessage("二").id)
+        assertEquals("二", vm.uiState.value.draftText)
+        vm.setDraftText("オムライスにした")
+        vm.sendDraftAndWait()
+        val branch = vm.uiState.value.sessionId!!
+        assertNotEquals(original, branch)
+        assertNull(vm.uiState.value.branchFromMessageId)
+        assertEquals(listOf("一", "はい", "オムライスにした", "はい"), messagesOf(branch).map { it.text })
+        assertEquals(listOf("一", "はい", "二", "はい"), messagesOf(original).map { it.text })
+        assertEquals(listOf("一", "はい", "オムライスにした", "はい"), vm.uiState.value.messages.map { it.text })
+        assertEquals(listOf(LlmMessage.User("一"), LlmMessage.Assistant("[emotion:joy]はい", emptyList())), turns.requests.last().history)
+        assertEquals("オムライスにした", turns.requests.last().text)
+        assertEquals(original, sessions().first { it.id == branch }.branchedFromSessionId)
+        awaitUntil { recorded.size == 3 }
+        assertEquals(branch, recorded.last().session.id)
+        assertNull(recorded.last().session.notionPageId) // a brand-new session for long-term memory
+        // the next send continues the branch
+        vm.sendAndWait("三")
+        assertEquals(branch, vm.uiState.value.sessionId)
+    }
+
+    @Test
+    fun branchOfABranchIsAllowed() {
+        saveCharacters(miku)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        vm.sendAndWait("二")
+        vm.branchAndWait(vm.userMessage("二").id)
+        vm.setDraftText("二b")
+        vm.sendDraftAndWait()
+        val first = vm.uiState.value.sessionId!!
+        vm.branchAndWait(vm.userMessage("二b").id)
+        vm.setDraftText("二c")
+        vm.sendDraftAndWait()
+        val second = vm.uiState.value.sessionId!!
+        assertNotEquals(first, second)
+        assertEquals(listOf("一", "はい", "二c", "はい"), messagesOf(second).map { it.text })
+        assertEquals(listOf("一", "はい", "二b", "はい"), messagesOf(first).map { it.text })
+    }
+
+    @Test
+    fun branchEditIgnoredWhileBusy() {
+        saveCharacters(miku)
+        val gate = CompletableDeferred<Unit>()
+        turns.script = { flow { gate.await(); emit(ChatEvent.TurnComplete("はい", Emotion.NEUTRAL)) } }
+        val vm = newVm()
+        vm.send("一")
+        awaitUntil { vm.uiState.value.busy && vm.uiState.value.messages.isNotEmpty() }
+        vm.startBranchEdit(vm.userMessage("一").id)
+        settle()
+        assertNull(vm.uiState.value.branchFromMessageId)
+        assertEquals("", vm.uiState.value.draftText)
+        gate.complete(Unit)
+        awaitUntil { vm.idle() }
+    }
+
+    @Test
+    fun branchEditIgnoresAssistantMessages() {
+        saveCharacters(miku)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        vm.startBranchEdit(vm.uiState.value.messages.first { it.role == "assistant" }.id)
+        settle()
+        assertNull(vm.uiState.value.branchFromMessageId)
+        assertEquals("", vm.uiState.value.draftText)
+    }
+
+    @Test
+    fun branchEditReplacesUnsentPhotos() {
+        val vm = photoVm()
+        vm.setDraftText("一")
+        vm.sendDraftAndWait()
+        vm.addAndWait(1)
+        val unsent = vm.uiState.value.draftPhotos.single()
+        vm.branchAndWait(vm.userMessage("一").id)
+        assertEquals("一", vm.uiState.value.draftText)
+        assertTrue(vm.uiState.value.draftPhotos.isEmpty())
+        assertEquals(listOf(unsent), photos.discarded.toList())
+    }
+
+    @Test
+    fun cancelBranchEditClearsDraftAndDiscardsCopies() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("パスタにした")
+        vm.sendDraftAndWait()
+        val u1 = vm.userMessage("パスタにした")
+        vm.branchAndWait(u1.id)
+        val copy = vm.uiState.value.draftPhotos.single()
+        vm.cancelBranchEdit()
+        val s = vm.uiState.value
+        assertNull(s.branchFromMessageId)
+        assertEquals("", s.draftText)
+        assertTrue(s.draftPhotos.isEmpty())
+        assertFalse(File(attDir, copy.path).exists())
+        assertTrue("original photo untouched", File(attDir, u1.attachments.single().path).exists())
+    }
+
+    @Test
+    fun newConversationLeavesBranchEditAndDiscardsCopies() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("パスタにした")
+        vm.sendDraftAndWait()
+        vm.branchAndWait(vm.userMessage("パスタにした").id)
+        val copy = vm.uiState.value.draftPhotos.single()
+        vm.newConversation()
+        val s = vm.uiState.value
+        assertNull(s.branchFromMessageId)
+        assertEquals("", s.draftText)
+        assertTrue(s.draftPhotos.isEmpty())
+        assertFalse(File(attDir, copy.path).exists())
+    }
+
+    @Test
+    fun switchCharacterLeavesBranchEdit() {
+        saveCharacters(miku, rin)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        vm.branchAndWait(vm.userMessage("一").id)
+        vm.switchCharacter(rin.id)
+        awaitUntil { vm.uiState.value.character?.id == rin.id }
+        assertNull(vm.uiState.value.branchFromMessageId)
+        assertEquals("", vm.uiState.value.draftText)
+    }
+
+    @Test
+    fun failedBranchKeepsDraftAndBranchMode() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("パスタにした")
+        vm.sendDraftAndWait()
+        val original = vm.uiState.value.sessionId!!
+        val u1 = vm.userMessage("パスタにした")
+        vm.branchAndWait(u1.id)
+        val copy = vm.uiState.value.draftPhotos.single()
+        runBlocking { chats.deleteLocal(original) } // deleted behind the screen's back: branch() throws
+        vm.setDraftText("オムライスにした")
+        vm.sendDraftAndWait()
+        val s = vm.uiState.value
+        assertEquals(ChatError(null, ChatViewModel.SAVE_FAILED, false), s.error)
+        assertEquals("オムライスにした", s.draftText)
+        assertEquals(listOf(copy), s.draftPhotos)
+        assertTrue(File(attDir, copy.path).exists())
+        assertEquals(u1.id, s.branchFromMessageId)
+        assertEquals(1, turns.requests.size)
+    }
 }

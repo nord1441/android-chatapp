@@ -110,6 +110,9 @@ data class ChatCallbacks(
     val onCopy: (String) -> Unit = {},
     val onReport: (Long) -> Unit = {},
     val onVoiceToggle: () -> Unit = {},
+    /** Edit a sent user message and continue it as a branch (its id). */
+    val onBranchEdit: (Long) -> Unit = {},
+    val onCancelBranch: () -> Unit = {},
 )
 
 /** Wide screens (tablets, from nearly square to landscape): the character on the left, the thread on the right. */
@@ -194,6 +197,7 @@ fun ChatScreenContent(
                         reading = readingState,
                         onCopy = callbacks.onCopy,
                         onReport = callbacks.onReport,
+                        onBranchEdit = callbacks.onBranchEdit,
                         photoRoot = photoRoot,
                         onOpenPhoto = { viewing = it },
                         modifier = Modifier.align(Alignment.BottomCenter),
@@ -412,6 +416,7 @@ private fun HistoryOverlay(
     reading: State<Float>,
     onCopy: (String) -> Unit,
     onReport: (Long) -> Unit,
+    onBranchEdit: (Long) -> Unit,
     photoRoot: File,
     onOpenPhoto: (File) -> Unit,
     modifier: Modifier = Modifier,
@@ -460,6 +465,7 @@ private fun HistoryOverlay(
             Bubble(
                 m.role, m.text, m.id, live = false, onCopy = onCopy, onReport = onReport,
                 photos = m.attachments.map { File(photoRoot, it.path) }, onOpenPhoto = onOpenPhoto,
+                onBranchEdit = onBranchEdit, branchEnabled = !state.busy,
             )
         }
     }
@@ -476,6 +482,9 @@ private fun Bubble(
     onReport: (Long) -> Unit,
     photos: List<File> = emptyList(),
     onOpenPhoto: (File) -> Unit = {},
+    onBranchEdit: (Long) -> Unit = {},
+    /** "Edit and branch" is offered on user messages, disabled while a reply is pending. */
+    branchEnabled: Boolean = false,
 ) {
     val side = bubbleAlignment(role)
     val isUser = side == BubbleSide.END
@@ -490,7 +499,7 @@ private fun Bubble(
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .then(
-                        if (!isUser && messageId != null) {
+                        if (messageId != null) {
                             Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true })
                         } else {
                             Modifier
@@ -503,10 +512,19 @@ private fun Bubble(
                     if (text.isNotEmpty() || photos.isEmpty()) Text(text, style = MaterialTheme.typography.bodyLarge)
                 }
             }
-            if (!isUser && messageId != null) {
+            if (messageId != null) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.chat_copy)) }, onClick = { menu = false; onCopy(text) })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_report)) }, onClick = { menu = false; onReport(messageId) })
+                    if (isUser) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_branch_edit)) },
+                            onClick = { menu = false; onBranchEdit(messageId) },
+                            enabled = branchEnabled,
+                            modifier = Modifier.testTag(ChatTags.BRANCH_EDIT),
+                        )
+                    } else {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_report)) }, onClick = { menu = false; onReport(messageId) })
+                    }
                 }
             }
         }
@@ -549,6 +567,7 @@ private fun InputBar(state: ChatUiState, callbacks: ChatCallbacks, voiceActive: 
             .imePadding()
             .navigationBarsPadding(),
     ) {
+        if (state.branchFromMessageId != null) BranchBanner(enabled = !state.busy, onCancel = callbacks.onCancelBranch)
         if (state.draftPhotos.isNotEmpty()) {
             Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val removeDesc = stringResource(R.string.chat_photo_remove)
@@ -609,5 +628,27 @@ private fun InputBar(state: ChatUiState, callbacks: ChatCallbacks, voiceActive: 
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = desc },
             ) { Text("➤", style = MaterialTheme.typography.titleLarge) }
         }
+    }
+}
+
+/** Shown above the input while the draft is an edit that will be sent as a new branch; ✕ leaves the mode. */
+@Composable
+private fun BranchBanner(enabled: Boolean, onCancel: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp).testTag(ChatTags.BRANCH_BANNER),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.chat_branch_banner),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        val desc = stringResource(R.string.chat_branch_cancel)
+        IconButton(
+            onClick = onCancel,
+            enabled = enabled,
+            modifier = Modifier.testTag(ChatTags.BRANCH_CANCEL).semantics { contentDescription = desc },
+        ) { Text("✕") }
     }
 }
