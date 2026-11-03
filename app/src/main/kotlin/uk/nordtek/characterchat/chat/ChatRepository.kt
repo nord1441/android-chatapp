@@ -1,7 +1,9 @@
 package uk.nordtek.characterchat.chat
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.data.AttachmentEntity
 import uk.nordtek.characterchat.data.ChatDao
@@ -123,7 +125,8 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
     /**
      * Starts a new session holding the messages of [sourceSessionId] before [atMessageId] (a user message of that
      * session), with the same character and title. Photos are copied to NEW files, so deleting either conversation
-     * never removes the other's photos. [IllegalArgumentException] for an unknown/deleted source or a message that is
+     * never removes the other's photos (a user message whose photos all failed to copy keeps a "[写真N枚]" text
+     * instead). [IllegalArgumentException] for an unknown/deleted source or a message that is
      * not a user message of it.
      */
     suspend fun branch(sourceSessionId: Long, atMessageId: Long, now: Instant): SessionRow {
@@ -132,6 +135,7 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
         val idx = msgs.indexOfFirst { it.message.id == atMessageId }
         require(idx >= 0 && msgs[idx].message.role == "user") { "Not a user message of the session: $atMessageId" }
         val copied = mutableListOf<String>()
+        var inserted = false
         try {
             val rows = msgs.take(idx).map { m ->
                 val atts = m.attachments.sortedBy { it.ordinal }.mapNotNull { a ->
@@ -140,16 +144,22 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
                     copied += name
                     a.copy(path = name)
                 }.mapIndexed { i, a -> a.copy(ordinal = i) }
-                m.message to atts
+                // Every photo lost: keep a placeholder so the turn never becomes an empty user message.
+                val msg = if (m.attachments.isNotEmpty() && atts.isEmpty()) {
+                    m.message.copy(text = PhotoText.placeholder(m.attachments.size, m.message.text))
+                } else m.message
+                msg to atts
             }
             val e = SessionEntity(
                 characterId = source.characterId, startedAt = now.toEpochMilli(), lastActivityAt = now.toEpochMilli(),
                 notionPageId = null, title = source.title,
                 branchedFromSessionId = sourceSessionId, branchedFromMessageId = atMessageId,
             )
-            return e.copy(id = dao.insertBranch(e, rows)).toRow()
+            // Not cancellable: once the rows are committed their files must stay, even if the caller is cancelled.
+            val id = withContext(NonCancellable) { dao.insertBranch(e, rows).also { inserted = true } }
+            return e.copy(id = id).toRow()
         } catch (t: Throwable) {
-            copied.forEach { runCatching { files.delete(it) } }
+            if (!inserted) copied.forEach { runCatching { files.delete(it) } }
             throw t
         }
     }

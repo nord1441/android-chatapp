@@ -3,7 +3,10 @@ package uk.nordtek.characterchat.chat
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -21,7 +24,11 @@ import org.robolectric.RobolectricTestRunner
 import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.character.CharacterRepository
 import uk.nordtek.characterchat.data.AppDatabase
+import uk.nordtek.characterchat.data.AttachmentEntity
 import uk.nordtek.characterchat.data.CharacterEntity
+import uk.nordtek.characterchat.data.ChatDao
+import uk.nordtek.characterchat.data.MessageEntity
+import uk.nordtek.characterchat.data.SessionEntity
 import uk.nordtek.characterchat.llm.LlmMessage
 import java.io.File
 import java.time.Duration
@@ -409,5 +416,59 @@ class ChatRepositoryTest {
         assertEquals("PIC1", File(dir, copies[0].path).readText())
         assertEquals(emptyList<NewAttachment>(), repo.copyAttachmentsForDraft(msgs[2].id))
         assertEquals(emptyList<NewAttachment>(), repo.copyAttachmentsForDraft(9_999))
+    }
+
+    /** A repo whose insertBranch runs [after] once the real insert has committed (or [fail]s instead of inserting). */
+    private fun repoWithInsert(fail: Throwable? = null, after: suspend () -> Unit = {}): ChatRepository {
+        val real = db.chatDao()
+        val dao = object : ChatDao by real {
+            override suspend fun insertBranch(session: SessionEntity, messages: List<Pair<MessageEntity, List<AttachmentEntity>>>): Long {
+                fail?.let { throw it }
+                val id = real.insertBranch(session, messages)
+                after()
+                return id
+            }
+        }
+        return ChatRepository(dao, DirAttachmentFiles(dir))
+    }
+
+    @Test
+    fun branchCancelledAfterCommitKeepsTheCopiedFiles() = runBlocking {
+        val (s, msgs) = branchSource()
+        lateinit var job: Job
+        // Like Room's suspend transaction: the rows are committed, then the caller's cancellation is noticed on exit.
+        val r = repoWithInsert(after = { job.cancel(); yield() })
+        job = launch { r.branch(s.id, msgs[2].id, t0.plusSeconds(100)) }
+        job.join()
+        val branch = repo.observeSessions().first().single { it.id != s.id }
+        val att = repo.observeMessages(branch.id).first()[0].attachments.single()
+        assertTrue("committed rows keep their photo file", File(dir, att.path).exists())
+    }
+
+    @Test
+    fun branchInsertFailureDeletesTheCopies() = runBlocking {
+        val (s, msgs) = branchSource()
+        val r = repoWithInsert(fail = IllegalStateException("disk full"))
+        try { r.branch(s.id, msgs[2].id, t0.plusSeconds(100)); fail() } catch (_: IllegalStateException) {}
+        assertEquals(listOf("src1.jpg"), dir.list()!!.toList())
+        assertEquals(1, repo.observeSessions().first().size)
+    }
+
+    @Test
+    fun branchOfPhotoOnlyMessageWithMissingFileKeepsAPlaceholder() = runBlocking {
+        val s = repo.startSession(3, t0)
+        repo.append(s.id, "user", "", null, t0.plusSeconds(10), attachments = listOf(photo("only.jpg")))
+        repo.append(s.id, "assistant", "a1", null, t0.plusSeconds(11))
+        repo.append(s.id, "user", "see", null, t0.plusSeconds(20), attachments = listOf(photo("gone.jpg")))
+        repo.append(s.id, "assistant", "a2", null, t0.plusSeconds(21))
+        repo.append(s.id, "user", "u3", null, t0.plusSeconds(30))
+        File(dir, "only.jpg").delete()
+        File(dir, "gone.jpg").delete()
+        val msgs = repo.observeMessages(s.id).first()
+        val b = repo.branch(s.id, msgs[4].id, t0.plusSeconds(100))
+        val got = repo.observeMessages(b.id).first()
+        assertEquals(listOf("[写真1枚]", "a1", "[写真1枚] see", "a2"), got.map { it.text })
+        assertTrue(got.all { it.attachments.isEmpty() })
+        assertEquals(LlmMessage.User("[写真1枚]"), repo.toHistory(b.id, true).first())
     }
 }
