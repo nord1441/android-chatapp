@@ -15,6 +15,17 @@
     <string name="chat_no_character_name">キャラクター</string>
     <string name="chat_llm_none">LLM</string>
     <string name="chat_tool_running">ツールを実行中: %1$s</string>
+    <string name="chat_attach">写真を添付</string>
+    <string name="chat_attach_camera">カメラで撮る</string>
+    <string name="chat_attach_gallery">ギャラリーから選ぶ</string>
+    <string name="chat_photos_unsupported">いまのモデル（%1$s）は画像に対応していません</string>
+    <string name="chat_photos_maybe_unsupported">いまのモデルは画像に対応していないかもしれません</string>
+    <string name="chat_retry_without_photos">写真なしで送り直す</string>
+    <string name="chat_photo_unreadable">この写真は読み込めませんでした</string>
+    <string name="chat_photos_limit">写真は1回に4枚までです（最初の4枚を使います）</string>
+    <string name="chat_photo_remove">写真を外す</string>
+    <string name="chat_photo_close">閉じる</string>
+    <string name="chat_photo_description">添付した写真</string>
     <string name="chat_retry">再試行</string>
     <string name="chat_open_settings">設定を開く</string>
     <string name="chat_dismiss_error">エラーを閉じる</string>

@@ -78,6 +78,7 @@ fun AppRoot(
                 llmChoices = llmChoices,
                 voiceActive = voiceActive,
                 onVoiceToggle = onVoiceToggle,
+                photoRoot = container.attachmentFiles.root,
             )
             Screen.Sessions -> SessionListScreen(
                 port = sessionPort,

@@ -7,6 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,13 +45,41 @@ fun ChatScreen(
     llmChoices: List<LlmSelection> = emptyList(),
     voiceActive: Boolean = false,
     onVoiceToggle: () -> Unit = {},
+    photoRoot: File = File("attachments"),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var noticeRes by remember { mutableStateOf<Int?>(null) }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ChatViewModel.MAX_PHOTOS)) { uris ->
+        viewModel.addPhotos(uris)
+    }
+    // The pending camera file survives process death while the camera app is in front.
+    var pendingCamera by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = pendingCamera?.let(::File)
+        if (ok && file != null && file.length() > 0) {
+            // addPhotos copies the picture asynchronously, so the temp file is removed with the next capture / screen start.
+            viewModel.addPhotos(listOf(Uri.fromFile(file)))
+        } else {
+            file?.delete()
+        }
+    }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { cameraDir(context).listFiles()?.forEach { it.delete() } } }
     val callbacks = remember(viewModel, onOpenSessions, onOpenSettings, onVoiceToggle, context) {
         ChatCallbacks(
-            onSend = viewModel::send,
+            onSend = { viewModel.send() },
+            onDraftChange = viewModel::setDraftText,
+            onAttachGallery = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onAttachCamera = {
+                val dir = cameraDir(context).apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                val file = File.createTempFile("camera", ".jpg", dir)
+                pendingCamera = file.path
+                camera.launch(FileProvider.getUriForFile(context, context.packageName + ".photos", file))
+            },
+            onAttachPressed = viewModel::onAttachPressed,
+            onRemovePhoto = viewModel::removePhoto,
+            onRetryWithoutPhotos = viewModel::retryWithoutPhotos,
+            onDismissNotice = viewModel::dismissNotice,
             onRetry = viewModel::retry,
             onOpenSessions = onOpenSessions,
             onOpenSettings = onOpenSettings,
@@ -59,6 +96,7 @@ fun ChatScreen(
         callbacks = callbacks,
         modifier = modifier,
         llmChoices = llmChoices,
+        photoRoot = photoRoot,
         voiceActive = voiceActive,
         avatarNotice = noticeRes?.let { androidx.compose.ui.res.stringResource(it) },
         avatarLayer = { shiftX -> AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }, shiftX = shiftX) },
@@ -89,3 +127,5 @@ private fun sendReport(context: Context, draft: ReportDraft?) {
         Toast.makeText(context, R.string.chat_report_no_app, Toast.LENGTH_LONG).show()
     }
 }
+
+private fun cameraDir(context: Context) = File(context.cacheDir, "camera")
