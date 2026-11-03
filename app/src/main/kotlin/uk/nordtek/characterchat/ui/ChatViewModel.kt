@@ -103,7 +103,7 @@ data class ChatDeps(
 
 /**
  * A user-visible error: [message] is an LlmException message or a fixed text, never a raw Throwable message.
- * [canRetryWithoutPhotos]: the request carried images and was rejected as a bad request, so the model may not take images.
+ * [canRetryWithoutPhotos]: the request carried images and was rejected (HTTP 400/413/422), so the model may not take images.
  */
 data class ChatError(val kind: LlmErrorKind?, val message: String, val canRetry: Boolean, val canRetryWithoutPhotos: Boolean = false)
 
@@ -347,10 +347,15 @@ class ChatViewModel(
         try { deps.photos.discard(a) } catch (_: Exception) { } // a leftover file is swept later
     }
 
-    /** Sends [text] as the draft text (with any draft photos). Kept for voice mode and callers without a draft. */
+    /**
+     * Sends [text] alone (voice mode): no photos, and the draft (text and photos) is left untouched. No effect while
+     * busy or for blank text.
+     */
     fun send(text: String) {
-        setDraftText(text)
-        send()
+        if (_state.value.busy) return
+        val t = text.trim()
+        if (t.isEmpty()) return
+        startTurn(t, emptyList(), fromDraft = false)
     }
 
     /**
@@ -368,15 +373,21 @@ class ChatViewModel(
             _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
             return
         }
+        startTurn(t, photos, fromDraft = true)
+    }
+
+    /** [fromDraft]: the message is the draft, which is cleared now and put back if the turn cannot start. */
+    private fun startTurn(t: String, photos: List<NewAttachment>, fromDraft: Boolean) {
         _state.update {
-            it.copy(busy = true, error = null, streamingText = "", toolStatus = null, draftText = "", draftPhotos = emptyList(), notice = null)
+            val base = it.copy(busy = true, error = null, streamingText = "", toolStatus = null)
+            if (fromDraft) base.copy(draftText = "", draftPhotos = emptyList(), notice = null) else base
         }
         cancelRevert()
         retryTurn = null
         turnJob = launch {
             initJob.join()
             fun notStarted(message: String) {
-                restoreDraft(t, photos)
+                if (fromDraft) restoreDraft(t, photos)
                 fail(null, ChatError(null, message, false))
             }
             val c = _state.value.character ?: return@launch notStarted(NO_CHARACTER)
@@ -481,9 +492,9 @@ class ChatViewModel(
         if (activeTurn === turn) activeTurn = null
     }
 
-    /** A plain bad request (not a key problem) for a request with images: the model may not take images. */
+    /** A rejected payload (400/413/422, not a key problem) for a request with images: the model may not take images. */
     private fun errorFor(turn: Turn, e: LlmException): ChatError =
-        if (e.httpCode == 400 && e.kind == LlmErrorKind.OTHER && turn.sendsImages) {
+        if (e.httpCode in PAYLOAD_REJECTED && e.kind == LlmErrorKind.OTHER && turn.sendsImages) {
             ChatError(e.kind, PHOTOS_MAYBE_UNSUPPORTED, canRetry = true, canRetryWithoutPhotos = true)
         } else {
             ChatError(e.kind, e.message ?: INTERRUPTED, true)
@@ -659,6 +670,8 @@ class ChatViewModel(
         const val SAVE_FAILED = "メッセージを保存できませんでした"
         /** = strings.xml chat_photos_maybe_unsupported. */
         const val PHOTOS_MAYBE_UNSUPPORTED = "いまのモデルは画像に対応していないかもしれません"
+        /** HTTP codes that, for a request with images, suggest the model does not take them. */
+        private val PAYLOAD_REJECTED = setOf(400, 413, 422)
         /** Photos per message. */
         const val MAX_PHOTOS = 4
         const val REPORT_SUBJECT = "[Character Chat] AIの返事の報告"

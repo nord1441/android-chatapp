@@ -1069,6 +1069,21 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun payloadErrorsWithPhotosOfferRetryWithoutPhotos() {
+        for (code in listOf(400, 413, 422)) {
+            turns.requests.clear()
+            failWith(code)
+            val vm = photoVm()
+            vm.addAndWait(1)
+            vm.sendDraftAndWait()
+            val e = vm.uiState.value.error!!
+            assertTrue("HTTP $code", e.canRetryWithoutPhotos)
+            assertEquals("いまのモデルは画像に対応していないかもしれません", e.message)
+            store.clear()
+        }
+    }
+
+    @Test
     fun badRequestWithoutPhotosDoesNotOfferRetryWithoutPhotos() {
         failWith(400)
         val vm = photoVm()
@@ -1080,7 +1095,7 @@ class ChatViewModelTest {
 
     @Test
     fun authAndRateLimitErrorsWithPhotosDoNotOfferRetryWithoutPhotos() {
-        for ((code, kind) in listOf(400 to LlmErrorKind.INVALID_KEY, 401 to LlmErrorKind.INVALID_KEY, 403 to LlmErrorKind.INVALID_KEY, 429 to LlmErrorKind.RATE_LIMIT)) {
+        for ((code, kind) in listOf(400 to LlmErrorKind.INVALID_KEY, 401 to LlmErrorKind.INVALID_KEY, 403 to LlmErrorKind.INVALID_KEY, 429 to LlmErrorKind.RATE_LIMIT, 500 to LlmErrorKind.OTHER)) {
             turns.requests.clear()
             failWith(code, kind)
             val vm = photoVm()
@@ -1143,6 +1158,57 @@ class ChatViewModelTest {
         vm.sendDraftAndWait()
         awaitUntil { recorded.isNotEmpty() }
         assertEquals("[写真2枚] 見て", recorded[0].userText)
+    }
+
+    @Test
+    fun sendTextWhileBusyLeavesTheDraftAlone() {
+        val gate = CompletableDeferred<Unit>()
+        turns.script = { flow { gate.await(); emit(ChatEvent.TurnComplete("ok", Emotion.NEUTRAL)) } }
+        val vm = photoVm()
+        vm.send("一")
+        awaitUntil { vm.uiState.value.busy && turns.requests.size == 1 }
+        vm.setDraftText("abc")
+        vm.addAndWait(1)
+        vm.send("x")
+        settle()
+        assertEquals(1, turns.requests.size)
+        assertEquals("abc", vm.uiState.value.draftText)
+        assertEquals(1, vm.uiState.value.draftPhotos.size)
+        gate.complete(Unit)
+        awaitUntil { vm.idle() }
+    }
+
+    @Test
+    fun sendTextSendsOnlyThatTextAndKeepsTheDraft() {
+        val vm = photoVm()
+        vm.setDraftText("abc")
+        vm.addAndWait(1)
+        val photo = vm.uiState.value.draftPhotos.single()
+        vm.sendAndWait("x")
+        val r = turns.requests.single()
+        assertEquals("x", r.text)
+        assertTrue(r.images.isEmpty())
+        assertEquals("abc", vm.uiState.value.draftText)
+        assertEquals(listOf(photo), vm.uiState.value.draftPhotos)
+        val user = messagesOf(vm.uiState.value.sessionId!!).first { it.role == "user" }
+        assertEquals("x", user.text)
+        assertTrue(user.attachments.isEmpty())
+        assertTrue(photos.discarded.isEmpty())
+    }
+
+    @Test
+    fun sendTextWithUnsupportedDraftPhotosStillSendsTheText() {
+        saveCharacters(miku)
+        client = FakeLlmClient(images = false) { _ -> flowOf() }
+        val vm = newVm()
+        vm.addPhotos(uris(1))
+        awaitUntil { vm.uiState.value.draftPhotos.size == 1 }
+        vm.setDraftText("abc")
+        vm.sendAndWait("x")
+        assertEquals("x", turns.requests.single().text)
+        assertNull(vm.uiState.value.notice)
+        assertEquals("abc", vm.uiState.value.draftText)
+        assertEquals(1, vm.uiState.value.draftPhotos.size)
     }
 
     @Test
