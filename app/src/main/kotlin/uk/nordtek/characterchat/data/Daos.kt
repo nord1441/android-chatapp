@@ -2,13 +2,20 @@ package uk.nordtek.characterchat.data
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.Embedded
 import androidx.room.Query
+import androidx.room.Relation
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import uk.nordtek.characterchat.mcp.McpServerRepository
 import uk.nordtek.characterchat.memory.PendingKind
 import uk.nordtek.characterchat.memory.PendingStatus
+
+data class MessageWithAttachments(
+    @Embedded val message: MessageEntity,
+    @Relation(parentColumn = "id", entityColumn = "messageId") val attachments: List<AttachmentEntity>,
+)
 
 @Dao
 interface CharacterDao {
@@ -42,11 +49,22 @@ interface ChatDao {
     @Query("SELECT * FROM sessions WHERE deletedLocally = 0 ORDER BY lastActivityAt DESC, id DESC")
     fun observeSessions(): Flow<List<SessionEntity>>
 
-    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt, id")
-    fun observeMessages(sessionId: Long): Flow<List<MessageEntity>>
+    @Insert
+    suspend fun insertAttachments(a: List<AttachmentEntity>)
 
+    @Transaction
     @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt, id")
-    suspend fun getMessages(sessionId: Long): List<MessageEntity>
+    fun observeMessages(sessionId: Long): Flow<List<MessageWithAttachments>>
+
+    @Transaction
+    @Query("SELECT * FROM messages WHERE sessionId = :sessionId ORDER BY createdAt, id")
+    suspend fun getMessages(sessionId: Long): List<MessageWithAttachments>
+
+    @Query("SELECT a.path FROM attachments a JOIN messages m ON a.messageId = m.id WHERE m.sessionId = :sessionId")
+    suspend fun attachmentPaths(sessionId: Long): List<String>
+
+    @Query("SELECT path FROM attachments")
+    suspend fun allAttachmentPaths(): List<String>
 
     /** Returns rows touched (0 when unknown or deleted). */
     @Query("UPDATE sessions SET lastActivityAt = :at WHERE id = :id AND deletedLocally = 0")
@@ -83,6 +101,14 @@ interface ChatDao {
     suspend fun appendAndTouch(m: MessageEntity) {
         if (touch(m.sessionId, m.createdAt) == 0) return
         insertMessage(m)
+    }
+
+    /** Message and its attachments in one transaction; nothing is stored for an unknown/deleted session. */
+    @Transaction
+    suspend fun appendWithAttachments(m: MessageEntity, attachments: List<AttachmentEntity>) {
+        if (touch(m.sessionId, m.createdAt) == 0) return
+        val id = insertMessage(m)
+        if (attachments.isNotEmpty()) insertAttachments(attachments.map { it.copy(messageId = id) })
     }
 
     @Transaction

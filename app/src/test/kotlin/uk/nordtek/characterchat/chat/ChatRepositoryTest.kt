@@ -13,6 +13,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -21,6 +23,7 @@ import uk.nordtek.characterchat.character.CharacterRepository
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.CharacterEntity
 import uk.nordtek.characterchat.llm.LlmMessage
+import java.io.File
 import java.time.Duration
 import java.time.Instant
 
@@ -28,6 +31,8 @@ import java.time.Instant
 class ChatRepositoryTest {
     private lateinit var db: AppDatabase
     private lateinit var repo: ChatRepository
+    @get:Rule val tmp = TemporaryFolder()
+    private lateinit var dir: File
     private val t0 = Instant.parse("2026-01-01T12:00:00Z")
     private val PAGE = "11111111111111111111111111111111"
 
@@ -35,7 +40,8 @@ class ChatRepositoryTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
-        repo = ChatRepository(db.chatDao())
+        dir = tmp.newFolder("attachments")
+        repo = ChatRepository(db.chatDao(), DirAttachmentFiles(dir))
     }
 
     @After
@@ -155,7 +161,7 @@ class ChatRepositoryTest {
         repo.append(s.id, "user", "third", null, t0.plusSeconds(3))
         assertEquals(
             listOf(LlmMessage.User("first"), LlmMessage.Assistant("[emotion:sad]second", emptyList()), LlmMessage.User("third")),
-            repo.toHistory(s.id),
+            repo.toHistory(s.id, true),
         )
     }
 
@@ -166,7 +172,7 @@ class ChatRepositoryTest {
         repo.append(s.id, "assistant", "plain", null, t0.plusSeconds(2))
         assertEquals(
             listOf(LlmMessage.Assistant("[emotion:joy]tagged", emptyList()), LlmMessage.Assistant("plain", emptyList())),
-            repo.toHistory(s.id),
+            repo.toHistory(s.id, true),
         )
         assertEquals(listOf("tagged", "plain"), repo.observeMessages(s.id).first().map { it.text })
     }
@@ -181,7 +187,7 @@ class ChatRepositoryTest {
 
         assertEquals(listOf(keep.id), repo.observeSessions().first().map { it.id })
         assertTrue(repo.observeMessages(s.id).first().isEmpty())
-        assertTrue(repo.toHistory(s.id).isEmpty())
+        assertTrue(repo.toHistory(s.id, true).isEmpty())
         val retained = db.chatDao().getSession(s.id)
         assertNotNull(retained)
         assertTrue(retained!!.deletedLocally)
@@ -219,5 +225,101 @@ class ChatRepositoryTest {
         assertEquals(null, repo.liveSession(s.id))
         assertEquals(s.id, repo.get(s.id)?.id) // the row itself is kept
         assertEquals(null, repo.liveSession(9_999))
+    }
+
+    private fun photo(name: String, content: String = name): NewAttachment {
+        File(dir, name).writeText(content)
+        return NewAttachment(name, "image/jpeg", 10, 20)
+    }
+
+    private suspend fun fourPhotoTurns(): Long {
+        val s = repo.startSession(1, t0)
+        for (n in 1..4) {
+            repo.append(s.id, "user", "q$n", null, t0.plusSeconds(n * 10L), attachments = listOf(photo("p$n.jpg")))
+            repo.append(s.id, "assistant", "a$n", null, t0.plusSeconds(n * 10L + 1))
+        }
+        return s.id
+    }
+
+    @Test
+    fun appendStoresAttachmentsInOrder() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.append(s.id, "user", "x", null, t0, attachments = listOf(photo("a.jpg"), photo("b.jpg")))
+        val m = repo.observeMessages(s.id).first()[0]
+        assertEquals(listOf("a.jpg", "b.jpg"), m.attachments.map { it.path })
+        assertEquals(10, m.attachments[0].width)
+    }
+
+    @Test
+    fun appendToDeletedSessionStoresNothing() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.deleteLocal(s.id)
+        repo.append(s.id, "user", "x", null, t0, attachments = listOf(photo("a.jpg")))
+        assertTrue(db.chatDao().allAttachmentPaths().isEmpty())
+    }
+
+    @Test
+    fun historySendsImagesOnlyForRecentUserTurns() = runBlocking {
+        val id = fourPhotoTurns()
+        val users = repo.toHistory(id, true).filterIsInstance<LlmMessage.User>()
+        assertEquals(4, users.size)
+        assertTrue(users[0].images.isEmpty()); assertEquals("[写真1枚] q1", users[0].text)
+        assertTrue(users[1].images.isEmpty()); assertEquals("[写真1枚] q2", users[1].text)
+        for (n in 3..4) {
+            val u = users[n - 1]
+            assertEquals("q$n", u.text)
+            assertEquals(1, u.images.size)
+            assertEquals(java.util.Base64.getEncoder().encodeToString("p$n.jpg".toByteArray()), u.images[0].base64)
+        }
+    }
+
+    @Test
+    fun historyReplacesAllImagesWhenNotAllowed() = runBlocking {
+        val id = fourPhotoTurns()
+        val users = repo.toHistory(id, false).filterIsInstance<LlmMessage.User>()
+        assertTrue(users.all { it.images.isEmpty() && it.text.startsWith("[写真1枚]") })
+    }
+
+    @Test
+    fun historyMissingFileFallsBackToPlaceholder() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.append(s.id, "user", "see", null, t0, attachments = listOf(photo("gone.jpg")))
+        File(dir, "gone.jpg").delete()
+        val u = repo.toHistory(s.id, true).single() as LlmMessage.User
+        assertTrue(u.images.isEmpty())
+        assertEquals("[写真1枚] see", u.text)
+    }
+
+    @Test
+    fun loadImagesSkipsMissingFiles() = runBlocking {
+        val a = photo("a.jpg", "AAA")
+        val gone = NewAttachment("nope.jpg", "image/jpeg", 1, 1)
+        val imgs = repo.loadImages(listOf(gone, a))
+        assertEquals(1, imgs.size)
+        assertEquals("image/jpeg", imgs[0].mimeType)
+        assertEquals(java.util.Base64.getEncoder().encodeToString("AAA".toByteArray()), imgs[0].base64)
+    }
+
+    @Test
+    fun deleteLocalRemovesAttachmentFiles() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.append(s.id, "user", "x", null, t0, attachments = listOf(photo("a.jpg")))
+        repo.deleteLocal(s.id)
+        assertFalse(File(dir, "a.jpg").exists())
+    }
+
+    @Test
+    fun sweepRemovesOnlyOldUnreferencedFiles() = runBlocking {
+        val s = repo.startSession(1, t0)
+        repo.append(s.id, "user", "x", null, t0, attachments = listOf(photo("ref.jpg")))
+        photo("old.jpg"); photo("new.jpg")
+        val cutoff = Instant.parse("2026-06-01T00:00:00Z")
+        File(dir, "ref.jpg").setLastModified(cutoff.minusSeconds(100).toEpochMilli())
+        File(dir, "old.jpg").setLastModified(cutoff.minusSeconds(100).toEpochMilli())
+        File(dir, "new.jpg").setLastModified(cutoff.plusSeconds(100).toEpochMilli())
+        repo.sweepOrphanAttachments(cutoff)
+        assertTrue(File(dir, "ref.jpg").exists())
+        assertFalse(File(dir, "old.jpg").exists())
+        assertTrue(File(dir, "new.jpg").exists())
     }
 }

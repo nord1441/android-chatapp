@@ -124,7 +124,7 @@ class ChatViewModelTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        chats = ChatRepository(db.chatDao())
+        chats = ChatRepository(db.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(java.nio.file.Files.createTempDirectory("att").toFile()))
         characters = CharacterRepository(db.characterDao())
         dsScope = CoroutineScope(Dispatchers.IO + Job())
         dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }

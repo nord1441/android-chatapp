@@ -264,7 +264,7 @@ class ChatViewModel(
             val sel = _state.value.llm ?: return@launch fail(null, ChatError(null, NO_LLM, false))
             val turn = try {
                 val row = ensureSession(c)
-                val history = chats.toHistory(row.id) // read BEFORE the new user message
+                val history = chats.toHistory(row.id, imagesAllowed = false) // read BEFORE the new user message
                 chats.append(row.id, "user", t, null, clock.instant())
                 Turn(row.id, c, history, t)
             } catch (e: CancellationException) {

@@ -42,6 +42,7 @@ import uk.nordtek.characterchat.ui.settings.CharacterListPort
 import uk.nordtek.characterchat.ui.settings.LicensesPort
 import java.io.File
 import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.chat.DirAttachmentFiles
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.KeystoreSecretStore
 import uk.nordtek.characterchat.data.LlmSelection
@@ -159,7 +160,7 @@ class AppContainer(
 
     val settings: SettingsStore = settingsFactory(appContext)
     val characters: CharacterRepository by lazy { CharacterRepository(database.characterDao()) }
-    val chats: ChatRepository by lazy { ChatRepository(database.chatDao()) }
+    val chats: ChatRepository by lazy { ChatRepository(database.chatDao(), DirAttachmentFiles(File(appContext.filesDir, "attachments"))) }
     val mcpServers: McpServerRepository by lazy { McpServerRepository(database.mcpServerDao(), secrets) }
     val pendingOps: PendingOpDao by lazy { database.pendingOpDao() }
     val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, llmHttp) }
@@ -381,6 +382,8 @@ class AppContainer(
             } } finally { serversLoaded.complete(Unit) }
         }
         appScope.launch { quietly { characterAssets.sweepOrphans(); backgroundManager.sweepOrphans() } }
+        val startedAt = clock.instant()
+        appScope.launch(dispatchers.io) { quietly { chats.sweepOrphanAttachments(olderThan = startedAt) } }
         startupWork = appScope.launch(dispatchers.io) {
             quietly {
                 awaitLoaded()

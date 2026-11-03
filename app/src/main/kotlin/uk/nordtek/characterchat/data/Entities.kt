@@ -58,6 +58,25 @@ data class MessageEntity(
     val llmLabel: String? = null,
 )
 
+/** A photo attached to a message; [path] is a bare file name under `filesDir/attachments`. */
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [ForeignKey(
+        entity = MessageEntity::class, parentColumns = ["id"], childColumns = ["messageId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("messageId")],
+)
+data class AttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val messageId: Long,
+    val ordinal: Int,
+    val path: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int,
+)
+
 /** Non-secret MCP server config. The bearer token lives in the SecretStore (`mcp.bearer.<id>`), never here. */
 @Entity(tableName = "mcp_servers")
 data class McpServerEntity(
