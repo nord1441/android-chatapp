@@ -27,6 +27,7 @@ Versions are those resolved for the release runtime classpath
 | AndroidX DataStore (datastore, datastore-core, datastore-preferences) | 1.1.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/datastore |
 | AndroidX DocumentFile | 1.0.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/documentfile |
 | AndroidX Emoji2 | 1.3.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/emoji2 |
+| AndroidX ExifInterface | 1.3.7 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/exifinterface |
 | AndroidX Graphics Path | 1.0.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/graphics |
 | AndroidX Interpolator | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/interpolator |
 | AndroidX Lifecycle (common, livedata, process, runtime, runtime-compose, service, viewmodel, viewmodel-compose, viewmodel-savedstate) | 2.8.7 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/lifecycle |

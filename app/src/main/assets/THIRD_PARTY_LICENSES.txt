@@ -69,6 +69,10 @@ Android / Kotlin libraries
     Version: 1.3.0
     License: Apache-2.0
     URL:     https://developer.android.com/jetpack/androidx/releases/emoji2
+* AndroidX ExifInterface
+    Version: 1.3.7
+    License: Apache-2.0
+    URL:     https://developer.android.com/jetpack/androidx/releases/exifinterface
 * AndroidX Graphics Path
     Version: 1.0.1
     License: Apache-2.0
