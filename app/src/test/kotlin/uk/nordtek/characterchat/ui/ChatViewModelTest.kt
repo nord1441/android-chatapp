@@ -53,7 +53,12 @@ import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.data.settingsCorruptionHandler
 import uk.nordtek.characterchat.llm.LlmErrorKind
 import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmClient
+import uk.nordtek.characterchat.llm.LlmImage
 import uk.nordtek.characterchat.llm.LlmMessage
+import uk.nordtek.characterchat.chat.NewAttachment
+import uk.nordtek.characterchat.chat.PhotoSource
+import android.net.Uri
 import uk.nordtek.characterchat.memory.MutableClock
 import java.io.File
 import java.time.Duration
@@ -74,14 +79,35 @@ class FakeAvatarHost : AvatarHost {
 
 /** Scripted stand-in for ChatEngine: records every request and answers from [script]. */
 class ScriptedTurns : ChatTurnSource {
-    data class Request(val characterId: Long, val history: List<LlmMessage>, val text: String, val model: String)
+    data class Request(val characterId: Long, val history: List<LlmMessage>, val text: String, val model: String, val images: List<LlmImage> = emptyList())
 
     val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
     var script: (index: Int) -> Flow<ChatEvent> = { flowOf(ChatEvent.EmotionDetected(Emotion.JOY), ChatEvent.Text("はい"), ChatEvent.TurnComplete("はい", Emotion.JOY)) }
 
-    override fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent> {
-        requests += Request(character.id, history, userText, model)
+    override fun send(character: Character, history: List<LlmMessage>, userText: String, model: String, userImages: List<LlmImage>): Flow<ChatEvent> {
+        requests += Request(character.id, history, userText, model, userImages)
         return script(requests.size - 1)
+    }
+}
+
+/** Photo source over a temp attachments dir: every URI imports as a tiny JPEG unless listed in [unreadable]. */
+class FakePhotoSource(private val dir: File) : PhotoSource {
+    val imported: MutableList<Uri> = Collections.synchronizedList(mutableListOf())
+    val discarded: MutableList<NewAttachment> = Collections.synchronizedList(mutableListOf())
+    val unreadable: MutableSet<Uri> = Collections.synchronizedSet(mutableSetOf())
+    private var n = 0
+
+    override suspend fun import(uri: Uri): NewAttachment? {
+        imported += uri
+        if (uri in unreadable) return null
+        val name = "p${n++}.jpg"
+        File(dir, name).writeBytes(byteArrayOf(1, 2, n.toByte()))
+        return NewAttachment(name, "image/jpeg", 10, 10)
+    }
+
+    override fun discard(a: NewAttachment) {
+        discarded += a
+        File(dir, a.path).delete()
     }
 }
 
@@ -105,6 +131,10 @@ class ChatViewModelTest {
 
     private lateinit var db: AppDatabase
     private lateinit var chats: ChatRepository
+    private lateinit var attDir: File
+    private lateinit var photos: FakePhotoSource
+    /** The client the VM sees for capability checks (the scripted engine ignores it). */
+    private var client: LlmClient? = null
     private lateinit var characters: CharacterRepository
     private lateinit var settings: SettingsStore
     private lateinit var dsScope: CoroutineScope
@@ -124,7 +154,9 @@ class ChatViewModelTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        chats = ChatRepository(db.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(java.nio.file.Files.createTempDirectory("att").toFile()))
+        attDir = java.nio.file.Files.createTempDirectory("att").toFile()
+        chats = ChatRepository(db.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(attDir))
+        photos = FakePhotoSource(attDir)
         characters = CharacterRepository(db.characterDao())
         dsScope = CoroutineScope(Dispatchers.IO + Job())
         dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }
@@ -147,7 +179,7 @@ class ChatViewModelTest {
         characters = characters,
         chats = chats,
         settings = settings,
-        clientFor = { null },
+        clientFor = { client },
         tools = FakeToolHost(emptyList()),
         notionDatabaseId = { null },
         recorder = TurnRecorder { s, name, label, user, reply, now ->
@@ -159,6 +191,7 @@ class ChatViewModelTest {
         ioDispatcher = dispatcher,
         engineFactory = { _, _, _ -> turns },
         sessionPolicy = policy,
+        photos = photos,
     )
 
     private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy()): ChatViewModel {
@@ -831,5 +864,293 @@ class ChatViewModelTest {
         settle()
         assertEquals(listOf<VoiceReply>(VoiceReply.Failed), got.toList())
         gate.complete(Unit)
+    }
+
+    // ---- photos ---------------------------------------------------------------------------------------------
+
+    private fun uris(n: Int, from: Int = 1) = (from until from + n).map { Uri.parse("content://photos/$it") }
+
+    /** A VM whose selected model accepts images. */
+    private fun photoVm(): ChatViewModel {
+        saveCharacters(miku)
+        client = FakeLlmClient(images = true) { _ -> flowOf() }
+        val vm = newVm()
+        awaitUntil { vm.uiState.value.photosSupported }
+        return vm
+    }
+
+    private fun ChatViewModel.addAndWait(n: Int) {
+        val before = uiState.value.draftPhotos.size
+        addPhotos(uris(n, from = before + 1))
+        awaitUntil { uiState.value.draftPhotos.size == before + n }
+    }
+
+    private fun ChatViewModel.sendDraftAndWait() {
+        send()
+        awaitUntil { idle() && uiState.value.streamingText.isEmpty() }
+        settle()
+    }
+
+    @Test
+    fun sendWithPhotosStoresAttachmentsAndSendsImages() {
+        val vm = photoVm()
+        vm.addAndWait(2)
+        vm.setDraftText("見て")
+        vm.sendDraftAndWait()
+        val sid = vm.uiState.value.sessionId!!
+        val user = messagesOf(sid).first { it.role == "user" }
+        assertEquals(2, user.attachments.size)
+        assertEquals("見て", user.text)
+        assertEquals(2, turns.requests[0].images.size)
+        assertEquals("見て", turns.requests[0].text)
+        assertTrue(vm.uiState.value.draftPhotos.isEmpty())
+        assertEquals("", vm.uiState.value.draftText)
+    }
+
+    @Test
+    fun photoOnlySendIsAllowed() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.sendDraftAndWait()
+        assertEquals(1, turns.requests.size)
+        assertEquals("", turns.requests[0].text)
+        assertEquals(1, turns.requests[0].images.size)
+    }
+
+    @Test
+    fun emptyDraftDoesNothing() {
+        val vm = photoVm()
+        vm.setDraftText("   ")
+        vm.send()
+        settle()
+        assertTrue(turns.requests.isEmpty())
+        assertFalse(vm.uiState.value.busy)
+    }
+
+    @Test
+    fun addPhotosOverLimitKeepsFirstFourAndNotices() {
+        val vm = photoVm()
+        val six = uris(6)
+        vm.addPhotos(six)
+        awaitUntil { vm.uiState.value.notice != null && vm.uiState.value.draftPhotos.size == 4 }
+        settle()
+        assertEquals(4, vm.uiState.value.draftPhotos.size)
+        assertEquals(ChatNotice.PHOTOS_LIMIT, vm.uiState.value.notice)
+        assertEquals(six.take(4), photos.imported.toList())
+        vm.dismissNotice()
+        assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun unreadablePhotoIsSkippedWithNotice() {
+        val vm = photoVm()
+        val u = uris(1)
+        photos.unreadable += u
+        vm.addPhotos(u)
+        awaitUntil { vm.uiState.value.notice != null }
+        assertEquals(ChatNotice.PHOTO_UNREADABLE, vm.uiState.value.notice)
+        assertTrue(vm.uiState.value.draftPhotos.isEmpty())
+    }
+
+    @Test
+    fun removePhotoDiscardsItsFile() {
+        val vm = photoVm()
+        vm.addAndWait(2)
+        val first = vm.uiState.value.draftPhotos[0]
+        vm.removePhoto(0)
+        assertEquals(listOf(first), photos.discarded.toList())
+        assertEquals(1, vm.uiState.value.draftPhotos.size)
+        assertFalse(File(attDir, first.path).exists())
+    }
+
+    @Test
+    fun newConversationDiscardsUnsentPhotos() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        val p = vm.uiState.value.draftPhotos.single()
+        vm.newConversation()
+        assertTrue(vm.uiState.value.draftPhotos.isEmpty())
+        assertEquals(listOf(p), photos.discarded.toList())
+    }
+
+    @Test
+    fun unsupportedModelBlocksPhotoSend() {
+        saveCharacters(miku)
+        client = FakeLlmClient(images = false) { _ -> flowOf() }
+        val vm = newVm()
+        settle()
+        assertFalse(vm.uiState.value.photosSupported)
+        vm.addPhotos(uris(1)) // e.g. picked before the model was switched
+        awaitUntil { vm.uiState.value.draftPhotos.size == 1 }
+        vm.setDraftText("見て")
+        vm.send()
+        settle()
+        assertTrue(turns.requests.isEmpty())
+        assertEquals(ChatNotice.PHOTOS_UNSUPPORTED, vm.uiState.value.notice)
+        assertEquals(1, vm.uiState.value.draftPhotos.size)
+        assertEquals("見て", vm.uiState.value.draftText)
+        assertFalse(vm.uiState.value.busy)
+        vm.dismissNotice()
+        assertFalse(vm.onAttachPressed())
+        assertEquals(ChatNotice.PHOTOS_UNSUPPORTED, vm.uiState.value.notice)
+    }
+
+    @Test
+    fun attachIsAllowedForImageModels() {
+        val vm = photoVm()
+        assertTrue(vm.onAttachPressed())
+        assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun historyUsesImagesAllowedFromCapability() {
+        saveCharacters(miku)
+        File(attDir, "old.jpg").writeBytes(byteArrayOf(9, 9))
+        val recent = runBlocking {
+            chats.startSession(miku.id, t0.minus(Duration.ofMinutes(1))).also {
+                chats.append(it.id, "user", "前", null, t0.minus(Duration.ofMinutes(1)), attachments = listOf(NewAttachment("old.jpg", "image/jpeg", 2, 2)))
+            }
+        }
+        client = FakeLlmClient(images = false) { _ -> flowOf() }
+        val vm = newVm()
+        awaitUntil { vm.uiState.value.sessionId == recent.id }
+        vm.sendAndWait("続き")
+        assertEquals(LlmMessage.User("[写真1枚] 前"), turns.requests[0].history.first())
+
+        client = FakeLlmClient(images = true) { _ -> flowOf() }
+        vm.switchLlm(LlmSelection(Provider.ANTHROPIC, "claude-test"))
+        awaitUntil { vm.uiState.value.photosSupported }
+        vm.sendAndWait("もう一回")
+        val first = turns.requests[1].history.first() as LlmMessage.User
+        assertEquals("前", first.text)
+        assertEquals(1, first.images.size)
+    }
+
+    @Test
+    fun retryResendsSamePhotosWithoutDuplicating() {
+        turns.script = { i ->
+            if (i == 0) flowOf(ChatEvent.Failed(LlmException(LlmErrorKind.NETWORK, "通信に失敗しました")))
+            else flowOf(ChatEvent.TurnComplete("見えたよ", Emotion.NEUTRAL))
+        }
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("見て")
+        vm.sendDraftAndWait()
+        assertTrue(vm.uiState.value.error!!.canRetry)
+        assertFalse(vm.uiState.value.error!!.canRetryWithoutPhotos)
+        vm.retry()
+        awaitUntil { vm.idle() && turns.requests.size == 2 }
+        settle()
+        assertEquals(1, turns.requests[1].images.size)
+        assertEquals(turns.requests[0], turns.requests[1])
+        val sid = vm.uiState.value.sessionId!!
+        val atts = runBlocking { db.chatDao().allAttachmentPaths() }
+        assertEquals(1, atts.size)
+        assertEquals(listOf("user", "assistant"), messagesOf(sid).map { it.role })
+    }
+
+    private fun failWith(code: Int?, kind: LlmErrorKind = LlmErrorKind.OTHER) {
+        turns.script = { i ->
+            if (i == 0) flowOf(ChatEvent.Failed(LlmException(kind, "x", httpCode = code)))
+            else flowOf(ChatEvent.TurnComplete("ok", Emotion.NEUTRAL))
+        }
+    }
+
+    @Test
+    fun badRequestWithPhotosOffersRetryWithoutPhotos() {
+        failWith(400)
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.sendDraftAndWait()
+        val e = vm.uiState.value.error!!
+        assertTrue(e.canRetryWithoutPhotos)
+        assertTrue(e.canRetry)
+        assertEquals("いまのモデルは画像に対応していないかもしれません", e.message)
+    }
+
+    @Test
+    fun badRequestWithoutPhotosDoesNotOfferRetryWithoutPhotos() {
+        failWith(400)
+        val vm = photoVm()
+        vm.sendAndWait("やあ")
+        val e = vm.uiState.value.error!!
+        assertFalse(e.canRetryWithoutPhotos)
+        assertEquals("x", e.message)
+    }
+
+    @Test
+    fun authAndRateLimitErrorsWithPhotosDoNotOfferRetryWithoutPhotos() {
+        for ((code, kind) in listOf(400 to LlmErrorKind.INVALID_KEY, 401 to LlmErrorKind.INVALID_KEY, 403 to LlmErrorKind.INVALID_KEY, 429 to LlmErrorKind.RATE_LIMIT)) {
+            turns.requests.clear()
+            failWith(code, kind)
+            val vm = photoVm()
+            vm.addAndWait(1)
+            vm.sendDraftAndWait()
+            val e = vm.uiState.value.error!!
+            assertFalse("HTTP $code", e.canRetryWithoutPhotos)
+            assertEquals("x", e.message)
+            store.clear()
+        }
+    }
+
+    @Test
+    fun retryWithoutPhotosStripsAllImages() {
+        val vm = photoVm()
+        vm.sendAndWait("前") // an earlier turn
+        turns.requests.clear()
+        turns.script = { i ->
+            if (i == 0) flowOf(ChatEvent.Failed(LlmException(LlmErrorKind.OTHER, "x", httpCode = 400)))
+            else flowOf(ChatEvent.TurnComplete("ok", Emotion.NEUTRAL))
+        }
+        vm.addAndWait(1)
+        vm.setDraftText("見て")
+        vm.sendDraftAndWait()
+        assertTrue(vm.uiState.value.error!!.canRetryWithoutPhotos)
+        vm.retryWithoutPhotos()
+        awaitUntil { vm.idle() && turns.requests.size == 2 }
+        settle()
+        val r = turns.requests[1]
+        assertTrue(r.images.isEmpty())
+        assertEquals("[写真1枚] 見て", r.text)
+        assertTrue(r.history.filterIsInstance<LlmMessage.User>().all { it.images.isEmpty() })
+        assertNull(vm.uiState.value.error)
+        assertEquals(1, runBlocking { db.chatDao().allAttachmentPaths() }.size)
+    }
+
+    @Test
+    fun retryWithoutPhotosStripsHistoryImagesToo() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.sendDraftAndWait() // earlier photo turn, sent fine
+        turns.script = { i ->
+            if (i == 1) flowOf(ChatEvent.Failed(LlmException(LlmErrorKind.OTHER, "x", httpCode = 400)))
+            else flowOf(ChatEvent.TurnComplete("ok", Emotion.NEUTRAL))
+        }
+        vm.addAndWait(1)
+        vm.sendDraftAndWait()
+        assertEquals(1, (turns.requests[1].history.first() as LlmMessage.User).images.size)
+        vm.retryWithoutPhotos()
+        awaitUntil { vm.idle() && turns.requests.size == 3 }
+        assertEquals(LlmMessage.User("[写真1枚]"), turns.requests[2].history.first())
+        assertEquals("[写真1枚]", turns.requests[2].text)
+    }
+
+    @Test
+    fun memoryGetsPlaceholderText() {
+        val vm = photoVm()
+        vm.addAndWait(2)
+        vm.setDraftText("見て")
+        vm.sendDraftAndWait()
+        awaitUntil { recorded.isNotEmpty() }
+        assertEquals("[写真2枚] 見て", recorded[0].userText)
+    }
+
+    @Test
+    fun sendTextWrapperStillWorks() {
+        saveCharacters(miku)
+        val vm = newVm()
+        vm.sendAndWait("やあ")
+        assertEquals("やあ", turns.requests.single().text)
+        assertEquals("", vm.uiState.value.draftText)
     }
 }

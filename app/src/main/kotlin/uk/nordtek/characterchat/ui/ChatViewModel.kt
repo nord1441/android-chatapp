@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.ui
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -23,6 +24,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,12 +40,18 @@ import uk.nordtek.characterchat.chat.ChatEngine
 import uk.nordtek.characterchat.chat.ChatEvent
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.chat.MessageRow
+import uk.nordtek.characterchat.chat.NewAttachment
+import uk.nordtek.characterchat.chat.PhotoSource
+import uk.nordtek.characterchat.chat.PhotoText
+import uk.nordtek.characterchat.chat.withoutImages
 import uk.nordtek.characterchat.chat.SessionPolicy
 import uk.nordtek.characterchat.chat.SessionRow
 import uk.nordtek.characterchat.data.LlmSelection
 import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmErrorKind
+import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmImage
 import uk.nordtek.characterchat.llm.LlmMessage
 import uk.nordtek.characterchat.mcp.ToolHost
 import java.time.Clock
@@ -50,7 +59,7 @@ import java.time.Instant
 
 /** One conversation turn as a stream of [ChatEvent]s (implemented by [ChatEngine]). */
 fun interface ChatTurnSource {
-    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent>
+    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String, userImages: List<LlmImage>): Flow<ChatEvent>
 }
 
 /** Long-term memory hook (implemented by MemoryRecorder.onTurnComplete); always launched in the app scope. */
@@ -76,6 +85,8 @@ data class ChatDeps(
     val recorder: TurnRecorder,
     /** Application-lifetime scope (never viewModelScope): memory recording and settings writes. */
     val appScope: CoroutineScope,
+    /** Imports picked photos into the attachments directory (same directory as [chats]). */
+    val photos: PhotoSource,
     /** The engine (key lookup, HTTP, tools) runs here, off the main thread. */
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     val sessionPolicy: SessionPolicy = SessionPolicy(),
@@ -90,8 +101,14 @@ data class ChatDeps(
     }
 }
 
-/** A user-visible error: [message] is an LlmException message or a fixed text, never a raw Throwable message. */
-data class ChatError(val kind: LlmErrorKind?, val message: String, val canRetry: Boolean)
+/**
+ * A user-visible error: [message] is an LlmException message or a fixed text, never a raw Throwable message.
+ * [canRetryWithoutPhotos]: the request carried images and was rejected as a bad request, so the model may not take images.
+ */
+data class ChatError(val kind: LlmErrorKind?, val message: String, val canRetry: Boolean, val canRetryWithoutPhotos: Boolean = false)
+
+/** A transient hint about photos; the UI turns it into text (PHOTOS_UNSUPPORTED names the selected provider). */
+enum class ChatNotice { PHOTOS_UNSUPPORTED, PHOTO_UNREADABLE, PHOTOS_LIMIT }
 
 data class ChatUiState(
     val messages: List<MessageRow> = emptyList(),
@@ -105,6 +122,12 @@ data class ChatUiState(
     val busy: Boolean = false,
     /** False until the stored selection and characters have been loaded. */
     val ready: Boolean = false,
+    /** The message being written: text and photos (already imported, not yet sent). */
+    val draftText: String = "",
+    val draftPhotos: List<NewAttachment> = emptyList(),
+    /** The selected model takes image input (from the client's capabilities). */
+    val photosSupported: Boolean = false,
+    val notice: ChatNotice? = null,
 )
 
 /** How the turn the screen follows ended; voice mode speaks [Reply] and gives up on [Failed]. A blank reply is Reply(""). */
@@ -145,7 +168,21 @@ class ChatViewModel(
     /** One event per finished turn that the screen follows (not for a turn detached by a session switch). */
     val voiceReplies: SharedFlow<VoiceReply> = _voiceReplies
 
-    private class Turn(val sessionId: Long, val character: Character, val history: List<LlmMessage>, val text: String)
+    /** [text] is the user's text as stored; [photoCount] photos were attached, [images] of them are sent as images. */
+    private class Turn(
+        val sessionId: Long, val character: Character, val history: List<LlmMessage>, val text: String,
+        val images: List<LlmImage> = emptyList(), val photoCount: Int = 0,
+    ) {
+        /** What the model reads: photos not sent as images are named by a placeholder. */
+        val llmText: String get() = if (images.isEmpty()) PhotoText.placeholder(photoCount, text) else text
+        /** What long-term memory records (photos never go to Notion). */
+        val memoryText: String get() = PhotoText.placeholder(photoCount, text)
+        val sendsImages: Boolean get() = images.isNotEmpty() || history.any { it is LlmMessage.User && it.images.isNotEmpty() }
+
+        fun withoutImages() = Turn(
+            sessionId, character, history.map { if (it is LlmMessage.User) it.withoutImages() else it }, text, emptyList(), photoCount,
+        )
+    }
 
     private val chats get() = deps.chats
     private val session = MutableStateFlow<Long?>(null)
@@ -174,6 +211,19 @@ class ChatViewModel(
             initJob.join()
             deps.characters.observeAll().collect { onCharacters(it) }
         }
+        launch {
+            initJob.join()
+            _state.map { it.llm }.distinctUntilChanged().collectLatest { sel -> refreshPhotoSupport(sel) }
+        }
+    }
+
+    /** Looks up the selected client's image capability off the main thread; stores it if [sel] is still selected. */
+    private suspend fun refreshPhotoSupport(sel: LlmSelection?): Boolean {
+        val ok = sel != null && withContext(deps.ioDispatcher) {
+            runCatchingNonCancel { deps.clientFor(sel)?.capabilities?.images == true } ?: false
+        }
+        if (_state.value.llm == sel) _state.update { it.copy(photosSupported = ok) }
+        return ok
     }
 
     private suspend fun initialize() {
@@ -252,40 +302,128 @@ class ChatViewModel(
 
     // ---- sending -------------------------------------------------------------------------------------------
 
+    fun setDraftText(t: String) = _state.update { it.copy(draftText = t) }
+
+    /**
+     * Imports picked photos into the draft, at most [MAX_PHOTOS] in all: extra ones are not imported
+     * ([ChatNotice.PHOTOS_LIMIT]); unreadable ones are skipped ([ChatNotice.PHOTO_UNREADABLE]).
+     */
+    fun addPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        launch {
+            val room = (MAX_PHOTOS - _state.value.draftPhotos.size).coerceAtLeast(0)
+            var notice: ChatNotice? = if (uris.size > room) ChatNotice.PHOTOS_LIMIT else null
+            for (u in uris.take(room)) {
+                val a = runCatchingNonCancel { deps.photos.import(u) }
+                if (a == null) { notice = ChatNotice.PHOTO_UNREADABLE; continue }
+                var added = false
+                _state.update {
+                    added = it.draftPhotos.size < MAX_PHOTOS // another pick may have filled the draft meanwhile
+                    if (added) it.copy(draftPhotos = it.draftPhotos + a) else it
+                }
+                if (!added) { discard(a); notice = ChatNotice.PHOTOS_LIMIT }
+            }
+            notice?.let { n -> _state.update { it.copy(notice = n) } }
+        }
+    }
+
+    /** Removes a draft photo and deletes its file. */
+    fun removePhoto(index: Int) {
+        val p = _state.value.draftPhotos.getOrNull(index) ?: return
+        _state.update { it.copy(draftPhotos = it.draftPhotos.filterIndexed { i, _ -> i != index }) }
+        discard(p)
+    }
+
+    /** True when the photo picker may open; otherwise shows [ChatNotice.PHOTOS_UNSUPPORTED]. */
+    fun onAttachPressed(): Boolean {
+        if (_state.value.photosSupported) return true
+        _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+        return false
+    }
+
+    fun dismissNotice() = _state.update { it.copy(notice = null) }
+
+    private fun discard(a: NewAttachment) {
+        try { deps.photos.discard(a) } catch (_: Exception) { } // a leftover file is swept later
+    }
+
+    /** Sends [text] as the draft text (with any draft photos). Kept for voice mode and callers without a draft. */
     fun send(text: String) {
-        val t = text.trim()
-        if (t.isEmpty() || _state.value.busy) return
-        _state.update { it.copy(busy = true, error = null, streamingText = "", toolStatus = null) }
+        setDraftText(text)
+        send()
+    }
+
+    /**
+     * Sends the draft (text and/or photos). Photos with a model that takes no images are refused with
+     * [ChatNotice.PHOTOS_UNSUPPORTED] and stay in the draft. The draft is cleared when the turn starts and put back
+     * if the user message could not be stored.
+     */
+    fun send() {
+        val s = _state.value
+        if (s.busy) return
+        val t = s.draftText.trim()
+        val photos = s.draftPhotos
+        if (t.isEmpty() && photos.isEmpty()) return
+        if (photos.isNotEmpty() && !s.photosSupported) {
+            _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+            return
+        }
+        _state.update {
+            it.copy(busy = true, error = null, streamingText = "", toolStatus = null, draftText = "", draftPhotos = emptyList(), notice = null)
+        }
         cancelRevert()
         retryTurn = null
         turnJob = launch {
             initJob.join()
-            val c = _state.value.character ?: return@launch fail(null, ChatError(null, NO_CHARACTER, false))
-            val sel = _state.value.llm ?: return@launch fail(null, ChatError(null, NO_LLM, false))
-            val turn = try {
+            fun notStarted(message: String) {
+                restoreDraft(t, photos)
+                fail(null, ChatError(null, message, false))
+            }
+            val c = _state.value.character ?: return@launch notStarted(NO_CHARACTER)
+            val sel = _state.value.llm ?: return@launch notStarted(NO_LLM)
+            val imagesAllowed = refreshPhotoSupport(sel)
+            val (row, history) = try {
                 val row = ensureSession(c)
-                val history = chats.toHistory(row.id, imagesAllowed = false) // read BEFORE the new user message
-                chats.append(row.id, "user", t, null, clock.instant())
-                Turn(row.id, c, history, t)
+                // read BEFORE the new user message
+                val history = withContext(deps.ioDispatcher) { chats.toHistory(row.id, imagesAllowed) }
+                chats.append(row.id, "user", t, null, clock.instant(), attachments = photos)
+                row to history
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
-                return@launch fail(null, ChatError(null, SAVE_FAILED, false))
+                return@launch notStarted(SAVE_FAILED)
             } catch (_: Exception) {
-                return@launch fail(null, ChatError(null, SAVE_FAILED, false))
+                return@launch notStarted(SAVE_FAILED)
             }
-            runTurn(turn, sel)
+            val images = if (imagesAllowed && photos.isNotEmpty()) withContext(deps.ioDispatcher) { chats.loadImages(photos) } else emptyList()
+            runTurn(Turn(row.id, c, history, t, images, photos.size), sel)
         }
     }
 
-    /** Re-runs the failed turn (same user text and history) without storing the user message again. */
-    fun retry() {
+    /** Puts an unsent message back into the draft unless the user has started a new one meanwhile. */
+    private fun restoreDraft(text: String, photos: List<NewAttachment>) {
+        var restored = false
+        _state.update {
+            restored = it.draftText.isEmpty() && it.draftPhotos.isEmpty()
+            if (restored) it.copy(draftText = text, draftPhotos = photos) else it
+        }
+        if (!restored) photos.forEach(::discard)
+    }
+
+    /** Re-runs the failed turn (same user text, photos and history) without storing the user message again. */
+    fun retry() = rerun { it }
+
+    /** Re-runs the failed turn with every image (this turn's and the history's) replaced by a "[写真N枚]" placeholder. */
+    fun retryWithoutPhotos() = rerun { it.withoutImages() }
+
+    private fun rerun(transform: (Turn) -> Turn) {
         val turn = retryTurn ?: return
         if (_state.value.busy || session.value != turn.sessionId) return
         val sel = _state.value.llm ?: return
         retryTurn = null
         _state.update { it.copy(busy = true, error = null, streamingText = "", toolStatus = null) }
         cancelRevert()
-        turnJob = launch { runTurn(turn, sel) }
+        val next = transform(turn)
+        turnJob = launch { runTurn(next, sel) }
     }
 
     private suspend fun ensureSession(c: Character): SessionRow {
@@ -314,7 +452,7 @@ class ChatViewModel(
         try {
             // A turn that never ends would leave `busy` set and swallow every later send: give up after TURN_TIMEOUT_MS.
             withTimeoutOrNull(TURN_TIMEOUT_MS) {
-                engine.send(turn.character, turn.history, turn.text, sel.model).flowOn(deps.ioDispatcher).collect { ev ->
+                engine.send(turn.character, turn.history, turn.llmText, sel.model, turn.images).flowOn(deps.ioDispatcher).collect { ev ->
                     if (terminal != null) return@collect // the contract says terminal is last; ignore anything after
                     if (activeTurn !== turn) { // detached by a session switch: keep running, but leave the screen alone
                         if (ev is ChatEvent.TurnComplete || ev is ChatEvent.Failed) terminal = ev
@@ -337,11 +475,19 @@ class ChatViewModel(
         }
         when (val t = terminal) {
             is ChatEvent.TurnComplete -> complete(turn, sel, t)
-            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, ChatError(t.error.kind, t.error.message ?: INTERRUPTED, true))
+            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, errorFor(turn, t.error))
             else -> if (activeTurn === turn) fail(turn, ChatError(null, INTERRUPTED, true))
         }
         if (activeTurn === turn) activeTurn = null
     }
+
+    /** A plain bad request (not a key problem) for a request with images: the model may not take images. */
+    private fun errorFor(turn: Turn, e: LlmException): ChatError =
+        if (e.httpCode == 400 && e.kind == LlmErrorKind.OTHER && turn.sendsImages) {
+            ChatError(e.kind, PHOTOS_MAYBE_UNSUPPORTED, canRetry = true, canRetryWithoutPhotos = true)
+        } else {
+            ChatError(e.kind, e.message ?: INTERRUPTED, true)
+        }
 
     private suspend fun complete(turn: Turn, sel: LlmSelection, ev: ChatEvent.TurnComplete) {
         val now = clock.instant()
@@ -379,7 +525,7 @@ class ChatViewModel(
         val name = turn.character.displayName
         deps.appScope.launch { // never viewModelScope: must survive rotation; never awaited by the chat
             try {
-                deps.recorder.onTurnComplete(row, name, label, turn.text, reply, now)
+                deps.recorder.onTurnComplete(row, name, label, turn.memoryText, reply, now)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -408,7 +554,13 @@ class ChatViewModel(
         retryTurn = null
         skipGapOnce = false
         session.value = null
-        _state.update { it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false) }
+        val unsent = _state.value.draftPhotos
+        _state.update { it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, draftPhotos = emptyList(), notice = null) }
+        unsent.forEach(::discard)
+    }
+
+    override fun onCleared() {
+        _state.value.draftPhotos.forEach(::discard) // unsent photos would otherwise wait for the orphan sweep
     }
 
     fun newConversation() = resetConversation()
@@ -505,6 +657,10 @@ class ChatViewModel(
         const val TURN_TIMEOUT_MS = 300_000L
         const val INTERRUPTED = "応答が途中で終了しました"
         const val SAVE_FAILED = "メッセージを保存できませんでした"
+        /** = strings.xml chat_photos_maybe_unsupported. */
+        const val PHOTOS_MAYBE_UNSUPPORTED = "いまのモデルは画像に対応していないかもしれません"
+        /** Photos per message. */
+        const val MAX_PHOTOS = 4
         const val REPORT_SUBJECT = "[Character Chat] AIの返事の報告"
         private const val MAX_TOOL_LABEL = 40
         private val TOOL_LABEL_CHARS = Regex("[^A-Za-z0-9_.-]")

@@ -13,6 +13,7 @@ import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmErrorKind
 import uk.nordtek.characterchat.llm.LlmEvent
 import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmImage
 import uk.nordtek.characterchat.llm.LlmMessage
 import uk.nordtek.characterchat.llm.LlmRequest
 import uk.nordtek.characterchat.llm.ToolDef
@@ -59,13 +60,17 @@ class ChatEngine(
         require(historyTurns >= 0) { "historyTurns must be >= 0" }
     }
 
-    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent> = flow {
+    /** [userImages] are this turn's photos; they go into the final user message (images before text). */
+    fun send(
+        character: Character, history: List<LlmMessage>, userText: String, model: String,
+        userImages: List<LlmImage> = emptyList(),
+    ): Flow<ChatEvent> = flow {
         val llm = client() ?: throw LlmException(LlmErrorKind.INVALID_KEY, "APIキーが設定されていません")
         diag("turn start: model=$model")
         val offered = if (llm.capabilities.tools) listToolsSafely() else emptyList()
         diag("tools listed: ${offered.size}")
         val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty())
-        val messages = (trimHistory(history) + LlmMessage.User(userText)).toMutableList()
+        val messages = (trimHistory(history) + LlmMessage.User(userText, userImages)).toMutableList()
         val turn = TurnState(this)
 
         var toolRounds = 0
