@@ -57,6 +57,7 @@ fun ChatScreen(
     var pendingCamera by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = pendingCamera?.let(::File)
+        pendingCamera = null // handled; later cleanups may now remove it
         if (ok && file != null && file.length() > 0) {
             // addPhotos copies the picture asynchronously, so the temp file is removed with the next capture / screen start.
             viewModel.addPhotos(listOf(Uri.fromFile(file)))
@@ -64,14 +65,18 @@ fun ChatScreen(
             file?.delete()
         }
     }
-    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { cameraDir(context).listFiles()?.forEach { it.delete() } } }
+    LaunchedEffect(Unit) { // pendingCamera is already restored here; a capture in flight must survive recreation
+        val keep = pendingCamera?.let(::File)
+        withContext(Dispatchers.IO) { clearStaleCameraFiles(cameraDir(context), keep) }
+    }
     val callbacks = remember(viewModel, onOpenSessions, onOpenSettings, onVoiceToggle, context) {
         ChatCallbacks(
             onSend = { viewModel.send() },
             onDraftChange = viewModel::setDraftText,
             onAttachGallery = { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onAttachCamera = {
-                val dir = cameraDir(context).apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                val dir = cameraDir(context).apply { mkdirs() }
+                clearStaleCameraFiles(dir, pendingCamera?.let(::File))
                 val file = File.createTempFile("camera", ".jpg", dir)
                 pendingCamera = file.path
                 camera.launch(FileProvider.getUriForFile(context, context.packageName + ".photos", file))
@@ -129,3 +134,8 @@ private fun sendReport(context: Context, draft: ReportDraft?) {
 }
 
 private fun cameraDir(context: Context) = File(context.cacheDir, "camera")
+
+/** Deletes everything in [dir] except [keep] (the capture currently in flight, if any). */
+internal fun clearStaleCameraFiles(dir: File, keep: File?) {
+    dir.listFiles()?.forEach { if (keep == null || it.absoluteFile != keep.absoluteFile) it.delete() }
+}
