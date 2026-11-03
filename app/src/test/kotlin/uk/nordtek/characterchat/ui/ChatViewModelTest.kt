@@ -2,6 +2,7 @@ package uk.nordtek.characterchat.ui
 
 import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
@@ -210,8 +211,12 @@ class ChatViewModelTest {
         photos = photos,
     )
 
-    private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy()): ChatViewModel {
-        val vm = ViewModelProvider(store, ChatViewModelFactory(deps(policy), clock, dispatcher))[ChatViewModel::class.java]
+    private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy(), saved: SavedStateHandle? = null): ChatViewModel {
+        val factory = if (saved == null) ChatViewModelFactory(deps(policy), clock, dispatcher) else object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = ChatViewModel(deps(policy), clock, dispatcher, saved) as T
+        }
+        val vm = ViewModelProvider(store, factory)[ChatViewModel::class.java]
         if (attach) vm.attachAvatar(port, host)
         awaitUntil { vm.uiState.value.ready }
         return vm
@@ -1007,15 +1012,72 @@ class ChatViewModelTest {
         assertEquals("見て", vm.uiState.value.draftText)
         assertFalse(vm.uiState.value.busy)
         vm.dismissNotice()
-        assertFalse(vm.onAttachPressed())
+        var opened = false
+        vm.onAttachPressed { opened = true }
+        awaitUntil { vm.uiState.value.notice != null }
+        assertFalse(opened)
         assertEquals(ChatNotice.PHOTOS_UNSUPPORTED, vm.uiState.value.notice)
     }
 
     @Test
     fun attachIsAllowedForImageModels() {
         val vm = photoVm()
-        assertTrue(vm.onAttachPressed())
+        var opened = false
+        vm.onAttachPressed { opened = true }
+        awaitUntil { opened }
         assertNull(vm.uiState.value.notice)
+    }
+
+    @Test
+    fun keyAddedAfterSelectionAllowsAttach() {
+        saveCharacters(miku)
+        client = null // no key for the selected provider yet
+        val vm = newVm()
+        settle()
+        assertFalse(vm.uiState.value.photosSupported)
+        client = FakeLlmClient(images = true) { _ -> flowOf() } // the key is saved; the selection is unchanged
+        var opened = false
+        vm.onAttachPressed { opened = true }
+        awaitUntil { opened }
+        assertNull(vm.uiState.value.notice)
+        assertTrue(vm.uiState.value.photosSupported)
+    }
+
+    @Test
+    fun recheckPhotoSupportPicksUpANewKey() {
+        saveCharacters(miku)
+        client = null
+        val vm = newVm()
+        settle()
+        assertFalse(vm.uiState.value.photosSupported)
+        client = FakeLlmClient(images = true) { _ -> flowOf() }
+        vm.recheckPhotoSupport()
+        awaitUntil { vm.uiState.value.photosSupported }
+        client = null
+        vm.recheckPhotoSupport()
+        awaitUntil { !vm.uiState.value.photosSupported }
+    }
+
+    @Test
+    fun staleSupportedFlagDoesNotSendPhotosAsPlaceholders() {
+        val vm = photoVm()
+        vm.addAndWait(1)
+        val p = vm.uiState.value.draftPhotos.single()
+        vm.setDraftText("見て")
+        client = FakeLlmClient(images = false) { _ -> flowOf() } // e.g. the key was replaced behind the cached flag
+        assertTrue(vm.uiState.value.photosSupported)
+        vm.send()
+        awaitUntil { vm.idle() && vm.uiState.value.notice != null }
+        settle()
+        assertTrue(turns.requests.isEmpty())
+        assertEquals(ChatNotice.PHOTOS_UNSUPPORTED, vm.uiState.value.notice)
+        assertEquals(listOf(p), vm.uiState.value.draftPhotos)
+        assertEquals("見て", vm.uiState.value.draftText)
+        assertTrue(File(attDir, p.path).exists())
+        assertTrue(photos.discarded.isEmpty())
+        assertNull(vm.uiState.value.error)
+        assertTrue(sessions().all { messagesOf(it.id).isEmpty() })
+        assertFalse(vm.uiState.value.photosSupported)
     }
 
     @Test
@@ -1452,5 +1514,71 @@ class ChatViewModelTest {
         vm.sendDraftAndWait()
         assertEquals(listOf("一", "はい", "二b", "はい"), messagesOf(vm.uiState.value.sessionId!!).map { it.text })
         assertEquals(listOf(true), copiesOnIo.toList()) // the photo of "一", copied by branch() on the io dispatcher
+    }
+
+    // ---- saved state (process death) ------------------------------------------------------------------------
+
+    /** What survives process death: the handle's values, as a Bundle would carry them. */
+    private fun afterProcessDeath(h: SavedStateHandle): SavedStateHandle {
+        settle()
+        store.clear()
+        return SavedStateHandle(h.keys().associateWith { h.get<Any?>(it) })
+    }
+
+    @Test
+    fun draftTextSurvivesProcessDeath() {
+        saveCharacters(miku)
+        val h = SavedStateHandle()
+        val vm = newVm(saved = h)
+        vm.setDraftText("書きかけ")
+        val vm2 = newVm(saved = afterProcessDeath(h))
+        assertEquals("書きかけ", vm2.uiState.value.draftText)
+        assertNull(vm2.uiState.value.branchFromMessageId)
+    }
+
+    @Test
+    fun branchEditSurvivesProcessDeathWithoutItsPhotos() {
+        val h = SavedStateHandle()
+        saveCharacters(miku)
+        client = FakeLlmClient(images = true) { _ -> flowOf() }
+        val vm = newVm(saved = h)
+        awaitUntil { vm.uiState.value.photosSupported }
+        vm.addAndWait(1)
+        vm.setDraftText("一")
+        vm.sendDraftAndWait()
+        vm.sendAndWait("二")
+        val original = vm.uiState.value.sessionId!!
+        val u2 = vm.userMessage("二")
+        vm.branchAndWait(u2.id)
+        vm.setDraftText("二b")
+        val vm2 = newVm(saved = afterProcessDeath(h))
+        awaitUntil { vm2.uiState.value.messages.isNotEmpty() }
+        val s = vm2.uiState.value
+        assertEquals(original, s.sessionId)
+        assertEquals("二b", s.draftText)
+        assertEquals(u2.id, s.branchFromMessageId)
+        assertTrue(s.draftPhotos.isEmpty())
+        vm2.sendDraftAndWait()
+        val branch = vm2.uiState.value.sessionId!!
+        assertNotEquals(original, branch)
+        assertEquals(listOf("一", "はい", "二b", "はい"), messagesOf(branch).map { it.text })
+    }
+
+    @Test
+    fun restoredBranchEditIsDroppedWhenItsMessageIsGone() {
+        saveCharacters(miku)
+        val h = SavedStateHandle()
+        val vm = newVm(saved = h)
+        vm.sendAndWait("一")
+        val sid = vm.uiState.value.sessionId!!
+        vm.branchAndWait(vm.userMessage("一").id)
+        vm.setDraftText("一b")
+        val restored = afterProcessDeath(h)
+        runBlocking { chats.deleteLocal(sid) }
+        val vm2 = newVm(saved = restored)
+        val s = vm2.uiState.value
+        assertNull(s.sessionId)
+        assertNull(s.branchFromMessageId)
+        assertEquals("一b", s.draftText) // the text is kept as an ordinary draft
     }
 }

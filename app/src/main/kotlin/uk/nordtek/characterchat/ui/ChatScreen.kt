@@ -23,6 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.Flow
 import uk.nordtek.characterchat.R
@@ -69,6 +71,9 @@ fun ChatScreen(
         val keep = pendingCamera?.let(::File)
         withContext(Dispatchers.IO) { clearStaleCameraFiles(cameraDir(context), keep) }
     }
+    // A key saved or replaced for the selected provider changes its capability without changing the selection.
+    LaunchedEffect(viewModel, llmChoices) { viewModel.recheckPhotoSupport() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheckPhotoSupport() }
     val callbacks = remember(viewModel, onOpenSessions, onOpenSettings, onVoiceToggle, context) {
         ChatCallbacks(
             onSend = { viewModel.send() },

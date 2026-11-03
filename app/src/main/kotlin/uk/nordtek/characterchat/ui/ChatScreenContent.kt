@@ -96,8 +96,8 @@ data class ChatCallbacks(
     val onDraftChange: (String) -> Unit = {},
     val onAttachCamera: () -> Unit = {},
     val onAttachGallery: () -> Unit = {},
-    /** True when the attach choices may open; false after the owner has raised the "unsupported" notice. */
-    val onAttachPressed: () -> Boolean = { true },
+    /** Called with a callback that opens the attach choices; the owner calls it when allowed (maybe later), else raises the "unsupported" notice. */
+    val onAttachPressed: (open: () -> Unit) -> Unit = { it() },
     val onRemovePhoto: (Int) -> Unit = {},
     val onRetryWithoutPhotos: () -> Unit = {},
     val onDismissNotice: () -> Unit = {},
@@ -588,7 +588,7 @@ private fun InputBar(state: ChatUiState, callbacks: ChatCallbacks, voiceActive: 
             Box {
                 val attachDesc = stringResource(R.string.chat_attach)
                 IconButton(
-                    onClick = { if (callbacks.onAttachPressed()) attachMenu = true },
+                    onClick = { callbacks.onAttachPressed { attachMenu = true } },
                     modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .alpha(if (state.photosSupported) 1f else 0.4f)
                         .testTag(ChatTags.ATTACH)

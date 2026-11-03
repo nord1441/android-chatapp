@@ -1,6 +1,11 @@
 package uk.nordtek.characterchat.ui
 
 import android.net.Uri
+import androidx.lifecycle.SAVED_STATE_REGISTRY_OWNER_KEY
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.VIEW_MODEL_STORE_OWNER_KEY
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -162,8 +167,12 @@ class ChatViewModel(
     private val deps: ChatDeps,
     private val clock: Clock,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
-    private val _state = MutableStateFlow(ChatUiState())
+    // Draft text and branch-edit mode survive process death (draft photos do not: the orphan sweep removes them).
+    private val _state = MutableStateFlow(
+        ChatUiState(draftText = savedState[KEY_DRAFT_TEXT] ?: "", branchFromMessageId = savedState[KEY_BRANCH_FROM]),
+    )
     val uiState: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private val _voiceReplies = MutableSharedFlow<VoiceReply>(extraBufferCapacity = 1)
@@ -200,6 +209,12 @@ class ChatViewModel(
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = viewModelScope.launch(dispatcher, block = block)
 
     init {
+        launch {
+            _state.map { it.draftText to it.branchFromMessageId }.distinctUntilChanged().collect { (text, branchFrom) ->
+                savedState[KEY_DRAFT_TEXT] = text
+                savedState[KEY_BRANCH_FROM] = branchFrom
+            }
+        }
         initJob = launch { initialize() }
         launch {
             session.flatMapLatest { id -> if (id == null) flowOf(emptyList()) else chats.observeMessages(id) }
@@ -239,13 +254,19 @@ class ChatViewModel(
                 val recent = chats.observeSessions().first().firstOrNull { it.characterId == c.id }
                 if (recent != null && !deps.sessionPolicy.needsNewSession(recent.lastActivityAt, clock.instant())) continued = recent.id
             }
+            // A restored branch edit is kept only while its user message is still in the continued session.
+            val branchFrom = _state.value.branchFromMessageId?.takeIf { id ->
+                continued != null && chats.observeMessages(continued).first().any { it.id == id && it.role == "user" }
+            }
             session.value = continued
-            _state.update { it.copy(characters = chars, character = c, llm = sel ?: it.llm, sessionId = continued, ready = true) }
+            _state.update {
+                it.copy(characters = chars, character = c, llm = sel ?: it.llm, sessionId = continued, ready = true, branchFromMessageId = branchFrom)
+            }
             c?.let { host?.applyCharacter(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            _state.update { it.copy(ready = true) }
+            _state.update { it.copy(ready = true, branchFromMessageId = null) }
         }
     }
 
@@ -337,10 +358,25 @@ class ChatViewModel(
     }
 
     /** True when the photo picker may open; otherwise shows [ChatNotice.PHOTOS_UNSUPPORTED]. */
-    fun onAttachPressed(): Boolean {
-        if (_state.value.photosSupported) return true
-        _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
-        return false
+    /**
+     * Re-checks the selected model's image capability (a key may have been added or replaced), then calls [open] when
+     * the photo picker may open; otherwise shows [ChatNotice.PHOTOS_UNSUPPORTED].
+     */
+    fun onAttachPressed(open: () -> Unit) {
+        launch {
+            initJob.join()
+            val sel = _state.value.llm
+            if (refreshPhotoSupport(sel) && _state.value.llm == sel) open()
+            else _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+        }
+    }
+
+    /** Re-reads the selected model's image capability (call when the screen resumes or the configured LLMs change). */
+    fun recheckPhotoSupport() {
+        launch {
+            initJob.join()
+            refreshPhotoSupport(_state.value.llm)
+        }
     }
 
     /**
@@ -388,7 +424,8 @@ class ChatViewModel(
 
     /**
      * Sends the draft (text and/or photos). Photos with a model that takes no images are refused with
-     * [ChatNotice.PHOTOS_UNSUPPORTED] and stay in the draft. The draft is cleared when the turn starts and put back
+     * [ChatNotice.PHOTOS_UNSUPPORTED] and stay in the draft (the capability is re-checked when the turn starts, so a
+     * stale cached flag puts the draft back instead of sending the photos as placeholders). The draft is cleared when the turn starts and put back
      * if the user message could not be stored. In branch-edit mode the current session is first branched at the
      * edited message and the screen switches to the branch (the original is left as it was); if that fails the
      * draft and the mode are kept.
@@ -426,6 +463,11 @@ class ChatViewModel(
             val c = _state.value.character ?: return@launch notStarted(NO_CHARACTER)
             val sel = _state.value.llm ?: return@launch notStarted(NO_LLM)
             val imagesAllowed = refreshPhotoSupport(sel)
+            if (photos.isNotEmpty() && !imagesAllowed) { // the cached flag was stale: never send photos as placeholders
+                restoreDraft(t, photos)
+                _state.update { it.copy(busy = false, notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+                return@launch
+            }
             val (row, history) = try {
                 if (branchAt != null) switchToBranch(branchAt)
                 val row = ensureSession(c)
@@ -723,6 +765,8 @@ class ChatViewModel(
         private val PAYLOAD_REJECTED = setOf(400, 413, 422)
         /** Photos per message. */
         const val MAX_PHOTOS = 4
+        private const val KEY_DRAFT_TEXT = "chat.draftText"
+        private const val KEY_BRANCH_FROM = "chat.branchFromMessageId"
         const val REPORT_SUBJECT = "[Character Chat] AIの返事の報告"
         private const val MAX_TOOL_LABEL = 40
         private val TOOL_LABEL_CHARS = Regex("[^A-Za-z0-9_.-]")
@@ -738,8 +782,12 @@ class ChatViewModelFactory(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
         require(modelClass.isAssignableFrom(ChatViewModel::class.java)) { "Unknown ViewModel $modelClass" }
-        return ChatViewModel(deps, clock, dispatcher) as T
+        // The activity supplies a saved-state owner (process death); a bare ViewModelProvider gets a fresh handle.
+        val saved = if (extras[SAVED_STATE_REGISTRY_OWNER_KEY] != null && extras[VIEW_MODEL_STORE_OWNER_KEY] != null) {
+            extras.createSavedStateHandle()
+        } else SavedStateHandle()
+        return ChatViewModel(deps, clock, dispatcher, saved) as T
     }
 }

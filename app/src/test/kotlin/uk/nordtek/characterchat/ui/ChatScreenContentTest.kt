@@ -62,7 +62,7 @@ class ChatScreenContentTest {
     private val callbacks = ChatCallbacks(
         onSend = { calls += "send" },
         onDraftChange = { calls += "draft:$it"; draftSink(it) },
-        onAttachPressed = { attachResult },
+        onAttachPressed = { open -> if (attachResult) open() },
         onRemovePhoto = { calls += "remove:$it" },
         onRetryWithoutPhotos = { calls += "retryNoPhotos" },
         onDismissNotice = { calls += "dismissNotice" },
