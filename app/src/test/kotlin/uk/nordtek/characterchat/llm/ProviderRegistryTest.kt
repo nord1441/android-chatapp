@@ -24,7 +24,7 @@ class ProviderRegistryTest {
         secrets.put("llm.key.OPENAI", "k")
         val c = registry.client(LlmSelection(Provider.OPENAI, "gpt")) as OpenAiCompatClient
         assertEquals("https://api.openai.com", c.base)
-        assertEquals(LlmCapabilities(true, true), c.capabilities)
+        assertEquals(LlmCapabilities(true, true, true), c.capabilities)
     }
 
     @Test fun sakana() {
@@ -37,7 +37,14 @@ class ProviderRegistryTest {
     @Test fun sakanaCapabilitiesMatchSpikeRecord() {
         // Verified on a device (2026-10-24, sakana-namazu): a Notion search tool call round-tripped, so tools=true.
         // If you flip SAKANA_CAPABILITIES after the manual check, update this test and the spike doc together.
-        assertEquals(LlmCapabilities(streaming = true, tools = true), SAKANA_CAPABILITIES)
+        assertEquals(LlmCapabilities(streaming = true, tools = true, images = true), SAKANA_CAPABILITIES)
+    }
+
+    @Test fun imageCapabilities() {
+        Provider.values().forEach { secrets.put("llm.key.${it.name}", "k") }
+        Provider.values().forEach {
+            assertTrue("$it", registry.client(LlmSelection(it, "m"))!!.capabilities.images)
+        }
     }
 
     @Test fun anthropic() {

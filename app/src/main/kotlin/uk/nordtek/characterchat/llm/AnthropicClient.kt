@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,7 +32,7 @@ class AnthropicClient(
     private val http: OkHttpClient,
     baseUrl: String = "https://api.anthropic.com",
 ) : LlmClient {
-    override val capabilities = LlmCapabilities(streaming = true, tools = true)
+    override val capabilities = LlmCapabilities(streaming = true, tools = true, images = true)
     internal val base = baseUrl.trimEnd('/')
 
     private fun newRequest(path: String): Request.Builder =
@@ -134,7 +135,15 @@ class AnthropicClient(
             if (out.lastOrNull()?.first == role) out.last().second.addAll(blocks) else out.add(role to blocks.toMutableList())
         }
         for (m in messages) when (m) {
-            is LlmMessage.User -> add("user", listOf(buildJsonObject { put("type", "text"); put("text", m.text) }))
+            is LlmMessage.User -> add("user", buildList {
+                m.images.forEach { img ->
+                    add(buildJsonObject {
+                        put("type", "image")
+                        putJsonObject("source") { put("type", "base64"); put("media_type", img.mimeType); put("data", img.base64) }
+                    })
+                }
+                if (m.text.isNotEmpty() || m.images.isEmpty()) add(buildJsonObject { put("type", "text"); put("text", m.text) })
+            })
             is LlmMessage.Assistant -> add("assistant", buildList {
                 if (m.text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", m.text) })
                 m.toolCalls.forEach { c ->

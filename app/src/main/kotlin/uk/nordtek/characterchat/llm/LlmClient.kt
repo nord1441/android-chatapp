@@ -5,10 +5,12 @@ import okhttp3.Response
 
 data class ToolDef(val name: String, val description: String, val inputSchemaJson: String)
 
-data class LlmCapabilities(val streaming: Boolean, val tools: Boolean)
+data class LlmCapabilities(val streaming: Boolean, val tools: Boolean, val images: Boolean = false)
+
+data class LlmImage(val mimeType: String, val base64: String)
 
 sealed interface LlmMessage {
-    data class User(val text: String) : LlmMessage
+    data class User(val text: String, val images: List<LlmImage> = emptyList()) : LlmMessage
     data class Assistant(val text: String, val toolCalls: List<LlmEvent.ToolCall>) : LlmMessage
     data class ToolResult(val callId: String, val name: String, val content: String, val isError: Boolean) : LlmMessage
 }
@@ -27,7 +29,8 @@ sealed interface LlmEvent {
 
 enum class LlmErrorKind { INVALID_KEY, RATE_LIMIT, NETWORK, OTHER }
 
-class LlmException(val kind: LlmErrorKind, message: String, cause: Throwable? = null) : Exception(message, cause)
+class LlmException(val kind: LlmErrorKind, message: String, cause: Throwable? = null, val httpCode: Int? = null) :
+    Exception(message, cause)
 
 interface LlmClient {
     val capabilities: LlmCapabilities
@@ -46,7 +49,7 @@ internal object LlmErrors {
 
     fun fromResponse(response: Response): LlmException {
         val code = response.code
-        if (code in 300..399) return LlmException(LlmErrorKind.OTHER, REDIRECT_MESSAGE)
+        if (code in 300..399) return LlmException(LlmErrorKind.OTHER, REDIRECT_MESSAGE, httpCode = code)
         val raw = try { response.peekBody(4096).string() } catch (_: Exception) { null } // up to 4 KB, UTF-8 decoded leniently
         val detail = raw?.let(::extractMessage)?.take(MAX_SERVER_MESSAGE)?.takeIf { it.isNotBlank() }
         val kind = when (code) {
@@ -61,7 +64,7 @@ internal object LlmErrors {
             LlmErrorKind.RATE_LIMIT -> "リクエストが多すぎます"
             else -> "サーバーエラー"
         }
-        return LlmException(kind, "$label (HTTP $code)" + (detail?.let { ": $it" } ?: ""))
+        return LlmException(kind, "$label (HTTP $code)" + (detail?.let { ": $it" } ?: ""), httpCode = code)
     }
 
     fun network(e: java.io.IOException) =

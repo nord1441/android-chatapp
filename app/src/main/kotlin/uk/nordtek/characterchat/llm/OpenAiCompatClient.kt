@@ -144,7 +144,18 @@ class OpenAiCompatClient(
     }
 
     private fun messageJson(m: LlmMessage): JsonElement = when (m) {
-        is LlmMessage.User -> buildJsonObject { put("role", "user"); put("content", m.text) }
+        is LlmMessage.User -> buildJsonObject {
+            put("role", "user")
+            if (m.images.isEmpty()) put("content", m.text) else putJsonArray("content") {
+                m.images.forEach { img ->
+                    add(buildJsonObject {
+                        put("type", "image_url")
+                        putJsonObject("image_url") { put("url", "data:${img.mimeType};base64,${img.base64}") }
+                    })
+                }
+                if (m.text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", m.text) })
+            }
+        }
         is LlmMessage.Assistant -> buildJsonObject {
             put("role", "assistant")
             if (m.text.isEmpty() && m.toolCalls.isNotEmpty()) put("content", JsonNull) else put("content", m.text)
