@@ -31,6 +31,7 @@ data class SessionItem(
     val lastActivityText: String,
     val hasNotion: Boolean,
     val isCurrent: Boolean,
+    val isBranch: Boolean = false,
 ) {
     val canResume: Boolean get() = characterName != null
 }
@@ -102,6 +103,7 @@ class SessionListViewModel(
                         lastActivityText = SessionDateFormat.format(r.lastActivityAt, z, l),
                         hasNotion = !r.notionPageId.isNullOrBlank(),
                         isCurrent = r.id == current,
+                        isBranch = r.branchedFromSessionId != null,
                     )
                 }
             }.catch { emit(emptyList()) }.collect { items -> _state.update { it.copy(loaded = true, items = items) } }

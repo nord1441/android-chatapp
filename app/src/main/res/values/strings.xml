@@ -349,6 +349,7 @@
     <string name="sessions_character_deleted">（削除されたキャラクター）</string>
     <string name="sessions_cannot_resume">キャラクターが削除されているため、この会話は再開できません。</string>
     <string name="sessions_dates">開始 %1$s ・ 最終 %2$s</string>
+    <string name="sessions_branch_mark">（分岐）</string>
     <string name="sessions_current">表示中の会話</string>
     <string name="sessions_notion_recorded">Notion記録あり</string>
     <string name="sessions_menu">%1$sの操作メニュー</string>

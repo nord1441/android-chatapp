@@ -73,6 +73,11 @@ class SessionListViewModelTest {
         assertEquals(listOf(true, true, false), items.map { it.canResume })
     }
 
+    @Test fun branchItemIsMarked() {
+        port.rows.value = listOf(row(10, 1, "2026-01-03T12:00:00Z").copy(branchedFromSessionId = 5), row(11, 1, "2026-01-02T12:00:00Z"))
+        assertEquals(listOf(true, false), vm.state.value.items.map { it.isBranch })
+    }
+
     @Test fun titleIsTrimmedAndBlankStaysBlankForTheUiToLabel() {
         val items = vm.state.value.items
         assertEquals("相談", items[0].title); assertEquals("", items[1].title)

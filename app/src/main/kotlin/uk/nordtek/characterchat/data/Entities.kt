@@ -37,6 +37,10 @@ data class SessionEntity(
     val deletedLocally: Boolean = false,
     /** Dedicated database the page was created in (dashless 32-hex); null for legacy rows = never "known in scope". */
     val notionDatabaseId: String? = null,
+    /** The session this one was branched from (null = not a branch). Informational: no foreign key. */
+    val branchedFromSessionId: Long? = null,
+    /** The user message in the source session at which the branch was cut. */
+    val branchedFromMessageId: Long? = null,
 )
 
 @Entity(

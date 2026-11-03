@@ -322,4 +322,92 @@ class ChatRepositoryTest {
         assertFalse(File(dir, "old.jpg").exists())
         assertTrue(File(dir, "new.jpg").exists())
     }
+
+    private suspend fun branchSource(): Pair<SessionRow, List<MessageRow>> {
+        val s = repo.startSession(3, t0)
+        repo.setTitle(s.id, "題")
+        repo.append(s.id, "user", "u1", null, t0.plusSeconds(10), attachments = listOf(photo("src1.jpg", "PIC1")))
+        repo.append(s.id, "assistant", "a1", Emotion.JOY, t0.plusSeconds(11), llmLabel = "P:m")
+        repo.append(s.id, "user", "u2", null, t0.plusSeconds(20))
+        repo.append(s.id, "assistant", "a2", null, t0.plusSeconds(21))
+        return s to repo.observeMessages(s.id).first()
+    }
+
+    @Test
+    fun branchCopiesMessagesBeforeEditPoint() = runBlocking {
+        val (s, msgs) = branchSource()
+        val b = repo.branch(s.id, msgs[2].id, t0.plusSeconds(100))
+        assertEquals(3L, b.characterId)
+        assertEquals(t0.plusSeconds(100), b.startedAt)
+        assertEquals(t0.plusSeconds(100), b.lastActivityAt)
+        assertEquals("題", b.title)
+        assertNull(b.notionPageId)
+        assertEquals(s.id, b.branchedFromSessionId)
+        val got = repo.observeMessages(b.id).first()
+        assertEquals(listOf("u1", "a1"), got.map { it.text })
+        assertEquals(msgs.take(2).map { Triple(it.emotion, it.llmLabel, it.createdAt) }, got.map { Triple(it.emotion, it.llmLabel, it.createdAt) })
+        assertEquals(msgs.take(2).map { it.role }, got.map { it.role })
+    }
+
+    @Test
+    fun branchLeavesSourceUntouched() = runBlocking {
+        val (s, msgs) = branchSource()
+        val before = repo.get(s.id)!!
+        repo.branch(s.id, msgs[2].id, t0.plusSeconds(100))
+        val after = repo.observeMessages(s.id).first()
+        assertEquals(msgs, after)
+        val row = repo.get(s.id)!!
+        assertEquals(before, row)
+        assertEquals(t0.plusSeconds(21), row.lastActivityAt)
+        assertEquals("題", row.title)
+        assertTrue(File(dir, "src1.jpg").exists())
+    }
+
+    @Test
+    fun branchCopiesAttachmentsToNewFiles() = runBlocking {
+        val (s, msgs) = branchSource()
+        val b = repo.branch(s.id, msgs[2].id, t0.plusSeconds(100))
+        val att = repo.observeMessages(b.id).first()[0].attachments.single()
+        assertTrue(att.path != "src1.jpg")
+        assertEquals("PIC1", File(dir, att.path).readText())
+        assertEquals(10, att.width)
+        repo.deleteLocal(s.id)
+        assertFalse(File(dir, "src1.jpg").exists())
+        assertTrue(File(dir, att.path).exists())
+    }
+
+    @Test
+    fun branchOfBranchWorks() = runBlocking {
+        val (s, msgs) = branchSource()
+        val b1 = repo.branch(s.id, msgs[2].id, t0.plusSeconds(100))
+        repo.append(b1.id, "user", "u3", null, t0.plusSeconds(110))
+        val m = repo.observeMessages(b1.id).first()
+        val b2 = repo.branch(b1.id, m.last().id, t0.plusSeconds(120))
+        assertEquals(b1.id, b2.branchedFromSessionId)
+        assertEquals(listOf("u1", "a1"), repo.observeMessages(b2.id).first().map { it.text })
+    }
+
+    @Test
+    fun branchRejectsAssistantMessageOrDeletedSource() = runBlocking {
+        val (s, msgs) = branchSource()
+        val other = repo.startSession(3, t0)
+        repo.append(other.id, "user", "x", null, t0)
+        val otherMsg = repo.observeMessages(other.id).first()[0]
+        for (bad in listOf(msgs[1].id, 9_999L, otherMsg.id)) {
+            try { repo.branch(s.id, bad, t0); fail("expected IAE for $bad") } catch (_: IllegalArgumentException) {}
+        }
+        repo.deleteLocal(s.id)
+        try { repo.branch(s.id, msgs[2].id, t0); fail() } catch (_: IllegalArgumentException) {}
+    }
+
+    @Test
+    fun copyAttachmentsForDraftDuplicatesFiles() = runBlocking {
+        val (s, msgs) = branchSource()
+        val copies = repo.copyAttachmentsForDraft(msgs[0].id)
+        assertEquals(1, copies.size)
+        assertTrue(copies[0].path != "src1.jpg")
+        assertEquals("PIC1", File(dir, copies[0].path).readText())
+        assertEquals(emptyList<NewAttachment>(), repo.copyAttachmentsForDraft(msgs[2].id))
+        assertEquals(emptyList<NewAttachment>(), repo.copyAttachmentsForDraft(9_999))
+    }
 }

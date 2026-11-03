@@ -21,6 +21,7 @@ data class SessionRow(
     val lastActivityAt: Instant,
     val notionPageId: String?,
     val title: String,
+    val branchedFromSessionId: Long? = null,
 )
 
 data class AttachmentRow(val id: Long, val path: String, val mimeType: String, val width: Int, val height: Int)
@@ -119,6 +120,51 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
         paths.forEach { runCatching { files.delete(it) } }
     }
 
+    /**
+     * Starts a new session holding the messages of [sourceSessionId] before [atMessageId] (a user message of that
+     * session), with the same character and title. Photos are copied to NEW files, so deleting either conversation
+     * never removes the other's photos. [IllegalArgumentException] for an unknown/deleted source or a message that is
+     * not a user message of it.
+     */
+    suspend fun branch(sourceSessionId: Long, atMessageId: Long, now: Instant): SessionRow {
+        val source = requireNotNull(dao.getLiveSession(sourceSessionId)) { "No such session $sourceSessionId" }
+        val msgs = dao.getMessages(sourceSessionId)
+        val idx = msgs.indexOfFirst { it.message.id == atMessageId }
+        require(idx >= 0 && msgs[idx].message.role == "user") { "Not a user message of the session: $atMessageId" }
+        val copied = mutableListOf<String>()
+        try {
+            val rows = msgs.take(idx).map { m ->
+                val atts = m.attachments.sortedBy { it.ordinal }.mapNotNull { a ->
+                    // A photo whose file is gone is dropped (like loadImages), the rest of the turn is kept.
+                    val name = runCatching { files.copy(a.path) }.getOrNull() ?: return@mapNotNull null
+                    copied += name
+                    a.copy(path = name)
+                }.mapIndexed { i, a -> a.copy(ordinal = i) }
+                m.message to atts
+            }
+            val e = SessionEntity(
+                characterId = source.characterId, startedAt = now.toEpochMilli(), lastActivityAt = now.toEpochMilli(),
+                notionPageId = null, title = source.title,
+                branchedFromSessionId = sourceSessionId, branchedFromMessageId = atMessageId,
+            )
+            return e.copy(id = dao.insertBranch(e, rows)).toRow()
+        } catch (t: Throwable) {
+            copied.forEach { runCatching { files.delete(it) } }
+            throw t
+        }
+    }
+
+    /** Duplicates the photos of [messageId] into new files for an edit draft; empty when there are none or files are gone. */
+    suspend fun copyAttachmentsForDraft(messageId: Long): List<NewAttachment> {
+        val atts = dao.attachmentsOfMessage(messageId).sortedBy { it.ordinal }
+        val out = mutableListOf<NewAttachment>()
+        for (a in atts) {
+            val name = runCatching { files.copy(a.path) }.getOrNull() ?: continue
+            out += NewAttachment(name, a.mimeType, a.width, a.height)
+        }
+        return out
+    }
+
     /** Deletes files in the attachments directory that no message references and that are older than [olderThan]. */
     suspend fun sweepOrphanAttachments(olderThan: Instant) {
         val referenced = dao.allAttachmentPaths().toSet()
@@ -162,7 +208,7 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
 }
 
 private fun SessionEntity.toRow() = SessionRow(
-    id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title,
+    id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title, branchedFromSessionId,
 )
 
 private fun MessageWithAttachments.toRow() = MessageRow(

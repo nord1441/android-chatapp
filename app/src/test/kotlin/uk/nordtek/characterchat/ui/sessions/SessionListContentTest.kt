@@ -1,6 +1,8 @@
 package uk.nordtek.characterchat.ui.sessions
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -31,6 +33,11 @@ class SessionListContentTest {
         rule.onNodeWithText("Notion記録あり").assertExists()
         rule.onNodeWithText("表示中の会話").assertExists()
         rule.onNodeWithText("（無題）").assertExists()
+    }
+
+    @Test fun branchShowsMark() {
+        show(SessionListState(loaded = true, items = listOf(item(1).copy(isBranch = true), item(2))))
+        rule.onAllNodesWithText("（分岐）").assertCountEquals(1)
     }
 
     @Test fun emptyState() {

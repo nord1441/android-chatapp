@@ -63,6 +63,9 @@ interface ChatDao {
     @Query("SELECT a.path FROM attachments a JOIN messages m ON a.messageId = m.id WHERE m.sessionId = :sessionId")
     suspend fun attachmentPaths(sessionId: Long): List<String>
 
+    @Query("SELECT * FROM attachments WHERE messageId = :messageId ORDER BY ordinal")
+    suspend fun attachmentsOfMessage(messageId: Long): List<AttachmentEntity>
+
     @Query("SELECT path FROM attachments")
     suspend fun allAttachmentPaths(): List<String>
 
@@ -109,6 +112,17 @@ interface ChatDao {
         if (touch(m.sessionId, m.createdAt) == 0) return
         val id = insertMessage(m)
         if (attachments.isNotEmpty()) insertAttachments(attachments.map { it.copy(messageId = id) })
+    }
+
+    /** The new branch session with its messages and their attachments, all or nothing. Returns the new session id. */
+    @Transaction
+    suspend fun insertBranch(session: SessionEntity, messages: List<Pair<MessageEntity, List<AttachmentEntity>>>): Long {
+        val sid = insertSession(session)
+        for ((m, atts) in messages) {
+            val mid = insertMessage(m.copy(id = 0, sessionId = sid))
+            if (atts.isNotEmpty()) insertAttachments(atts.map { it.copy(id = 0, messageId = mid) })
+        }
+        return sid
     }
 
     @Transaction
