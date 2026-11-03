@@ -474,7 +474,8 @@ class ChatViewModel(
     /** Branches the current session at [messageId] and follows the branch; the first send there skips the gap rule. */
     private suspend fun switchToBranch(messageId: Long) {
         val source = requireNotNull(session.value) { "No session to branch" }
-        val row = chats.branch(source, messageId, clock.instant())
+        val now = clock.instant()
+        val row = withContext(deps.ioDispatcher) { chats.branch(source, messageId, now) } // copies photo files
         session.value = row.id
         skipGapOnce = true
         _state.update { it.copy(sessionId = row.id, branchFromMessageId = null) }

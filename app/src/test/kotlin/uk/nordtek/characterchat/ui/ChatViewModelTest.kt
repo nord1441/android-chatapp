@@ -141,6 +141,15 @@ class ChatViewModelTest {
     private lateinit var dsFile: File
     private val store = ViewModelStore()
 
+    /** When set, deps get [trackingIo] as ioDispatcher, and each photo-file copy records whether it ran there. */
+    private var trackIo = false
+    private val onIo = ThreadLocal<Boolean>()
+    private val copiesOnIo: MutableList<Boolean> = Collections.synchronizedList(mutableListOf())
+    private val trackingIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
+            dispatcher.dispatch(context, Runnable { onIo.set(true); try { block.run() } finally { onIo.set(false) } })
+    }
+
     private fun character(id: Long, name: String) = Character(
         id = id, displayName = name, modelPmx = null, persona = "p", idleVmds = emptyList(),
         emotionMap = mapOf(Emotion.JOY to EmotionAction(listOf(MorphSpec("笑い", 1f)), null)),
@@ -155,7 +164,14 @@ class ChatViewModelTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
         attDir = java.nio.file.Files.createTempDirectory("att").toFile()
-        chats = ChatRepository(db.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(attDir))
+        val realFiles = uk.nordtek.characterchat.chat.DirAttachmentFiles(attDir)
+        val files = object : uk.nordtek.characterchat.chat.AttachmentFiles by realFiles {
+            override fun copy(path: String): String {
+                copiesOnIo += onIo.get() == true
+                return realFiles.copy(path)
+            }
+        }
+        chats = ChatRepository(db.chatDao(), files)
         photos = FakePhotoSource(attDir)
         characters = CharacterRepository(db.characterDao())
         dsScope = CoroutineScope(Dispatchers.IO + Job())
@@ -188,7 +204,7 @@ class ChatViewModelTest {
             recorderFinished = true
         },
         appScope = appScope,
-        ioDispatcher = dispatcher,
+        ioDispatcher = if (trackIo) trackingIo else dispatcher,
         engineFactory = { _, _, _ -> turns },
         sessionPolicy = policy,
         photos = photos,
@@ -1420,5 +1436,21 @@ class ChatViewModelTest {
         assertTrue(File(attDir, copy.path).exists())
         assertEquals(u1.id, s.branchFromMessageId)
         assertEquals(1, turns.requests.size)
+    }
+
+    @Test
+    fun branchCopiesPhotosOffTheMainThread() {
+        trackIo = true
+        val vm = photoVm()
+        vm.addAndWait(1)
+        vm.setDraftText("一")
+        vm.sendDraftAndWait()
+        vm.sendAndWait("二")
+        vm.branchAndWait(vm.userMessage("二").id) // "二" has no photos: nothing copied for the draft
+        assertTrue(copiesOnIo.isEmpty())
+        vm.setDraftText("二b")
+        vm.sendDraftAndWait()
+        assertEquals(listOf("一", "はい", "二b", "はい"), messagesOf(vm.uiState.value.sessionId!!).map { it.text })
+        assertEquals(listOf(true), copiesOnIo.toList()) // the photo of "一", copied by branch() on the io dispatcher
     }
 }
