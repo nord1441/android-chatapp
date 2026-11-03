@@ -63,7 +63,7 @@
 ### LLM への送信
 
 - `LlmMessage.User(text, images: List<LlmImage> = emptyList())`、`LlmImage(mimeType, base64)`。base64 化は送信直前（履歴構築時）にファイルから読む。
-- `LlmCapabilities` に `images: Boolean` を追加。OpenAI / Anthropic / Gemini = true、Sakana = false（実機確認で true にできたら `SAKANA_CAPABILITIES` を更新し、ピン留めテストも更新）。
+- `LlmCapabilities` に `images: Boolean` を追加。OpenAI / Anthropic / Gemini / Sakana すべて true（ユーザー確認済み: Sakana は画像対応の前提で進める。実機確認で問題が出たら `SAKANA_CAPABILITIES` を false に戻す）。
 - シリアライズ:
   - Anthropic: `content` に `{"type":"image","source":{"type":"base64","media_type":...,"data":...}}` を画像の数だけ、続けて text ブロック（テキストが空なら text ブロックを省く）。
   - Gemini: `parts` に `{"inline_data":{"mime_type":...,"data":...}}` ＋ text。
@@ -118,7 +118,7 @@
 
 - 単体テスト: 各クライアントの画像シリアライズ（画像あり／なし／テキスト空）、`images` 能力フラグ、履歴の写真の間引き（3 ターン境界、非対応モデル時の置換）、分岐コピー（順序、添付ファイルの複製、元会話の不変）、ViewModel の分岐編集モードと写真のみ送信、`retry` での写真保持、写真付きリクエストの 400 失敗時の「写真なしで送り直す」。
 - Compose UI テスト: 📎 の有効／無効と非対応メッセージ、サムネイルの ✕、長押しメニューの「編集して分岐」、一覧の「（分岐）」。
-- 実機確認（`docs/superpowers/manual-checks.md` に追記）: カメラ撮影・ギャラリー複数選択、各プロバイダーで写真に反応すること、Sakana の画像対応可否。
+- 実機確認（`docs/superpowers/manual-checks.md` に追記）: カメラ撮影・ギャラリー複数選択、4 プロバイダーすべてで写真に反応すること（Sakana を含む）。
 
 ## 実装者に任せること
 
