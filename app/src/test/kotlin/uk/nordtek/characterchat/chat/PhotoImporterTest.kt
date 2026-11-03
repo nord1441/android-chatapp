@@ -87,4 +87,24 @@ class PhotoImporterTest {
         importer.discard(a)
         assertTrue(dir.list().orEmpty().isEmpty())
     }
+
+    private fun failingImporter(encoder: (Bitmap, java.io.OutputStream) -> Boolean) = PhotoImporter(
+        ApplicationProvider.getApplicationContext<android.content.Context>().contentResolver,
+        DirAttachmentFiles(dir),
+        encoder,
+    )
+
+    @Test fun compressReturningFalseLeavesNoFile() = runBlocking {
+        val src = bitmapFile("p.png", 100, 100, Bitmap.CompressFormat.PNG)
+        val imp = failingImporter { _, os -> os.write(1); false }
+        assertNull(imp.import(Uri.fromFile(src)))
+        assertTrue(dir.list().orEmpty().isEmpty())
+    }
+
+    @Test fun throwableDuringEncodeLeavesNoFile() = runBlocking {
+        val src = bitmapFile("p.png", 100, 100, Bitmap.CompressFormat.PNG)
+        val imp = failingImporter { _, os -> os.write(1); throw OutOfMemoryError() }
+        assertNull(imp.import(Uri.fromFile(src)))
+        assertTrue(dir.list().orEmpty().isEmpty())
+    }
 }

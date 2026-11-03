@@ -32,6 +32,8 @@ interface PhotoSource {
 class PhotoImporter(
     private val resolver: ContentResolver,
     private val files: AttachmentFiles,
+    private val encoder: (Bitmap, java.io.OutputStream) -> Boolean =
+        { bmp, os -> bmp.compress(Bitmap.CompressFormat.JPEG, 85, os) },
 ) : PhotoSource {
 
     override suspend fun import(uri: Uri): NewAttachment? = withContext(Dispatchers.IO) {
@@ -77,12 +79,13 @@ class PhotoImporter(
         files.root.mkdirs()
         val name = UUID.randomUUID().toString() + ".jpg"
         val out = File(files.root, name)
+        var ok = false
         try {
-            out.outputStream().use { oriented.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        } catch (e: Exception) {
-            out.delete()
-            return null
+            ok = out.outputStream().use { encoder(oriented, it) }
+        } finally {
+            if (!ok) out.delete()
         }
+        if (!ok) return null
         return NewAttachment(name, "image/jpeg", oriented.width, oriented.height)
     }
 
