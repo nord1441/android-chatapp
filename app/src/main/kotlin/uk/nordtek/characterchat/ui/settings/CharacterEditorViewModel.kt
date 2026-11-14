@@ -51,7 +51,7 @@ data class CharacterDraft(
 /** Fixed failure categories shown as fixed strings; exception texts never reach the UI. */
 enum class ImportProblem { NO_PMX, INVALID_PATH, IO, TOO_LARGE, NOT_VMD }
 
-enum class EditorBusy { NONE, MODEL, MOTION, SAVING }
+enum class EditorBusy { NONE, MODEL, MOTION, SAVING, EXPORTING }
 
 data class CharacterEditorState(
     val loading: Boolean = true,
@@ -70,8 +70,16 @@ data class CharacterEditorState(
     val confirmDiscard: Boolean = false,
     /** One-shot: set after a successful save; the screen shows the confirmation and calls [CharacterEditorViewModel.savedShown]. */
     val justSaved: Boolean = false,
+    /** The terms reminder before a card export is open. */
+    val confirmExport: Boolean = false,
+    val exportProblem: CardProblem? = null,
+    /** One-shot: set after a successful export; the screen shows the confirmation and calls [CharacterEditorViewModel.exportShown]. */
+    val justExported: Boolean = false,
 ) {
     val isNew: Boolean get() = id == 0L
+
+    /** A card export is running: the files and the form must not change, and the screen cannot be left. */
+    val exporting: Boolean get() = busy == EditorBusy.EXPORTING
 }
 
 /**
@@ -316,15 +324,7 @@ class CharacterEditorViewModel(
         _state.update { it.copy(busy = EditorBusy.SAVING, saveFailed = false, nameError = false) }
         saveJob = launch {
             try {
-                val character = Character(
-                    id = s.id,
-                    displayName = name,
-                    modelPmx = d.modelPmx,
-                    persona = persona,
-                    idleVmds = d.idleVmds.distinct(),
-                    emotionMap = emotionMapOf(d),
-                    transform = Transform(d.x, d.y, d.scale, d.rotYDeg),
-                )
+                val character = draftCharacter(s.id, d, name, persona)
                 val id = port.save(character)
                 val saved = d.copy(name = name, persona = persona)
                 baseline = saved
@@ -342,6 +342,60 @@ class CharacterEditorViewModel(
         }
     }
 
+    private fun draftCharacter(id: Long, d: CharacterDraft, name: String, persona: String) = Character(
+        id = id,
+        displayName = name,
+        modelPmx = d.modelPmx,
+        persona = persona,
+        idleVmds = d.idleVmds.distinct(),
+        emotionMap = emotionMapOf(d),
+        transform = Transform(d.x, d.y, d.scale, d.rotYDeg),
+    )
+
+    // ---- card export ---------------------------------------------------------------------------------------------
+
+    /** Opens the terms reminder. Needs a valid name (like saving); not while loading, busy or already exporting. */
+    fun requestExport() {
+        val s = _state.value
+        if (s.busy != EditorBusy.NONE || s.loading || s.loadFailed) return
+        val name = s.draft.name.trim()
+        if (name.isEmpty() || name.length > CharacterInput.NAME_MAX) {
+            _state.update { it.copy(nameError = true) }
+            return
+        }
+        _state.update { it.copy(confirmExport = true, exportProblem = null, nameError = false) }
+    }
+
+    fun dismissExport() = _state.update { it.copy(confirmExport = false) }
+
+    /** Writes what the form shows right now (unsaved changes included, nothing is saved) to [dest]. */
+    fun exportCard(dest: Uri) {
+        val s = _state.value
+        if (s.busy != EditorBusy.NONE || s.loading || s.loadFailed) return
+        val d = s.draft
+        val name = d.name.trim()
+        if (name.isEmpty() || name.length > CharacterInput.NAME_MAX) {
+            _state.update { it.copy(nameError = true, confirmExport = false) }
+            return
+        }
+        val character = draftCharacter(s.id, d, name, CharacterInput.sanitizePersona(d.persona))
+        _state.update { it.copy(confirmExport = false, busy = EditorBusy.EXPORTING, exportProblem = null, justExported = false) }
+        launch {
+            try {
+                port.exportCard(character, dest)
+                _state.update { it.copy(justExported = true) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(exportProblem = e.toCardProblem()) }
+            } finally {
+                _state.update { it.copy(busy = EditorBusy.NONE) }
+            }
+        }
+    }
+
+    fun exportShown() = _state.update { it.copy(justExported = false, exportProblem = null) }
+
     private fun emotionMapOf(d: CharacterDraft): Map<Emotion, EmotionAction> =
         d.emotions.mapNotNull { (e, draft) ->
             val rows = LinkedHashMap<String, Float>()
@@ -355,6 +409,7 @@ class CharacterEditorViewModel(
     /** Back pressed: true = leave now; false = unsaved changes, the confirm dialog is shown. */
     fun onBackRequested(): Boolean {
         val s = _state.value
+        if (s.exporting) return false // wait: leaving now would delete the files being written into the card
         if (!s.dirty) { cleanupSession(); return true }
         _state.update { it.copy(confirmDiscard = true) }
         return false
@@ -364,6 +419,7 @@ class CharacterEditorViewModel(
 
     /** 「破棄」: drops the changes and deletes the files imported during this session. */
     fun discard() {
+        if (_state.value.exporting) return
         _state.update { it.copy(confirmDiscard = false) }
         cleanupSession()
     }

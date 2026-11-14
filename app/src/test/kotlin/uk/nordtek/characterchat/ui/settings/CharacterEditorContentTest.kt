@@ -49,6 +49,10 @@ class CharacterEditorContentTest {
         onSave = { calls += "save" },
         onConfirmDiscard = { calls += "discard" },
         onDismissDiscard = { calls += "keep" },
+        onRequestExport = { calls += "requestExport" },
+        onConfirmExport = { calls += "confirmExport" },
+        onDismissExport = { calls += "dismissExport" },
+        onExportShown = { calls += "exportShown" },
     )
 
     private fun ready(draft: CharacterDraft = CharacterDraft(), block: CharacterEditorState.() -> CharacterEditorState = { this }) =
@@ -230,5 +234,34 @@ class CharacterEditorContentTest {
         show(CharacterEditorState(loading = false, loadFailed = true))
         rule.onNodeWithText("キャラクターを読み込めませんでした").assertExists()
         rule.onAllNodesWithText("保存").assertCountEquals(0)
+    }
+
+    @Test fun exportButtonIsShownAndAsksForConfirmation() {
+        show(ready())
+        rule.onNodeWithTag(EditorTags.EXPORT).performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf("requestExport"), calls)
+    }
+
+    @Test fun exportButtonIsDisabledWhileExportingOrBusy() {
+        show(ready { copy(busy = EditorBusy.EXPORTING) })
+        rule.onNodeWithTag(EditorTags.EXPORT).performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun confirmDialogShowsTheTermsReminder() {
+        show(ready { copy(confirmExport = true) })
+        rule.onNodeWithText("カードを書き出しますか？").assertExists()
+        rule.onNodeWithText("モデルやモーションの利用規約を確認し", substring = true).assertExists()
+        rule.onNodeWithText("書き出す").performClick()
+        assertEquals(listOf("confirmExport"), calls)
+    }
+
+    @Test fun exportingShowsAProgressText() {
+        show(ready { copy(busy = EditorBusy.EXPORTING) })
+        rule.onNodeWithText("書き出し中…").performScrollTo().assertExists()
+    }
+
+    @Test fun anExportProblemIsShownAsAFixedText() {
+        show(ready { copy(exportProblem = CardProblem.TOO_LARGE) })
+        rule.onNodeWithText("サイズが大きすぎます").performScrollTo().assertExists()
     }
 }

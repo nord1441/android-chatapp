@@ -90,6 +90,8 @@ private fun CharacterListScreen(
 ) {
     val vm: CharacterListViewModel = viewModel(factory = CharacterListViewModelFactory(container.characterListPort()))
     val state by vm.state.collectAsStateWithLifecycle()
+    // Some providers label a PNG card application/octet-stream: accept anything, the importer checks the content.
+    val pickCard = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importCard(uri) }
     val cb = remember(vm, onBack, onNew, onEdit, onCharacterSelected) {
         CharacterListCallbacks(
             onBack = onBack,
@@ -99,6 +101,7 @@ private fun CharacterListScreen(
             onRequestDelete = vm::requestDelete,
             onConfirmDelete = vm::confirmDelete,
             onDismissDelete = vm::dismissDelete,
+            onImportCard = { pickCard.launch(arrayOf("image/png", "*/*")) },
         )
     }
     CharacterListContent(state, cb, modifier)
@@ -118,6 +121,16 @@ private fun CharacterEditorScreen(container: AppContainer, id: Long, onClose: ()
             vm.savedShown()
             onClose()
         }
+    }
+
+    LaunchedEffect(state.justExported) {
+        if (state.justExported) {
+            Toast.makeText(context, R.string.editor_export_done, Toast.LENGTH_SHORT).show()
+            vm.exportShown()
+        }
+    }
+    val createCard = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        if (uri != null) vm.exportCard(uri)
     }
 
     val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -159,9 +172,19 @@ private fun CharacterEditorScreen(container: AppContainer, id: Long, onClose: ()
             onSave = vm::save,
             onConfirmDiscard = { vm.discard(); onClose() },
             onDismissDiscard = vm::dismissDiscard,
+            onRequestExport = vm::requestExport,
+            onConfirmExport = { createCard.launch(cardFileName(vm.state.value.draft.name)) },
+            onDismissExport = vm::dismissExport,
+            onExportShown = vm::exportShown,
         )
     }
     CharacterEditorContent(state, cb, modifier)
+}
+
+/** `<name>.png`, with characters a file name cannot hold replaced by `_`. */
+internal fun cardFileName(name: String): String {
+    val base = name.trim().map { if (it in "/\\:*?\"<>|" || it.isISOControl()) '_' else it }.joinToString("").ifEmpty { "character" }
+    return "$base.png"
 }
 
 /** Display names come from the document provider (off the main thread); an unknown name is empty and thus rejected as not .vmd. */

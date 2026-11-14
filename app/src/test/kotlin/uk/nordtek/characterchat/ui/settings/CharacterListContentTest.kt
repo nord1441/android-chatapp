@@ -27,6 +27,7 @@ class CharacterListContentTest {
         onRequestDelete = { calls += "askDelete:$it" },
         onConfirmDelete = { calls += "delete" },
         onDismissDelete = { calls += "cancelDelete" },
+        onImportCard = { calls += "importCard" },
     )
 
     private fun show(state: CharacterListState) = rule.setContent { CharacterListContent(state, cb) }
@@ -85,5 +86,26 @@ class CharacterListContentTest {
     @Test fun failureNoticeIsFixedText() {
         show(CharacterListState(loaded = true, characters = listOf(sampleCharacter(1)), actionFailed = true))
         rule.onNodeWithText("操作に失敗しました").assertExists()
+    }
+
+    @Test fun importButtonIsShownInTheEmptyStateToo() {
+        show(CharacterListState(loaded = true))
+        rule.onNodeWithText("カードを取り込む").performClick()
+        assertEquals(listOf("importCard"), calls)
+    }
+
+    @Test fun importButtonIsShownNextToTheCharacters() {
+        show(CharacterListState(loaded = true, characters = listOf(sampleCharacter(1))))
+        rule.onNodeWithText("カードを取り込む").assertIsEnabled()
+    }
+
+    @Test fun importingShowsAProgressText() {
+        show(CharacterListState(loaded = true, importing = true))
+        rule.onNodeWithText("取り込み中…").assertExists()
+    }
+
+    @Test fun importProblemIsShownAsAFixedText() {
+        show(CharacterListState(loaded = true, importProblem = CardProblem.NOT_A_CARD))
+        rule.onNodeWithText("キャラクターカードではありません").assertExists()
     }
 }

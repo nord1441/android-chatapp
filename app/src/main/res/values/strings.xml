@@ -228,6 +228,20 @@
 
     <!-- Characters -->
     <string name="character_title">キャラクター</string>
+    <string name="editor_export_card">カードを書き出す</string>
+    <string name="editor_export_confirm_title">カードを書き出しますか？</string>
+    <string name="editor_export_confirm_body">モデルやモーションの利用規約を確認し、渡してよい素材だけを書き出してください。書き出したカードには、モデル・モーション・設定が入ります。APIキーや会話履歴は入りません。</string>
+    <string name="editor_export_confirm_ok">書き出す</string>
+    <string name="editor_export_busy">書き出し中…</string>
+    <string name="character_import_busy">取り込み中…</string>
+    <string name="editor_export_done">カードを書き出しました</string>
+    <string name="character_import_card">カードを取り込む</string>
+    <string name="card_err_not_a_card">キャラクターカードではありません</string>
+    <string name="card_err_unsupported">このカードは新しいバージョンのため取り込めません</string>
+    <string name="card_err_too_large">サイズが大きすぎます</string>
+    <string name="card_err_no_space">空き容量が足りません</string>
+    <string name="card_err_io">読み書きに失敗しました</string>
+    <string name="card_err_snapshot">キャラクターの画像を作れませんでした</string>
     <string name="character_new">新しいキャラクター</string>
     <string name="character_empty">キャラクターがいません。「新しいキャラクター」から作成できます。</string>
     <string name="character_model_loaded">読み込み済み</string>

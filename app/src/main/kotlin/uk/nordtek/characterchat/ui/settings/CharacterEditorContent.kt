@@ -69,6 +69,10 @@ data class CharacterEditorCallbacks(
     val onSave: () -> Unit = {},
     val onConfirmDiscard: () -> Unit = {},
     val onDismissDiscard: () -> Unit = {},
+    val onRequestExport: () -> Unit = {},
+    val onConfirmExport: () -> Unit = {},
+    val onDismissExport: () -> Unit = {},
+    val onExportShown: () -> Unit = {},
 )
 
 object EditorTags {
@@ -77,6 +81,7 @@ object EditorTags {
     fun morphName(e: Emotion, key: Int) = "morph_name_${e.tag}_$key"
     fun morphWeight(e: Emotion, key: Int) = "morph_weight_${e.tag}_$key"
     fun emotionHeader(e: Emotion) = "emotion_header_${e.tag}"
+    const val EXPORT = "editor_export"
     const val SLIDER_X = "slider_x"
     const val SLIDER_Y = "slider_y"
     const val SLIDER_SCALE = "slider_scale"
@@ -120,6 +125,15 @@ fun CharacterEditorContent(state: CharacterEditorState, cb: CharacterEditorCallb
             state.loadFailed -> Text(stringResource(R.string.editor_load_failed), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(24.dp))
             else -> Form(state, cb)
         }
+    }
+    if (state.confirmExport) {
+        AlertDialog(
+            onDismissRequest = cb.onDismissExport,
+            title = { Text(stringResource(R.string.editor_export_confirm_title)) },
+            text = { Text(stringResource(R.string.editor_export_confirm_body)) },
+            confirmButton = { TextButton(onClick = cb.onConfirmExport) { Text(stringResource(R.string.editor_export_confirm_ok)) } },
+            dismissButton = { TextButton(onClick = cb.onDismissExport) { Text(stringResource(R.string.editor_keep_editing)) } },
+        )
     }
     if (state.confirmDiscard) {
         AlertDialog(
@@ -256,6 +270,15 @@ private fun Form(state: CharacterEditorState, cb: CharacterEditorCallbacks) {
         Button(onClick = cb.onSave, enabled = !busy, modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp)) {
             Text(stringResource(R.string.editor_save))
         }
+        OutlinedButton(
+            onClick = cb.onRequestExport,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp).testTag(EditorTags.EXPORT),
+        ) {
+            Text(stringResource(R.string.editor_export_card))
+        }
+        if (state.exporting) BusyRow(stringResource(R.string.editor_export_busy))
+        state.exportProblem?.let { ErrorText(cardProblemText(it)) }
     }
 }
 

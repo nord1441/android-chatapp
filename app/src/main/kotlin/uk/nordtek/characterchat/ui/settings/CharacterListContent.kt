@@ -1,6 +1,7 @@
 package uk.nordtek.characterchat.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -39,6 +40,7 @@ data class CharacterListCallbacks(
     val onRequestDelete: (Long) -> Unit = {},
     val onConfirmDelete: () -> Unit = {},
     val onDismissDelete: () -> Unit = {},
+    val onImportCard: () -> Unit = {},
 )
 
 /** Stateless character list: cards with select / edit / delete, a FAB for a new character, an empty state. */
@@ -49,28 +51,43 @@ fun CharacterListContent(state: CharacterListState, cb: CharacterListCallbacks, 
         onBack = cb.onBack,
         modifier = modifier,
         fab = { ExtendedFloatingActionButton(onClick = cb.onNew) { Text(stringResource(R.string.character_new)) } },
+        actions = { TextButton(onClick = cb.onImportCard, enabled = !state.importing) { Text(stringResource(R.string.character_import_card)) } },
     ) {
-        when {
-            !state.loaded -> Unit
-            state.characters.isEmpty() -> Text(
-                stringResource(R.string.character_empty),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(24.dp),
-            )
-            else -> LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp), // clear of the FAB
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(state.characters, key = { it.id }) { c -> CharacterCard(c, c.id == state.selectedId, cb) }
+        Column(Modifier.fillMaxSize()) {
+            if (state.importing) {
+                Text(stringResource(R.string.character_import_busy), modifier = Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite })
             }
-        }
-        if (state.actionFailed) {
-            Text(
-                stringResource(R.string.character_action_failed),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            state.importProblem?.let {
+                Text(
+                    cardProblemText(it),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    !state.loaded -> Unit
+                    state.characters.isEmpty() -> Text(
+                        stringResource(R.string.character_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(24.dp),
+                    )
+                    else -> LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp), // clear of the FAB
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(state.characters, key = { it.id }) { c -> CharacterCard(c, c.id == state.selectedId, cb) }
+                    }
+                }
+            }
+            if (state.actionFailed) {
+                Text(
+                    stringResource(R.string.character_action_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
         }
     }
     state.confirmDelete?.let { (_, name) ->

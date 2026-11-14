@@ -49,6 +49,7 @@ private class FakeListPort : CharacterListPort {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 class CharacterListViewModelTest {
     private val port = FakeListPort()
     private lateinit var vm: CharacterListViewModel
@@ -104,5 +105,37 @@ class CharacterListViewModelTest {
     @Test fun requestDeleteOfAnUnknownIdIsIgnored() {
         vm.requestDelete(99)
         assertNull(vm.state.value.confirmDelete)
+    }
+
+    @Test fun importCardCallsThePortAndShowsNoProblemOnSuccess() {
+        val uri = android.net.Uri.parse("content://x/card")
+        vm.importCard(uri)
+        assertEquals(listOf(uri), port.imported)
+        assertNull(vm.state.value.importProblem)
+        assertFalse(vm.state.value.importing)
+    }
+
+    @Test fun importFailureSetsAProblemThatCanBeDismissed() {
+        port.importError = uk.nordtek.characterchat.card.CardException(uk.nordtek.characterchat.card.CardError.NOT_A_CARD)
+        vm.importCard(android.net.Uri.parse("content://x/card"))
+        assertEquals(CardProblem.NOT_A_CARD, vm.state.value.importProblem)
+        vm.importShown()
+        assertNull(vm.state.value.importProblem)
+    }
+
+    @Test fun anUnexpectedImportErrorIsAnIoProblem() {
+        port.importError = IOException("x")
+        vm.importCard(android.net.Uri.parse("content://x/card"))
+        assertEquals(CardProblem.IO, vm.state.value.importProblem)
+    }
+
+    @Test fun aSecondImportWhileOneRunsIsIgnored() {
+        port.importGate = CompletableDeferred()
+        vm.importCard(android.net.Uri.parse("content://x/1"))
+        assertTrue(vm.state.value.importing)
+        vm.importCard(android.net.Uri.parse("content://x/2"))
+        port.importGate!!.complete(Unit)
+        assertEquals(1, port.imported.size)
+        assertFalse(vm.state.value.importing)
     }
 }

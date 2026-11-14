@@ -22,6 +22,8 @@ data class CharacterListState(
     val confirmDelete: Pair<Long, String>? = null,
     val deleting: Boolean = false,
     val actionFailed: Boolean = false,
+    val importing: Boolean = false,
+    val importProblem: CardProblem? = null,
 )
 
 class CharacterListViewModel(
@@ -72,6 +74,25 @@ class CharacterListViewModel(
     }
 
     fun noticeShown() = _state.update { it.copy(actionFailed = false) }
+
+    /** Imports the picked card as a new character; the list updates through the characters flow. A second call while one runs is ignored. */
+    fun importCard(source: android.net.Uri) {
+        if (_state.value.importing) return
+        _state.update { it.copy(importing = true, importProblem = null) }
+        viewModelScope.launch(dispatcher) {
+            try {
+                port.importCard(source)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(importProblem = e.toCardProblem()) }
+            } finally {
+                _state.update { it.copy(importing = false) }
+            }
+        }
+    }
+
+    fun importShown() = _state.update { it.copy(importProblem = null) }
 }
 
 class CharacterListViewModelFactory(private val port: CharacterListPort) : ViewModelProvider.Factory {

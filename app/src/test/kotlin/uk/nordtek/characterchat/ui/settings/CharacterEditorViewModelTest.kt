@@ -384,4 +384,103 @@ class CharacterEditorViewModelTest {
         vm.javaClass.getDeclaredMethod("onCleared").apply { isAccessible = true }.invoke(vm)
         assertTrue(port.released.isEmpty())
     }
+
+    // ---- card export ---------------------------------------------------------------------------------------------
+
+    @Test fun exportUsesTheCurrentUnsavedDraft() {
+        val vm = newVm(); existing(7)
+        val edited = CharacterEditorViewModel(port, 7, d, cleanup)
+        edited.setName("Edited")
+        edited.requestExport()
+        assertTrue(edited.state.value.confirmExport)
+        edited.exportCard(uri())
+        val (c, dest) = port.exported.single()
+        assertEquals("Edited", c.displayName)
+        assertEquals(uri(), dest)
+        assertTrue(port.saved.isEmpty()) // exporting does not save
+        assertTrue(edited.state.value.justExported)
+        assertFalse(edited.state.value.confirmExport)
+        assertFalse(edited.state.value.exporting)
+        assertTrue(vm.state.value.draft.name.isEmpty())
+    }
+
+    @Test fun exportIsBlockedWhileBusyOrLoading() {
+        port.modelGate = CompletableDeferred()
+        val vm = newVm()
+        vm.importModel(EmptyTree)
+        assertEquals(EditorBusy.MODEL, vm.state.value.busy)
+        vm.requestExport()
+        assertFalse(vm.state.value.confirmExport)
+        port.modelGate!!.complete(Unit)
+        // not found = load failed: nothing to export either
+        val missing = newVm(99)
+        missing.requestExport()
+        assertFalse(missing.state.value.confirmExport)
+    }
+
+    @Test fun exportFailureShowsAProblemAndKeepsTheForm() {
+        val vm = newVm()
+        vm.setName("Rin")
+        port.exportError = uk.nordtek.characterchat.card.CardException(uk.nordtek.characterchat.card.CardError.TOO_LARGE)
+        vm.requestExport(); vm.exportCard(uri())
+        assertEquals(CardProblem.TOO_LARGE, vm.state.value.exportProblem)
+        assertEquals("Rin", vm.state.value.draft.name)
+        assertFalse(vm.state.value.exporting)
+        assertFalse(vm.state.value.justExported)
+        vm.exportShown()
+        assertNull(vm.state.value.exportProblem)
+    }
+
+    @Test fun anUnexpectedExportErrorIsShownAsAnIoProblem() {
+        val vm = newVm()
+        vm.setName("Rin")
+        port.exportError = IOException("x")
+        vm.exportCard(uri())
+        assertEquals(CardProblem.IO, vm.state.value.exportProblem)
+    }
+
+    @Test fun dismissExportClearsTheDialogWithoutExporting() {
+        val vm = newVm()
+        vm.setName("Rin")
+        vm.requestExport()
+        vm.dismissExport()
+        assertFalse(vm.state.value.confirmExport)
+        assertTrue(port.exported.isEmpty())
+    }
+
+    @Test fun leavingAndDiscardingAreIgnoredWhileExporting() {
+        val vm = newVm()
+        vm.importModel(EmptyTree) // a session import that a discard would delete
+        vm.setName("Rin")
+        port.exportGate = CompletableDeferred()
+        vm.exportCard(uri())
+        assertEquals(EditorBusy.EXPORTING, vm.state.value.busy)
+        assertTrue(vm.state.value.exporting)
+        assertFalse(vm.onBackRequested())
+        assertFalse(vm.state.value.confirmDiscard) // no dialog either: just wait
+        vm.discard()
+        assertTrue(port.released.isEmpty()) // the files being exported are still there
+        port.exportGate!!.complete(Unit)
+        assertEquals(1, port.exported.size)
+        assertEquals(EditorBusy.NONE, vm.state.value.busy)
+    }
+
+    @Test fun importsAndSaveAreBlockedWhileExporting() {
+        val vm = newVm()
+        vm.setName("Rin")
+        port.exportGate = CompletableDeferred()
+        vm.exportCard(uri())
+        vm.importModel(EmptyTree)
+        vm.save()
+        assertTrue(port.log.isEmpty())
+        assertTrue(port.saved.isEmpty())
+        port.exportGate!!.complete(Unit)
+    }
+
+    @Test fun aBlankNameCannotBeExportedAndShowsTheNameError() {
+        val vm = newVm()
+        vm.requestExport()
+        assertFalse(vm.state.value.confirmExport)
+        assertTrue(vm.state.value.nameError)
+    }
 }

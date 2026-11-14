@@ -1,6 +1,7 @@
 package uk.nordtek.characterchat.ui.settings
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -19,7 +20,7 @@ import uk.nordtek.characterchat.R
 /** Title bar with a back arrow; the Scaffold applies the system-bar insets (edge-to-edge). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, fab: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, fab: @Composable () -> Unit = {}, actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
     val back = stringResource(R.string.nav_back)
     Scaffold(
         modifier = modifier,
@@ -27,6 +28,7 @@ internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modif
         topBar = {
             TopAppBar(
                 title = { Text(title, modifier = Modifier.semantics { heading() }) },
+                actions = actions,
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.semantics { contentDescription = back }) { Text("←") }
                 },
