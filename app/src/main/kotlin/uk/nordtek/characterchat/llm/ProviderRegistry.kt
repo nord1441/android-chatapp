@@ -10,14 +10,14 @@ import uk.nordtek.characterchat.data.SecretStore
  * See docs/superpowers/spikes/2026-10-23-sakana-notion.md and docs/superpowers/manual-checks.md.
  * Change ONLY here after the manual check (and update the pinning test in ProviderRegistryTest).
  */
-internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = true)
+internal val SAKANA_CAPABILITIES = LlmCapabilities(streaming = true, tools = true, images = true)
 
 class ProviderRegistry(private val secrets: SecretStore, private val http: OkHttpClient) {
     /** Returns null when no (non-blank) API key is stored for the provider. */
     fun client(selection: LlmSelection): LlmClient? {
         val key = secrets.get(secretKey(selection.provider))?.takeIf { it.isNotBlank() } ?: return null
         return when (selection.provider) {
-            Provider.OPENAI -> OpenAiCompatClient("https://api.openai.com", key, http, LlmCapabilities(streaming = true, tools = true))
+            Provider.OPENAI -> OpenAiCompatClient("https://api.openai.com", key, http, LlmCapabilities(streaming = true, tools = true, images = true))
             Provider.SAKANA -> OpenAiCompatClient("https://api.sakana.ai", key, http, SAKANA_CAPABILITIES)
             Provider.ANTHROPIC -> AnthropicClient(key, http)
             Provider.GEMINI -> GeminiClient(key, http)

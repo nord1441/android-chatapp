@@ -121,7 +121,10 @@ private fun SessionRow(item: SessionItem, onResume: () -> Unit, onDelete: () -> 
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (item.isBranch) Text(stringResource(R.string.sessions_branch_mark), style = MaterialTheme.typography.labelMedium)
+            }
             Text(item.characterName ?: stringResource(R.string.sessions_character_deleted), style = MaterialTheme.typography.bodyMedium)
             Text(
                 stringResource(R.string.sessions_dates, item.startedAtText, item.lastActivityText),

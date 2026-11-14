@@ -67,6 +67,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import java.io.File
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import uk.nordtek.characterchat.ui.chat.PhotoImage
+import uk.nordtek.characterchat.ui.chat.PhotoViewer
 import uk.nordtek.characterchat.R
 import uk.nordtek.characterchat.chat.MessageRow
 import uk.nordtek.characterchat.data.LlmSelection
@@ -84,7 +92,15 @@ import kotlin.math.roundToInt
 
 /** Everything the chat screen can ask of its owner. All defaults are no-ops (tests, previews). */
 data class ChatCallbacks(
-    val onSend: (String) -> Unit = {},
+    val onSend: () -> Unit = {},
+    val onDraftChange: (String) -> Unit = {},
+    val onAttachCamera: () -> Unit = {},
+    val onAttachGallery: () -> Unit = {},
+    /** Called with a callback that opens the attach choices; the owner calls it when allowed (maybe later), else raises the "unsupported" notice. */
+    val onAttachPressed: (open: () -> Unit) -> Unit = { it() },
+    val onRemovePhoto: (Int) -> Unit = {},
+    val onRetryWithoutPhotos: () -> Unit = {},
+    val onDismissNotice: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onOpenSessions: () -> Unit = {},
     val onOpenSettings: () -> Unit = {},
@@ -94,6 +110,9 @@ data class ChatCallbacks(
     val onCopy: (String) -> Unit = {},
     val onReport: (Long) -> Unit = {},
     val onVoiceToggle: () -> Unit = {},
+    /** Edit a sent user message and continue it as a branch (its id). */
+    val onBranchEdit: (Long) -> Unit = {},
+    val onCancelBranch: () -> Unit = {},
 )
 
 /** Wide screens (tablets, from nearly square to landscape): the character on the left, the thread on the right. */
@@ -125,8 +144,12 @@ fun ChatScreenContent(
     avatarNotice: String? = null,
     /** Voice conversation mode is running (the mic button then stops it). */
     voiceActive: Boolean = false,
+    /** Directory holding the photo files (AppContainer.attachmentFiles.root). */
+    photoRoot: File = File("attachments"),
     avatarLayer: @Composable (shiftX: Float) -> Unit,
 ) {
+    var viewing by remember { mutableStateOf<File?>(null) }
+    viewing?.let { PhotoViewer(it, onDismiss = { viewing = null }) }
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -174,6 +197,9 @@ fun ChatScreenContent(
                         reading = readingState,
                         onCopy = callbacks.onCopy,
                         onReport = callbacks.onReport,
+                        onBranchEdit = callbacks.onBranchEdit,
+                        photoRoot = photoRoot,
+                        onOpenPhoto = { viewing = it },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                     if (mode == Mode.READING) {
@@ -184,11 +210,12 @@ fun ChatScreenContent(
                     }
                 }
                 InputBar(
-                    busy = state.busy,
+                    state = state,
+                    callbacks = callbacks,
                     voiceActive = voiceActive,
-                    onVoiceToggle = callbacks.onVoiceToggle,
-                    onSend = { text ->
-                        callbacks.onSend(text)
+                    photoRoot = photoRoot,
+                    onSend = {
+                        callbacks.onSend()
                         scope.launch { listState.scrollToItem(0) }
                     },
                 )
@@ -274,7 +301,8 @@ private fun BarIconButton(glyph: String, description: String, onClick: () -> Uni
 private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         statusText(state.toolStatus)?.let { ToolStatusChip(it) }
-        state.error?.let { ErrorBanner(it, cb.onRetry, cb.onOpenSettings) }
+        state.error?.let { ErrorBanner(it, cb.onRetry, cb.onRetryWithoutPhotos, cb.onOpenSettings) }
+        state.notice?.let { NoticeBanner(noticeText(it, state.llm), cb.onDismissNotice) }
         avatarNotice?.let {
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -304,7 +332,7 @@ private fun ToolStatusChip(label: String) {
 }
 
 @Composable
-private fun ErrorBanner(error: ChatError, onRetry: () -> Unit, onOpenSettings: () -> Unit) {
+private fun ErrorBanner(error: ChatError, onRetry: () -> Unit, onRetryWithoutPhotos: () -> Unit, onOpenSettings: () -> Unit) {
     var dismissed by remember(error) { mutableStateOf(false) }
     if (dismissed) return
     Surface(
@@ -320,6 +348,12 @@ private fun ErrorBanner(error: ChatError, onRetry: () -> Unit, onOpenSettings: (
                     if (error.canRetry) {
                         TextButton(onClick = onRetry, modifier = Modifier.sizeIn(minHeight = 48.dp)) { Text(stringResource(R.string.chat_retry)) }
                     }
+                    if (error.canRetryWithoutPhotos) {
+                        TextButton(
+                            onClick = onRetryWithoutPhotos,
+                            modifier = Modifier.sizeIn(minHeight = 48.dp).testTag(ChatTags.RETRY_WITHOUT_PHOTOS),
+                        ) { Text(stringResource(R.string.chat_retry_without_photos)) }
+                    }
                     if (error.kind == LlmErrorKind.INVALID_KEY) {
                         TextButton(onClick = onOpenSettings, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                             Text(stringResource(R.string.chat_open_settings))
@@ -329,6 +363,29 @@ private fun ErrorBanner(error: ChatError, onRetry: () -> Unit, onOpenSettings: (
             }
             val desc = stringResource(R.string.chat_dismiss_error)
             IconButton(onClick = { dismissed = true }, modifier = Modifier.semantics { contentDescription = desc }) { Text("✕") }
+        }
+    }
+}
+
+@Composable
+private fun noticeText(notice: ChatNotice, llm: LlmSelection?): String = when (notice) {
+    ChatNotice.PHOTOS_UNSUPPORTED -> stringResource(R.string.chat_photos_unsupported, llm?.let { providerLabel(it.provider) } ?: stringResource(R.string.chat_llm_none))
+    ChatNotice.PHOTO_UNREADABLE -> stringResource(R.string.chat_photo_unreadable)
+    ChatNotice.PHOTOS_LIMIT -> stringResource(R.string.chat_photos_limit)
+}
+
+@Composable
+private fun NoticeBanner(text: String, onDismiss: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            val desc = stringResource(R.string.chat_dismiss_error)
+            IconButton(onClick = onDismiss, modifier = Modifier.semantics { contentDescription = desc }) { Text("✕") }
         }
     }
 }
@@ -359,6 +416,9 @@ private fun HistoryOverlay(
     reading: State<Float>,
     onCopy: (String) -> Unit,
     onReport: (Long) -> Unit,
+    onBranchEdit: (Long) -> Unit,
+    photoRoot: File,
+    onOpenPhoto: (File) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(state.messages) { state.messages.asReversed() }
@@ -402,7 +462,11 @@ private fun HistoryOverlay(
             }
         }
         items(rows, key = { it.id }) { m: MessageRow ->
-            Bubble(m.role, m.text, m.id, live = false, onCopy = onCopy, onReport = onReport)
+            Bubble(
+                m.role, m.text, m.id, live = false, onCopy = onCopy, onReport = onReport,
+                photos = m.attachments.map { File(photoRoot, it.path) }, onOpenPhoto = onOpenPhoto,
+                onBranchEdit = onBranchEdit, branchEnabled = !state.busy,
+            )
         }
     }
 }
@@ -416,6 +480,11 @@ private fun Bubble(
     live: Boolean,
     onCopy: (String) -> Unit,
     onReport: (Long) -> Unit,
+    photos: List<File> = emptyList(),
+    onOpenPhoto: (File) -> Unit = {},
+    onBranchEdit: (Long) -> Unit = {},
+    /** "Edit and branch" is offered on user messages, disabled while a reply is pending. */
+    branchEnabled: Boolean = false,
 ) {
     val side = bubbleAlignment(role)
     val isUser = side == BubbleSide.END
@@ -430,7 +499,7 @@ private fun Bubble(
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .then(
-                        if (!isUser && messageId != null) {
+                        if (messageId != null) {
                             Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true })
                         } else {
                             Modifier
@@ -438,12 +507,45 @@ private fun Bubble(
                     )
                     .then(if (live) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
             ) {
-                Text(text, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (photos.isNotEmpty()) PhotoGrid(photos, onOpenPhoto)
+                    if (text.isNotEmpty() || photos.isEmpty()) Text(text, style = MaterialTheme.typography.bodyLarge)
+                }
             }
-            if (!isUser && messageId != null) {
+            if (messageId != null) {
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text(stringResource(R.string.chat_copy)) }, onClick = { menu = false; onCopy(text) })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_report)) }, onClick = { menu = false; onReport(messageId) })
+                    if (isUser) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_branch_edit)) },
+                            onClick = { menu = false; onBranchEdit(messageId) },
+                            enabled = branchEnabled,
+                            modifier = Modifier.testTag(ChatTags.BRANCH_EDIT),
+                        )
+                    } else {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_report)) }, onClick = { menu = false; onReport(messageId) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoGrid(photos: List<File>, onOpen: (File) -> Unit) {
+    val desc = stringResource(R.string.chat_photo_description)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        photos.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                row.forEach { f ->
+                    PhotoImage(
+                        f,
+                        Modifier.size(if (photos.size == 1) 200.dp else 100.dp).clip(RoundedCornerShape(8.dp))
+                            .testTag(ChatTags.BUBBLE_PHOTO)
+                            .semantics { contentDescription = desc }
+                            .clickable { onOpen(f) },
+                        targetPx = 400,
+                    )
                 }
             }
         }
@@ -453,43 +555,100 @@ private fun Bubble(
 // ---- input -------------------------------------------------------------------------------------------------
 
 @Composable
-private fun InputBar(busy: Boolean, voiceActive: Boolean, onVoiceToggle: () -> Unit, onSend: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
-    val canSend = !busy && text.isNotBlank()
+private fun InputBar(state: ChatUiState, callbacks: ChatCallbacks, voiceActive: Boolean, photoRoot: File, onSend: () -> Unit) {
+    val canSend = !state.busy && (state.draftText.isNotBlank() || state.draftPhotos.isNotEmpty())
     fun submit() {
-        if (canSend) {
-            onSend(text)
-            text = ""
-        }
+        if (canSend) onSend()
     }
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
             .imePadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.Bottom,
+            .navigationBarsPadding(),
     ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.weight(1f).testTag(ChatTags.INPUT),
-            placeholder = { Text(stringResource(R.string.chat_input_hint)) },
-            maxLines = 4,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { submit() }),
+        if (state.branchFromMessageId != null) BranchBanner(enabled = !state.busy, onCancel = callbacks.onCancelBranch)
+        if (state.draftPhotos.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val removeDesc = stringResource(R.string.chat_photo_remove)
+                state.draftPhotos.forEachIndexed { i, p ->
+                    Box(Modifier.size(64.dp).testTag(ChatTags.draftPhoto(i))) {
+                        PhotoImage(File(photoRoot, p.path), Modifier.matchParentSize().clip(RoundedCornerShape(8.dp)), targetPx = 128)
+                        IconButton(
+                            onClick = { callbacks.onRemovePhoto(i) },
+                            modifier = Modifier.align(Alignment.TopEnd).size(28.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                                .semantics { contentDescription = removeDesc },
+                        ) { Text("✕", color = Color.White, style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+        }
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
+            var attachMenu by remember { mutableStateOf(false) }
+            Box {
+                val attachDesc = stringResource(R.string.chat_attach)
+                IconButton(
+                    onClick = { callbacks.onAttachPressed { attachMenu = true } },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .alpha(if (state.photosSupported) 1f else 0.4f)
+                        .testTag(ChatTags.ATTACH)
+                        .semantics { contentDescription = attachDesc },
+                ) { Text("📎", style = MaterialTheme.typography.titleLarge) }
+                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_attach_camera)) },
+                        onClick = { attachMenu = false; callbacks.onAttachCamera() },
+                        modifier = Modifier.testTag(ChatTags.ATTACH_CAMERA),
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_attach_gallery)) },
+                        onClick = { attachMenu = false; callbacks.onAttachGallery() },
+                        modifier = Modifier.testTag(ChatTags.ATTACH_GALLERY),
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = state.draftText,
+                onValueChange = callbacks.onDraftChange,
+                modifier = Modifier.weight(1f).testTag(ChatTags.INPUT),
+                placeholder = { Text(stringResource(R.string.chat_input_hint)) },
+                maxLines = 4,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
+            )
+            val voiceDesc = stringResource(if (voiceActive) R.string.chat_voice_stop else R.string.chat_voice_start)
+            IconButton(
+                onClick = callbacks.onVoiceToggle,
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = voiceDesc },
+            ) { Text(if (voiceActive) "⏹" else "🎤", style = MaterialTheme.typography.titleLarge) }
+            val desc = stringResource(R.string.chat_send)
+            IconButton(
+                onClick = ::submit,
+                enabled = canSend,
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = desc },
+            ) { Text("➤", style = MaterialTheme.typography.titleLarge) }
+        }
+    }
+}
+
+/** Shown above the input while the draft is an edit that will be sent as a new branch; ✕ leaves the mode. */
+@Composable
+private fun BranchBanner(enabled: Boolean, onCancel: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp).testTag(ChatTags.BRANCH_BANNER),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.chat_branch_banner),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
         )
-        val voiceDesc = stringResource(if (voiceActive) R.string.chat_voice_stop else R.string.chat_voice_start)
+        val desc = stringResource(R.string.chat_branch_cancel)
         IconButton(
-            onClick = onVoiceToggle,
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = voiceDesc },
-        ) { Text(if (voiceActive) "⏹" else "🎤", style = MaterialTheme.typography.titleLarge) }
-        val desc = stringResource(R.string.chat_send)
-        IconButton(
-            onClick = ::submit,
-            enabled = canSend,
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = desc },
-        ) { Text("➤", style = MaterialTheme.typography.titleLarge) }
+            onClick = onCancel,
+            enabled = enabled,
+            modifier = Modifier.testTag(ChatTags.BRANCH_CANCEL).semantics { contentDescription = desc },
+        ) { Text("✕") }
     }
 }

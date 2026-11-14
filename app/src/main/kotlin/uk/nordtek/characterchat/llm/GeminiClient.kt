@@ -49,7 +49,7 @@ class GeminiClient(
     private val http: OkHttpClient,
     baseUrl: String = "https://generativelanguage.googleapis.com",
 ) : LlmClient {
-    override val capabilities = LlmCapabilities(streaming = true, tools = true)
+    override val capabilities = LlmCapabilities(streaming = true, tools = true, images = true)
     internal val base = baseUrl.trimEnd('/')
 
     private fun newRequest(url: HttpUrl): Request.Builder = Request.Builder().url(url).header("x-goog-api-key", apiKey)
@@ -175,7 +175,12 @@ class GeminiClient(
             if (out.lastOrNull()?.first == role) out.last().second.addAll(parts) else out.add(role to parts.toMutableList())
         }
         for (m in messages) when (m) {
-            is LlmMessage.User -> add("user", listOf(buildJsonObject { put("text", m.text) }))
+            is LlmMessage.User -> add("user", buildList {
+                m.images.forEach { img ->
+                    add(buildJsonObject { putJsonObject("inline_data") { put("mime_type", img.mimeType); put("data", img.base64) } })
+                }
+                if (m.text.isNotEmpty() || m.images.isEmpty()) add(buildJsonObject { put("text", m.text) })
+            })
             is LlmMessage.Assistant -> add("model", buildList {
                 if (m.text.isNotEmpty()) add(buildJsonObject { put("text", m.text) })
                 m.toolCalls.forEach { c ->

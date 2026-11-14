@@ -37,6 +37,10 @@ data class SessionEntity(
     val deletedLocally: Boolean = false,
     /** Dedicated database the page was created in (dashless 32-hex); null for legacy rows = never "known in scope". */
     val notionDatabaseId: String? = null,
+    /** The session this one was branched from (null = not a branch). Informational: no foreign key. */
+    val branchedFromSessionId: Long? = null,
+    /** The user message in the source session at which the branch was cut. */
+    val branchedFromMessageId: Long? = null,
 )
 
 @Entity(
@@ -56,6 +60,25 @@ data class MessageEntity(
     val createdAt: Long, // epoch millis
     /** "PROVIDER:model" that produced an assistant reply (for abuse reports); null for user messages / older rows. */
     val llmLabel: String? = null,
+)
+
+/** A photo attached to a message; [path] is a bare file name under `filesDir/attachments`. */
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [ForeignKey(
+        entity = MessageEntity::class, parentColumns = ["id"], childColumns = ["messageId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("messageId")],
+)
+data class AttachmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val messageId: Long,
+    val ordinal: Int,
+    val path: String,
+    val mimeType: String,
+    val width: Int,
+    val height: Int,
 )
 
 /** Non-secret MCP server config. The bearer token lives in the SecretStore (`mcp.bearer.<id>`), never here. */

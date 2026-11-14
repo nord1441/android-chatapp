@@ -41,7 +41,10 @@ import uk.nordtek.characterchat.ui.settings.CharacterEditorPort
 import uk.nordtek.characterchat.ui.settings.CharacterListPort
 import uk.nordtek.characterchat.ui.settings.LicensesPort
 import java.io.File
+import uk.nordtek.characterchat.chat.AttachmentFiles
 import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.chat.DirAttachmentFiles
+import uk.nordtek.characterchat.chat.PhotoImporter
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.KeystoreSecretStore
 import uk.nordtek.characterchat.data.LlmSelection
@@ -159,7 +162,9 @@ class AppContainer(
 
     val settings: SettingsStore = settingsFactory(appContext)
     val characters: CharacterRepository by lazy { CharacterRepository(database.characterDao()) }
-    val chats: ChatRepository by lazy { ChatRepository(database.chatDao()) }
+    /** Photo files of chat messages; shared by [chats] and the chat screen's photo importer. */
+    val attachmentFiles: AttachmentFiles by lazy { DirAttachmentFiles(File(appContext.filesDir, "attachments")) }
+    val chats: ChatRepository by lazy { ChatRepository(database.chatDao(), attachmentFiles) }
     val mcpServers: McpServerRepository by lazy { McpServerRepository(database.mcpServerDao(), secrets) }
     val pendingOps: PendingOpDao by lazy { database.pendingOpDao() }
     val registry: ProviderRegistry by lazy { ProviderRegistry(secrets, llmHttp) }
@@ -354,6 +359,7 @@ class AppContainer(
         notionDatabaseId = ::memoryDatabaseId,
         recorder = TurnRecorder { s, name, label, user, reply, now -> recorder.onTurnComplete(s, name, label, user, reply, now) },
         appScope = appScope,
+        photos = PhotoImporter(appContext.contentResolver, attachmentFiles),
         ioDispatcher = dispatchers.io,
     )
 
@@ -381,6 +387,8 @@ class AppContainer(
             } } finally { serversLoaded.complete(Unit) }
         }
         appScope.launch { quietly { characterAssets.sweepOrphans(); backgroundManager.sweepOrphans() } }
+        val startedAt = clock.instant()
+        appScope.launch(dispatchers.io) { quietly { chats.sweepOrphanAttachments(olderThan = startedAt) } }
         startupWork = appScope.launch(dispatchers.io) {
             quietly {
                 awaitLoaded()

@@ -1,5 +1,11 @@
 package uk.nordtek.characterchat.ui
 
+import android.net.Uri
+import androidx.lifecycle.SAVED_STATE_REGISTRY_OWNER_KEY
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.VIEW_MODEL_STORE_OWNER_KEY
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -23,6 +29,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -37,12 +45,18 @@ import uk.nordtek.characterchat.chat.ChatEngine
 import uk.nordtek.characterchat.chat.ChatEvent
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.chat.MessageRow
+import uk.nordtek.characterchat.chat.NewAttachment
+import uk.nordtek.characterchat.chat.PhotoSource
+import uk.nordtek.characterchat.chat.PhotoText
+import uk.nordtek.characterchat.chat.withoutImages
 import uk.nordtek.characterchat.chat.SessionPolicy
 import uk.nordtek.characterchat.chat.SessionRow
 import uk.nordtek.characterchat.data.LlmSelection
 import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmErrorKind
+import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmImage
 import uk.nordtek.characterchat.llm.LlmMessage
 import uk.nordtek.characterchat.mcp.ToolHost
 import java.time.Clock
@@ -50,7 +64,7 @@ import java.time.Instant
 
 /** One conversation turn as a stream of [ChatEvent]s (implemented by [ChatEngine]). */
 fun interface ChatTurnSource {
-    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String): Flow<ChatEvent>
+    fun send(character: Character, history: List<LlmMessage>, userText: String, model: String, userImages: List<LlmImage>): Flow<ChatEvent>
 }
 
 /** Long-term memory hook (implemented by MemoryRecorder.onTurnComplete); always launched in the app scope. */
@@ -76,6 +90,8 @@ data class ChatDeps(
     val recorder: TurnRecorder,
     /** Application-lifetime scope (never viewModelScope): memory recording and settings writes. */
     val appScope: CoroutineScope,
+    /** Imports picked photos into the attachments directory (same directory as [chats]). */
+    val photos: PhotoSource,
     /** The engine (key lookup, HTTP, tools) runs here, off the main thread. */
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     val sessionPolicy: SessionPolicy = SessionPolicy(),
@@ -90,8 +106,14 @@ data class ChatDeps(
     }
 }
 
-/** A user-visible error: [message] is an LlmException message or a fixed text, never a raw Throwable message. */
-data class ChatError(val kind: LlmErrorKind?, val message: String, val canRetry: Boolean)
+/**
+ * A user-visible error: [message] is an LlmException message or a fixed text, never a raw Throwable message.
+ * [canRetryWithoutPhotos]: the request carried images and was rejected (HTTP 400/413/422), so the model may not take images.
+ */
+data class ChatError(val kind: LlmErrorKind?, val message: String, val canRetry: Boolean, val canRetryWithoutPhotos: Boolean = false)
+
+/** A transient hint about photos; the UI turns it into text (PHOTOS_UNSUPPORTED names the selected provider). */
+enum class ChatNotice { PHOTOS_UNSUPPORTED, PHOTO_UNREADABLE, PHOTOS_LIMIT }
 
 data class ChatUiState(
     val messages: List<MessageRow> = emptyList(),
@@ -105,6 +127,14 @@ data class ChatUiState(
     val busy: Boolean = false,
     /** False until the stored selection and characters have been loaded. */
     val ready: Boolean = false,
+    /** The message being written: text and photos (already imported, not yet sent). */
+    val draftText: String = "",
+    val draftPhotos: List<NewAttachment> = emptyList(),
+    /** The selected model takes image input (from the client's capabilities). */
+    val photosSupported: Boolean = false,
+    val notice: ChatNotice? = null,
+    /** Branch-edit mode: the draft is an edit of this user message, and sending continues it as a new session. */
+    val branchFromMessageId: Long? = null,
 )
 
 /** How the turn the screen follows ended; voice mode speaks [Reply] and gives up on [Failed]. A blank reply is Reply(""). */
@@ -124,8 +154,8 @@ object ReportConfig {
 /**
  * Chat screen state machine. All state is touched only on [dispatcher] (the main thread in production).
  *
- * Sessions: at start-up the selected character's most recent live session is continued only if it is within the
- * [SessionPolicy] gap; every send re-checks the gap (except the first send after an explicit [resume]). Switching
+ * Sessions: at start-up the selected character's most recent live session is continued if it is within the
+ * [SessionPolicy] gap (none by default); every send re-checks the gap (except the first send after an explicit [resume]). Switching
  * character or [newConversation] always starts a new session; switching LLM keeps it.
  *
  * Long-term memory is recorded in [ChatDeps.appScope] and never awaited, so rotation (viewModelScope cancelled)
@@ -137,15 +167,33 @@ class ChatViewModel(
     private val deps: ChatDeps,
     private val clock: Clock,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
-    private val _state = MutableStateFlow(ChatUiState())
+    // Draft text and branch-edit mode survive process death (draft photos do not: the orphan sweep removes them).
+    private val _state = MutableStateFlow(
+        ChatUiState(draftText = savedState[KEY_DRAFT_TEXT] ?: "", branchFromMessageId = savedState[KEY_BRANCH_FROM]),
+    )
     val uiState: StateFlow<ChatUiState> = _state.asStateFlow()
 
     private val _voiceReplies = MutableSharedFlow<VoiceReply>(extraBufferCapacity = 1)
     /** One event per finished turn that the screen follows (not for a turn detached by a session switch). */
     val voiceReplies: SharedFlow<VoiceReply> = _voiceReplies
 
-    private class Turn(val sessionId: Long, val character: Character, val history: List<LlmMessage>, val text: String)
+    /** [text] is the user's text as stored; [photoCount] photos were attached, [images] of them are sent as images. */
+    private class Turn(
+        val sessionId: Long, val character: Character, val history: List<LlmMessage>, val text: String,
+        val images: List<LlmImage> = emptyList(), val photoCount: Int = 0,
+    ) {
+        /** What the model reads: photos not sent as images are named by a placeholder. */
+        val llmText: String get() = if (images.isEmpty()) PhotoText.placeholder(photoCount, text) else text
+        /** What long-term memory records (photos never go to Notion). */
+        val memoryText: String get() = PhotoText.placeholder(photoCount, text)
+        val sendsImages: Boolean get() = images.isNotEmpty() || history.any { it is LlmMessage.User && it.images.isNotEmpty() }
+
+        fun withoutImages() = Turn(
+            sessionId, character, history.map { if (it is LlmMessage.User) it.withoutImages() else it }, text, emptyList(), photoCount,
+        )
+    }
 
     private val chats get() = deps.chats
     private val session = MutableStateFlow<Long?>(null)
@@ -161,6 +209,12 @@ class ChatViewModel(
     private fun launch(block: suspend CoroutineScope.() -> Unit): Job = viewModelScope.launch(dispatcher, block = block)
 
     init {
+        launch {
+            _state.map { it.draftText to it.branchFromMessageId }.distinctUntilChanged().collect { (text, branchFrom) ->
+                savedState[KEY_DRAFT_TEXT] = text
+                savedState[KEY_BRANCH_FROM] = branchFrom
+            }
+        }
         initJob = launch { initialize() }
         launch {
             session.flatMapLatest { id -> if (id == null) flowOf(emptyList()) else chats.observeMessages(id) }
@@ -174,6 +228,19 @@ class ChatViewModel(
             initJob.join()
             deps.characters.observeAll().collect { onCharacters(it) }
         }
+        launch {
+            initJob.join()
+            _state.map { it.llm }.distinctUntilChanged().collectLatest { sel -> refreshPhotoSupport(sel) }
+        }
+    }
+
+    /** Looks up the selected client's image capability off the main thread; stores it if [sel] is still selected. */
+    private suspend fun refreshPhotoSupport(sel: LlmSelection?): Boolean {
+        val ok = sel != null && withContext(deps.ioDispatcher) {
+            runCatchingNonCancel { deps.clientFor(sel)?.capabilities?.images == true } ?: false
+        }
+        if (_state.value.llm == sel) _state.update { it.copy(photosSupported = ok) }
+        return ok
     }
 
     private suspend fun initialize() {
@@ -187,13 +254,19 @@ class ChatViewModel(
                 val recent = chats.observeSessions().first().firstOrNull { it.characterId == c.id }
                 if (recent != null && !deps.sessionPolicy.needsNewSession(recent.lastActivityAt, clock.instant())) continued = recent.id
             }
+            // A restored branch edit is kept only while its user message is still in the continued session.
+            val branchFrom = _state.value.branchFromMessageId?.takeIf { id ->
+                continued != null && chats.observeMessages(continued).first().any { it.id == id && it.role == "user" }
+            }
             session.value = continued
-            _state.update { it.copy(characters = chars, character = c, llm = sel ?: it.llm, sessionId = continued, ready = true) }
+            _state.update {
+                it.copy(characters = chars, character = c, llm = sel ?: it.llm, sessionId = continued, ready = true, branchFromMessageId = branchFrom)
+            }
             c?.let { host?.applyCharacter(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            _state.update { it.copy(ready = true) }
+            _state.update { it.copy(ready = true, branchFromMessageId = null) }
         }
     }
 
@@ -252,40 +325,202 @@ class ChatViewModel(
 
     // ---- sending -------------------------------------------------------------------------------------------
 
+    fun setDraftText(t: String) = _state.update { it.copy(draftText = t) }
+
+    /**
+     * Imports picked photos into the draft, at most [MAX_PHOTOS] in all: extra ones are not imported
+     * ([ChatNotice.PHOTOS_LIMIT]); unreadable ones are skipped ([ChatNotice.PHOTO_UNREADABLE]).
+     */
+    fun addPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        launch {
+            val room = (MAX_PHOTOS - _state.value.draftPhotos.size).coerceAtLeast(0)
+            var notice: ChatNotice? = if (uris.size > room) ChatNotice.PHOTOS_LIMIT else null
+            for (u in uris.take(room)) {
+                val a = runCatchingNonCancel { deps.photos.import(u) }
+                if (a == null) { notice = ChatNotice.PHOTO_UNREADABLE; continue }
+                var added = false
+                _state.update {
+                    added = it.draftPhotos.size < MAX_PHOTOS // another pick may have filled the draft meanwhile
+                    if (added) it.copy(draftPhotos = it.draftPhotos + a) else it
+                }
+                if (!added) { discard(a); notice = ChatNotice.PHOTOS_LIMIT }
+            }
+            notice?.let { n -> _state.update { it.copy(notice = n) } }
+        }
+    }
+
+    /** Removes a draft photo and deletes its file. */
+    fun removePhoto(index: Int) {
+        val p = _state.value.draftPhotos.getOrNull(index) ?: return
+        _state.update { it.copy(draftPhotos = it.draftPhotos.filterIndexed { i, _ -> i != index }) }
+        discard(p)
+    }
+
+    /** True when the photo picker may open; otherwise shows [ChatNotice.PHOTOS_UNSUPPORTED]. */
+    /**
+     * Re-checks the selected model's image capability (a key may have been added or replaced), then calls [open] when
+     * the photo picker may open; otherwise shows [ChatNotice.PHOTOS_UNSUPPORTED].
+     */
+    fun onAttachPressed(open: () -> Unit) {
+        launch {
+            initJob.join()
+            val sel = _state.value.llm
+            if (refreshPhotoSupport(sel) && _state.value.llm == sel) open()
+            else _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+        }
+    }
+
+    /** Re-reads the selected model's image capability (call when the screen resumes or the configured LLMs change). */
+    fun recheckPhotoSupport() {
+        launch {
+            initJob.join()
+            refreshPhotoSupport(_state.value.llm)
+        }
+    }
+
+    /**
+     * Enters branch-edit mode for a user message of the current session: the draft becomes its text and copies of its
+     * photos (the unsent draft photos are discarded). Ignored while busy and for other messages.
+     */
+    fun startBranchEdit(messageId: Long) {
+        val s = _state.value
+        if (s.busy) return
+        val m = s.messages.firstOrNull { it.id == messageId && it.role == "user" } ?: return
+        val sid = session.value ?: return
+        launch {
+            val copies = runCatchingNonCancel { withContext(deps.ioDispatcher) { chats.copyAttachmentsForDraft(m.id) } } ?: return@launch
+            if (_state.value.busy || session.value != sid) { copies.forEach(::discard); return@launch } // overtaken meanwhile
+            val old = _state.value.draftPhotos
+            _state.update { it.copy(draftText = m.text, draftPhotos = copies, branchFromMessageId = m.id, notice = null) }
+            old.forEach(::discard)
+        }
+    }
+
+    /** Leaves branch-edit mode: the draft is emptied and its photos (the copies) are discarded. Ignored while busy. */
+    fun cancelBranchEdit() {
+        val s = _state.value
+        if (s.busy || s.branchFromMessageId == null) return
+        _state.update { it.copy(draftText = "", draftPhotos = emptyList(), branchFromMessageId = null) }
+        s.draftPhotos.forEach(::discard)
+    }
+
+    fun dismissNotice() = _state.update { it.copy(notice = null) }
+
+    private fun discard(a: NewAttachment) {
+        try { deps.photos.discard(a) } catch (_: Exception) { } // a leftover file is swept later
+    }
+
+    /**
+     * Sends [text] alone (voice mode): no photos, and the draft (text and photos) is left untouched. No effect while
+     * busy or for blank text.
+     */
     fun send(text: String) {
+        if (_state.value.busy) return
         val t = text.trim()
-        if (t.isEmpty() || _state.value.busy) return
-        _state.update { it.copy(busy = true, error = null, streamingText = "", toolStatus = null) }
+        if (t.isEmpty()) return
+        startTurn(t, emptyList(), fromDraft = false)
+    }
+
+    /**
+     * Sends the draft (text and/or photos). Photos with a model that takes no images are refused with
+     * [ChatNotice.PHOTOS_UNSUPPORTED] and stay in the draft (the capability is re-checked when the turn starts, so a
+     * stale cached flag puts the draft back instead of sending the photos as placeholders). The draft is cleared when the turn starts and put back
+     * if the user message could not be stored. In branch-edit mode the current session is first branched at the
+     * edited message and the screen switches to the branch (the original is left as it was); if that fails the
+     * draft and the mode are kept.
+     */
+    fun send() {
+        val s = _state.value
+        if (s.busy) return
+        val t = s.draftText.trim()
+        val photos = s.draftPhotos
+        if (t.isEmpty() && photos.isEmpty()) return
+        if (photos.isNotEmpty() && !s.photosSupported) {
+            _state.update { it.copy(notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+            return
+        }
+        startTurn(t, photos, fromDraft = true, branchAt = s.branchFromMessageId)
+    }
+
+    /**
+     * [fromDraft]: the message is the draft, which is cleared now and put back if the turn cannot start.
+     * [branchAt]: the user message of the current session to branch at before sending.
+     */
+    private fun startTurn(t: String, photos: List<NewAttachment>, fromDraft: Boolean, branchAt: Long? = null) {
+        _state.update {
+            val base = it.copy(busy = true, error = null, streamingText = "", toolStatus = null)
+            if (fromDraft) base.copy(draftText = "", draftPhotos = emptyList(), notice = null) else base
+        }
         cancelRevert()
         retryTurn = null
         turnJob = launch {
             initJob.join()
-            val c = _state.value.character ?: return@launch fail(null, ChatError(null, NO_CHARACTER, false))
-            val sel = _state.value.llm ?: return@launch fail(null, ChatError(null, NO_LLM, false))
-            val turn = try {
+            fun notStarted(message: String) {
+                if (fromDraft) restoreDraft(t, photos)
+                fail(null, ChatError(null, message, false))
+            }
+            val c = _state.value.character ?: return@launch notStarted(NO_CHARACTER)
+            val sel = _state.value.llm ?: return@launch notStarted(NO_LLM)
+            val imagesAllowed = refreshPhotoSupport(sel)
+            if (photos.isNotEmpty() && !imagesAllowed) { // the cached flag was stale: never send photos as placeholders
+                restoreDraft(t, photos)
+                _state.update { it.copy(busy = false, notice = ChatNotice.PHOTOS_UNSUPPORTED) }
+                return@launch
+            }
+            val (row, history) = try {
+                if (branchAt != null) switchToBranch(branchAt)
                 val row = ensureSession(c)
-                val history = chats.toHistory(row.id) // read BEFORE the new user message
-                chats.append(row.id, "user", t, null, clock.instant())
-                Turn(row.id, c, history, t)
+                // read BEFORE the new user message
+                val history = withContext(deps.ioDispatcher) { chats.toHistory(row.id, imagesAllowed) }
+                chats.append(row.id, "user", t, null, clock.instant(), attachments = photos)
+                row to history
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
-                return@launch fail(null, ChatError(null, SAVE_FAILED, false))
+                return@launch notStarted(SAVE_FAILED)
             } catch (_: Exception) {
-                return@launch fail(null, ChatError(null, SAVE_FAILED, false))
+                return@launch notStarted(SAVE_FAILED)
             }
-            runTurn(turn, sel)
+            val images = if (imagesAllowed && photos.isNotEmpty()) withContext(deps.ioDispatcher) { chats.loadImages(photos) } else emptyList()
+            runTurn(Turn(row.id, c, history, t, images, photos.size), sel)
         }
     }
 
-    /** Re-runs the failed turn (same user text and history) without storing the user message again. */
-    fun retry() {
+    /** Puts an unsent message back into the draft unless the user has started a new one meanwhile. */
+    private fun restoreDraft(text: String, photos: List<NewAttachment>) {
+        var restored = false
+        _state.update {
+            restored = it.draftText.isEmpty() && it.draftPhotos.isEmpty()
+            if (restored) it.copy(draftText = text, draftPhotos = photos) else it
+        }
+        if (!restored) photos.forEach(::discard)
+    }
+
+    /** Re-runs the failed turn (same user text, photos and history) without storing the user message again. */
+    fun retry() = rerun { it }
+
+    /** Re-runs the failed turn with every image (this turn's and the history's) replaced by a "[写真N枚]" placeholder. */
+    fun retryWithoutPhotos() = rerun { it.withoutImages() }
+
+    private fun rerun(transform: (Turn) -> Turn) {
         val turn = retryTurn ?: return
         if (_state.value.busy || session.value != turn.sessionId) return
         val sel = _state.value.llm ?: return
         retryTurn = null
         _state.update { it.copy(busy = true, error = null, streamingText = "", toolStatus = null) }
         cancelRevert()
-        turnJob = launch { runTurn(turn, sel) }
+        val next = transform(turn)
+        turnJob = launch { runTurn(next, sel) }
+    }
+
+    /** Branches the current session at [messageId] and follows the branch; the first send there skips the gap rule. */
+    private suspend fun switchToBranch(messageId: Long) {
+        val source = requireNotNull(session.value) { "No session to branch" }
+        val now = clock.instant()
+        val row = withContext(deps.ioDispatcher) { chats.branch(source, messageId, now) } // copies photo files
+        session.value = row.id
+        skipGapOnce = true
+        _state.update { it.copy(sessionId = row.id, branchFromMessageId = null) }
     }
 
     private suspend fun ensureSession(c: Character): SessionRow {
@@ -314,7 +549,7 @@ class ChatViewModel(
         try {
             // A turn that never ends would leave `busy` set and swallow every later send: give up after TURN_TIMEOUT_MS.
             withTimeoutOrNull(TURN_TIMEOUT_MS) {
-                engine.send(turn.character, turn.history, turn.text, sel.model).flowOn(deps.ioDispatcher).collect { ev ->
+                engine.send(turn.character, turn.history, turn.llmText, sel.model, turn.images).flowOn(deps.ioDispatcher).collect { ev ->
                     if (terminal != null) return@collect // the contract says terminal is last; ignore anything after
                     if (activeTurn !== turn) { // detached by a session switch: keep running, but leave the screen alone
                         if (ev is ChatEvent.TurnComplete || ev is ChatEvent.Failed) terminal = ev
@@ -337,11 +572,19 @@ class ChatViewModel(
         }
         when (val t = terminal) {
             is ChatEvent.TurnComplete -> complete(turn, sel, t)
-            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, ChatError(t.error.kind, t.error.message ?: INTERRUPTED, true))
+            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, errorFor(turn, t.error))
             else -> if (activeTurn === turn) fail(turn, ChatError(null, INTERRUPTED, true))
         }
         if (activeTurn === turn) activeTurn = null
     }
+
+    /** A rejected payload (400/413/422, not a key problem) for a request with images: the model may not take images. */
+    private fun errorFor(turn: Turn, e: LlmException): ChatError =
+        if (e.httpCode in PAYLOAD_REJECTED && e.kind == LlmErrorKind.OTHER && turn.sendsImages) {
+            ChatError(e.kind, PHOTOS_MAYBE_UNSUPPORTED, canRetry = true, canRetryWithoutPhotos = true)
+        } else {
+            ChatError(e.kind, e.message ?: INTERRUPTED, true)
+        }
 
     private suspend fun complete(turn: Turn, sel: LlmSelection, ev: ChatEvent.TurnComplete) {
         val now = clock.instant()
@@ -379,7 +622,7 @@ class ChatViewModel(
         val name = turn.character.displayName
         deps.appScope.launch { // never viewModelScope: must survive rotation; never awaited by the chat
             try {
-                deps.recorder.onTurnComplete(row, name, label, turn.text, reply, now)
+                deps.recorder.onTurnComplete(row, name, label, turn.memoryText, reply, now)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -408,7 +651,18 @@ class ChatViewModel(
         retryTurn = null
         skipGapOnce = false
         session.value = null
-        _state.update { it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false) }
+        val unsent = _state.value.draftPhotos
+        _state.update {
+            // A branch edit belongs to the conversation being left: its text goes too.
+            val text = if (it.branchFromMessageId != null) "" else it.draftText
+            it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, draftPhotos = emptyList(), notice = null,
+                draftText = text, branchFromMessageId = null)
+        }
+        unsent.forEach(::discard)
+    }
+
+    override fun onCleared() {
+        _state.value.draftPhotos.forEach(::discard) // unsent photos would otherwise wait for the orphan sweep
     }
 
     fun newConversation() = resetConversation()
@@ -505,6 +759,14 @@ class ChatViewModel(
         const val TURN_TIMEOUT_MS = 300_000L
         const val INTERRUPTED = "応答が途中で終了しました"
         const val SAVE_FAILED = "メッセージを保存できませんでした"
+        /** = strings.xml chat_photos_maybe_unsupported. */
+        const val PHOTOS_MAYBE_UNSUPPORTED = "いまのモデルは画像に対応していないかもしれません"
+        /** HTTP codes that, for a request with images, suggest the model does not take them. */
+        private val PAYLOAD_REJECTED = setOf(400, 413, 422)
+        /** Photos per message. */
+        const val MAX_PHOTOS = 4
+        private const val KEY_DRAFT_TEXT = "chat.draftText"
+        private const val KEY_BRANCH_FROM = "chat.branchFromMessageId"
         const val REPORT_SUBJECT = "[Character Chat] AIの返事の報告"
         private const val MAX_TOOL_LABEL = 40
         private val TOOL_LABEL_CHARS = Regex("[^A-Za-z0-9_.-]")
@@ -520,8 +782,12 @@ class ChatViewModelFactory(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+    override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
         require(modelClass.isAssignableFrom(ChatViewModel::class.java)) { "Unknown ViewModel $modelClass" }
-        return ChatViewModel(deps, clock, dispatcher) as T
+        // The activity supplies a saved-state owner (process death); a bare ViewModelProvider gets a fresh handle.
+        val saved = if (extras[SAVED_STATE_REGISTRY_OWNER_KEY] != null && extras[VIEW_MODEL_STORE_OWNER_KEY] != null) {
+            extras.createSavedStateHandle()
+        } else SavedStateHandle()
+        return ChatViewModel(deps, clock, dispatcher, saved) as T
     }
 }

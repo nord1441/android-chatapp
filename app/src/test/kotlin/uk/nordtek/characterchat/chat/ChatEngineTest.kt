@@ -20,6 +20,7 @@ import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmErrorKind
 import uk.nordtek.characterchat.llm.LlmEvent
 import uk.nordtek.characterchat.llm.LlmException
+import uk.nordtek.characterchat.llm.LlmImage
 import uk.nordtek.characterchat.llm.LlmMessage
 import uk.nordtek.characterchat.llm.LlmRequest
 import uk.nordtek.characterchat.llm.ToolDef
@@ -28,12 +29,13 @@ import uk.nordtek.characterchat.mcp.ToolResult
 
 class FakeLlmClient(
     tools: Boolean = true,
+    images: Boolean = false,
     private val script: (callIndex: Int) -> Flow<LlmEvent>,
 ) : LlmClient {
-    constructor(tools: Boolean = true, responses: List<List<LlmEvent>>) :
-        this(tools, { i -> flow { responses[i].forEach { emit(it) } } })
+    constructor(tools: Boolean = true, responses: List<List<LlmEvent>>, images: Boolean = false) :
+        this(tools, images, { i -> flow { responses[i].forEach { emit(it) } } })
 
-    override val capabilities = LlmCapabilities(streaming = true, tools = tools)
+    override val capabilities = LlmCapabilities(streaming = true, tools = tools, images = images)
     val requests = mutableListOf<LlmRequest>()
     override fun stream(request: LlmRequest): Flow<LlmEvent> {
         requests += request
@@ -84,6 +86,16 @@ class ChatEngineTest {
         assertEquals("m", req.model)
         assertEquals(listOf(LlmMessage.User("こんにちは")), req.messages)
         assertTrue(req.system.contains("明るい"))
+    }
+
+    @Test fun userImagesGoToLastUserMessage() = runTest {
+        val img = LlmImage("image/jpeg", "QUJD")
+        val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]いいね"), done)))
+        val history = listOf(LlmMessage.User("前"), LlmMessage.Assistant("[emotion:joy]うん", emptyList()))
+        ChatEngine({ client }, FakeToolHost()).send(character, history, "見て", "m", userImages = listOf(img)).toList()
+        val msgs = client.requests.single().messages
+        assertEquals(LlmMessage.User("見て", listOf(img)), msgs.last())
+        assertEquals(LlmMessage.User("前"), msgs.first())
     }
 
     @Test fun noTagYieldsNeutralBeforeFirstText() = runTest {

@@ -45,7 +45,7 @@ class NotionAccessTest {
     @Before fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         room = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
-        chats = ChatRepository(room.chatDao())
+        chats = ChatRepository(room.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(java.nio.file.Files.createTempDirectory("att").toFile()))
         access = NotionAccess(world.host, world.serverId, { configuredDb }, chats, InMemoryDatabaseInfoStore(), clock, zone)
     }
 

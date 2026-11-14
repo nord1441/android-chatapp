@@ -69,7 +69,22 @@ class GeminiClientTest {
     }
 
     @Test fun capabilities() {
-        assertEquals(LlmCapabilities(streaming = true, tools = true), client().capabilities)
+        assertEquals(LlmCapabilities(streaming = true, tools = true, images = true), client().capabilities)
+    }
+
+    @Test fun userImagesBecomeInlineDataParts() {
+        val b = sentBody(req(messages = listOf(LlmMessage.User("見て", listOf(LlmImage("image/jpeg", "QUJD"))))))
+        assertEquals(
+            Json.parseToJsonElement("""[{"inline_data":{"mime_type":"image/jpeg","data":"QUJD"}},{"text":"見て"}]"""),
+            b["contents"]!!.jsonArray.last().jsonObject["parts"],
+        )
+        val b2 = sentBody(req(messages = listOf(LlmMessage.User("", listOf(LlmImage("image/jpeg", "QUJD"))))))
+        assertEquals(1, b2["contents"]!!.jsonArray.last().jsonObject["parts"]!!.jsonArray.size)
+    }
+
+    @Test fun errorCarriesHttpCode() {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"bad"}}"""))
+        assertEquals(400, failure { client().stream(req()).toList() }.httpCode)
     }
 
     @Test fun textDeltasMultiPartThenDone() = runBlocking {

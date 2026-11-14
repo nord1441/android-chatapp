@@ -69,7 +69,32 @@ class AnthropicClientTest {
     private fun sentBody(): JsonObject = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
 
     @Test fun capabilities() {
-        assertEquals(LlmCapabilities(streaming = true, tools = true), client().capabilities)
+        assertEquals(LlmCapabilities(streaming = true, tools = true, images = true), client().capabilities)
+    }
+
+    @Test fun userImagesBecomeImageBlocksBeforeText() = runBlocking {
+        server.enqueue(sse(start(), msgDelta("end_turn"), msgStop))
+        val msgs = listOf(LlmMessage.User("見て", listOf(LlmImage("image/jpeg", "QUJD"))))
+        client().stream(req(messages = msgs)).toList()
+        val content = sentBody()["messages"]!!.jsonArray.last().jsonObject["content"]!!.jsonArray
+        assertEquals(
+            Json.parseToJsonElement("""[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"QUJD"}},{"type":"text","text":"見て"}]"""),
+            content,
+        )
+    }
+
+    @Test fun imageOnlyUserOmitsTextBlock() = runBlocking {
+        server.enqueue(sse(start(), msgDelta("end_turn"), msgStop))
+        val msgs = listOf(LlmMessage.User("", listOf(LlmImage("image/jpeg", "QUJD"))))
+        client().stream(req(messages = msgs)).toList()
+        val content = sentBody()["messages"]!!.jsonArray.last().jsonObject["content"]!!.jsonArray
+        assertEquals(1, content.size)
+        assertEquals("image", content[0].jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun errorCarriesHttpCode() {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"bad"}}"""))
+        assertEquals(400, failure { client().stream(req()).toList() }.httpCode)
     }
 
     @Test fun textDeltasThenDone() = runBlocking {

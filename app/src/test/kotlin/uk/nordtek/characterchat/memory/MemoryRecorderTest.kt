@@ -97,7 +97,7 @@ class MemoryRecorderTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        chats = ChatRepository(db.chatDao())
+        chats = ChatRepository(db.chatDao(), uk.nordtek.characterchat.chat.DirAttachmentFiles(java.nio.file.Files.createTempDirectory("att").toFile()))
         llm = FakeLlmClient { _ ->
             flow {
                 emit(LlmEvent.TextDelta(llmReplies.removeFirstOrNull() ?: "要約"))

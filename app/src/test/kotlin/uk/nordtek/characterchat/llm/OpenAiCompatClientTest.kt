@@ -51,6 +51,34 @@ class OpenAiCompatClientTest {
         fail("expected LlmException"); throw IllegalStateException()
     }
 
+    private fun sentUserContent(m: LlmMessage.User): kotlinx.serialization.json.JsonElement = runBlocking {
+        server.enqueue(sse("data: [DONE]"))
+        client().stream(req(messages = listOf(m))).toList()
+        Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject["messages"]!!.jsonArray
+            .last { it.jsonObject["role"]!!.jsonPrimitive.content == "user" }.jsonObject["content"]!!
+    }
+
+    @Test fun userImagesBecomeContentArray() {
+        assertEquals(
+            Json.parseToJsonElement("""[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,QUJD"}},{"type":"text","text":"見て"}]"""),
+            sentUserContent(LlmMessage.User("見て", listOf(LlmImage("image/jpeg", "QUJD")))),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,QUJD"}}]"""),
+            sentUserContent(LlmMessage.User("", listOf(LlmImage("image/jpeg", "QUJD")))),
+        )
+    }
+
+    @Test fun textOnlyUserKeepsStringContent() {
+        assertEquals(Json.parseToJsonElement("\"見て\""), sentUserContent(LlmMessage.User("見て")))
+    }
+
+    @Test fun errorCarriesHttpCode() {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"bad"}}"""))
+        val e = try { runBlocking { client().stream(req()).toList() }; null } catch (e: LlmException) { e }
+        assertEquals(400, e!!.httpCode)
+    }
+
     @Test fun textChunksThenDone() = runBlocking {
         server.enqueue(sse(
             """data: {"choices":[{"delta":{"content":"こん"}}]}""",
