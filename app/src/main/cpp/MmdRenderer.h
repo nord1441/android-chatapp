@@ -101,6 +101,13 @@ public:
     // Enable/disable sphere (environment-reflection) map application. Off by default.
     void setSphereEnabled(bool enabled) { m_sphereEnabled = enabled; }
 
+    // Backdrop mode (character snapshots): when enabled, renderFrame() clears to (r,g,b,a), does NOT draw the
+    // background quad, and writes a correct alpha channel (so a=0 gives a transparent picture of the model only).
+    // Disabled (default) = the normal black clear plus the background quad.
+    void setBackdrop(bool enabled, float r, float g, float b, float a) {
+        m_backdropEnabled = enabled; m_backdrop[0] = r; m_backdrop[1] = g; m_backdrop[2] = b; m_backdrop[3] = a;
+    }
+
     // Draw one frame: background quad, then the model in bind pose.
     void renderFrame(double elapsedSeconds);
 
@@ -229,6 +236,9 @@ private:
     float m_landscapeOffsetY = 0.0f;
 
     BackgroundQuad m_background;
+
+    bool m_backdropEnabled = false;
+    float m_backdrop[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 };
 
 } // namespace mmdwall

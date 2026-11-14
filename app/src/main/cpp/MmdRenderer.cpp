@@ -732,11 +732,17 @@ void MmdRenderer::renderFrame(double elapsedSeconds) {
     // Clear to black each frame. The background quad covers the whole surface,
     // but clearing first guarantees no garbage shows if the background ever fails
     // to draw, and resets the color buffer for tile-based GPUs.
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    if (m_backdropEnabled) {
+        glClearColor(m_backdrop[0], m_backdrop[1], m_backdrop[2], m_backdrop[3]);
+    } else {
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
 
-    // Background first (it disables depth test and face culling internally).
-    m_background.draw();
+    // Background first (it disables depth test and face culling internally). Not in backdrop mode.
+    if (!m_backdropEnabled) {
+        m_background.draw();
+    }
 
     if (m_model == nullptr || m_program == 0 || m_vao == 0) {
         return;
@@ -854,7 +860,12 @@ void MmdRenderer::renderFrame(double elapsedSeconds) {
     // Honor per-material alpha. (No transparency sorting yet -- acceptable for
     // the static bind-pose preview; revisit if sorting artifacts appear.)
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (m_backdropEnabled) {
+        // Keep the alpha channel meaningful (a = coverage) so a transparent backdrop stays transparent around the model.
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
 
     glUseProgram(m_program);
 

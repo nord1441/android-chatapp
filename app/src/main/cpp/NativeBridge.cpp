@@ -263,6 +263,17 @@ Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativeSetSphereEnabled(
 }
 
 // ---------------------------------------------------------------------------
+// nativeSetBackdrop(handle, enabled, r, g, b, a)
+// ---------------------------------------------------------------------------
+JNIEXPORT void JNICALL
+Java_uk_nordtek_characterchat_avatar_NativeRenderer_nativeSetBackdrop(
+        JNIEnv* /*env*/, jobject /*obj*/, jlong handle, jboolean enabled,
+        jfloat r, jfloat g, jfloat b, jfloat a) {
+    if (handle == 0L) return;
+    renderer(handle)->setBackdrop(enabled == JNI_TRUE, r, g, b, a);
+}
+
+// ---------------------------------------------------------------------------
 // nativeRenderFrame(handle, elapsedSeconds)
 // ---------------------------------------------------------------------------
 JNIEXPORT void JNICALL

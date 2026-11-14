@@ -18,6 +18,8 @@ object NativeRenderer {
         landscapeOffsetX: Float, landscapeOffsetY: Float,
     )
     external fun nativeSetSphereEnabled(handle: Long, enabled: Boolean)
+    /** Backdrop mode: clear to (r,g,b,a), no background quad, meaningful alpha. Used for character snapshots. */
+    external fun nativeSetBackdrop(handle: Long, enabled: Boolean, r: Float, g: Float, b: Float, a: Float)
     external fun nativeRenderFrame(handle: Long, elapsedSeconds: Double)
     external fun nativeResetFrameClock(handle: Long)
     external fun nativeDestroy(handle: Long)

@@ -10,6 +10,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import uk.nordtek.characterchat.avatar.AvatarView
 import uk.nordtek.characterchat.background.BackgroundType
 import uk.nordtek.characterchat.importer.AssetImporter
@@ -91,12 +94,30 @@ class AvatarDebugActivity : ComponentActivity() {
                 "Missing PMX" to { avatar.setCharacterAssets("/nonexistent/missing.pmx", emptyList()) },
                 "Morph on" to { avatar.setMorph("笑い", 1f, 0.3f) },
                 "Clear" to { avatar.clearMorphs(0.3f) },
-                "Play action" to { Picks.action?.let { avatar.playAction(it, 0.3f) } })
+                "Play action" to { Picks.action?.let { avatar.playAction(it, 0.3f) } },
+                "Snapshot" to { snapshot() })
         }
         setContentView(FrameLayout(this).apply {
             addView(avatar, FrameLayout.LayoutParams(-1, -1))
             addView(panel, FrameLayout.LayoutParams(-2, -2))
         })
+        if (intent.getBooleanExtra("snapshot", false)) snapshot()
+    }
+
+    /** Card picture check: renders the first stored character with a model offscreen (no background) into snapshot.png. */
+    private fun snapshot() {
+        lifecycleScope.launch {
+            val container = (application as uk.nordtek.characterchat.CharacterChatApp).container
+            val c = container.characters.observeAll().first().firstOrNull { it.modelPmx != null }
+            if (c == null) { status.text = "snapshot: no character with a model"; return@launch }
+            val bmp = uk.nordtek.characterchat.avatar.AvatarSnapshot().capture(
+                c.modelPmx, c.idleVmds, c.transform.x, c.transform.y, c.transform.scale, c.transform.rotYDeg,
+            )
+            if (bmp == null) { status.text = "snapshot: failed"; return@launch }
+            val f = java.io.File(getExternalFilesDir(null), "snapshot.png")
+            f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            status.text = "snapshot: ${f.path} ${bmp.width}x${bmp.height}"
+        }
     }
 
     private fun applyAssets() {
