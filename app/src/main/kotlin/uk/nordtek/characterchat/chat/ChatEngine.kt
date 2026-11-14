@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import java.time.ZonedDateTime
 import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.character.Character
 import uk.nordtek.characterchat.llm.LlmClient
@@ -55,6 +56,8 @@ class ChatEngine(
     private val tools: ToolHost,
     private val historyTurns: Int = 20,
     private val notionDatabaseId: () -> String? = { null },
+    /** The device's current date and time; read once per turn for the system prompt (tests pass a fixed one). */
+    private val now: () -> ZonedDateTime = { ZonedDateTime.now() },
 ) {
     init {
         require(historyTurns >= 0) { "historyTurns must be >= 0" }
@@ -69,7 +72,7 @@ class ChatEngine(
         diag("turn start: model=$model")
         val offered = if (llm.capabilities.tools) listToolsSafely() else emptyList()
         diag("tools listed: ${offered.size}")
-        val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty())
+        val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty(), now = now())
         val messages = (trimHistory(history) + LlmMessage.User(userText, userImages)).toMutableList()
         val turn = TurnState(this)
 

@@ -26,6 +26,8 @@ import uk.nordtek.characterchat.llm.LlmRequest
 import uk.nordtek.characterchat.llm.ToolDef
 import uk.nordtek.characterchat.mcp.ToolHost
 import uk.nordtek.characterchat.mcp.ToolResult
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 class FakeLlmClient(
     tools: Boolean = true,
@@ -459,5 +461,24 @@ class ChatEngineTest {
         val noTools = FakeLlmClient(tools = false, responses = listOf(listOf(text("ok"), done)))
         ChatEngine({ noTools }, FakeToolHost(), notionDatabaseId = { "db-42" }).run()
         assertFalse(noTools.requests.single().system.contains("db-42"))
+    }
+
+    @Test fun everyRequestCarriesTheCurrentDateFromTheClock() = runTest {
+        val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]やあ"), done)))
+        val fixed = ZonedDateTime.of(2026, 11, 14, 14, 5, 0, 0, ZoneId.of("Asia/Tokyo"))
+        ChatEngine({ client }, FakeToolHost(), now = { fixed }).run()
+        val system = client.requests.single().system
+        assertTrue(system, system.contains("2026年11月14日") && system.contains("Asia/Tokyo"))
+    }
+
+    @Test fun theDateIsReadAtTheStartOfEachTurn() = runTest {
+        val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]a"), done), listOf(text("[emotion:joy]b"), done)))
+        var t = ZonedDateTime.of(2026, 11, 14, 23, 59, 0, 0, ZoneId.of("Asia/Tokyo"))
+        val engine = ChatEngine({ client }, FakeToolHost(), now = { t })
+        engine.run()
+        t = t.plusMinutes(2)
+        engine.run()
+        assertTrue(client.requests[0].system.contains("14日"))
+        assertTrue(client.requests[1].system.contains("15日"))
     }
 }
