@@ -52,6 +52,7 @@ import uk.nordtek.characterchat.chat.withoutImages
 import uk.nordtek.characterchat.chat.SessionPolicy
 import uk.nordtek.characterchat.chat.SessionRow
 import uk.nordtek.characterchat.data.LlmSelection
+import uk.nordtek.characterchat.data.PendingReply
 import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.llm.LlmClient
 import uk.nordtek.characterchat.llm.LlmErrorKind
@@ -95,10 +96,13 @@ data class ChatDeps(
     /** The engine (key lookup, HTTP, tools) runs here, off the main thread. */
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     val sessionPolicy: SessionPolicy = SessionPolicy(),
+    /** How long the character takes to answer when delayed replies are on (milliseconds, 0..[MAX_REPLY_DELAY_MS]). */
+    val replyDelayMillis: () -> Long = { kotlin.random.Random.nextLong(0, MAX_REPLY_DELAY_MS + 1) },
     val engineFactory: (client: () -> LlmClient?, tools: ToolHost, notionDatabaseId: () -> String?) -> ChatTurnSource = DEFAULT_ENGINE,
 ) {
     companion object {
         const val HISTORY_TURNS = 20
+        const val MAX_REPLY_DELAY_MS = 2 * 60 * 1000L
         val DEFAULT_ENGINE: (() -> LlmClient?, ToolHost, () -> String?) -> ChatTurnSource = { client, tools, db ->
             val engine = ChatEngine(client, tools, HISTORY_TURNS, db)
             ChatTurnSource(engine::send)
@@ -125,6 +129,16 @@ data class ChatUiState(
     val llm: LlmSelection? = null,
     val sessionId: Long? = null,
     val busy: Boolean = false,
+    /** Delayed replies: the character is "away" until the random delay is over. [busy] stays set, but sending is allowed. */
+    val waiting: Boolean = false,
+    /** The model is generating the reply right now (not while waiting out the delay). */
+    val typing: Boolean = false,
+    /** The character reads the message and answers, and stays online for [ChatViewModel.ONLINE_AFTER_REPLY_MS] after the reply. */
+    val online: Boolean = false,
+    /** See-through-ness of the history bubbles (settings). */
+    val historyTransparency: Float = uk.nordtek.characterchat.data.HistoryTransparency.DEFAULT,
+    /** A wait or a turn is running, also one left behind by a conversation switch: the process must be kept alive. */
+    val working: Boolean = false,
     /** False until the stored selection and characters have been loaded. */
     val ready: Boolean = false,
     /** The message being written: text and photos (already imported, not yet sent). */
@@ -175,6 +189,10 @@ class ChatViewModel(
     )
     val uiState: StateFlow<ChatUiState> = _state.asStateFlow()
 
+    private val _backgroundReplies = MutableSharedFlow<VoiceReply>(extraBufferCapacity = 4)
+    /** One event per reply (or failure) of a turn the screen no longer follows (left behind by a conversation switch). */
+    val backgroundReplies: SharedFlow<VoiceReply> = _backgroundReplies
+
     private val _voiceReplies = MutableSharedFlow<VoiceReply>(extraBufferCapacity = 1)
     /** One event per finished turn that the screen follows (not for a turn detached by a session switch). */
     val voiceReplies: SharedFlow<VoiceReply> = _voiceReplies
@@ -195,12 +213,20 @@ class ChatViewModel(
         )
     }
 
+    /** A delayed reply being waited out: the user messages sent meanwhile (oldest first) are answered together. */
+    private class Waiting(val base: Turn, val texts: MutableList<String>, val photos: MutableList<NewAttachment>) {
+        /** The conversation was left: the wait goes on and the reply is saved to its session, the screen is not touched. */
+        var detached = false
+    }
+
     private val chats get() = deps.chats
     private val session = MutableStateFlow<Long?>(null)
     private var skipGapOnce = false
     private var turnJob: Job? = null
     private var activeTurn: Turn? = null // the turn the screen follows; a turn left behind by a session switch is detached
     private var revertJob: Job? = null
+    private var waiting: Waiting? = null
+    private var onlineJob: Job? = null
     private var retryTurn: Turn? = null
     private var controller: AvatarController? = null
     private var host: AvatarHost? = null
@@ -225,6 +251,9 @@ class ChatViewModel(
             deps.settings.llmSelection.filterNotNull().distinctUntilChanged().collect { sel -> _state.update { it.copy(llm = sel) } }
         }
         launch {
+            deps.settings.historyTransparency.distinctUntilChanged().collect { v -> _state.update { it.copy(historyTransparency = v) } }
+        }
+        launch {
             initJob.join()
             deps.characters.observeAll().collect { onCharacters(it) }
         }
@@ -232,6 +261,32 @@ class ChatViewModel(
             initJob.join()
             _state.map { it.llm }.distinctUntilChanged().collectLatest { sel -> refreshPhotoSupport(sel) }
         }
+        launch {
+            initJob.join()
+            restoreWait()
+        }
+    }
+
+    /** The app was closed during a delay: carry on with the time that is left (nothing left = answer now). */
+    private suspend fun restoreWait() {
+        val all = runCatchingNonCancel { deps.settings.pendingReplies() }.orEmpty()
+        if (all.isEmpty()) return
+        val s = _state.value
+        val c = s.character
+        val sel = s.llm
+        // Only the shown conversation is carried on; waits of other conversations are dropped.
+        val p = all.firstOrNull { it.sessionId == s.sessionId }
+        suspend fun clear() { runCatchingNonCancel { deps.settings.removePendingReply(null) } }
+        if (s.busy || p == null || c == null || sel == null) { if (!s.busy) clear(); return }
+        clear() // the shown conversation's wait is recorded again when it resumes
+        val imagesAllowed = refreshPhotoSupport(sel)
+        val pending = runCatchingNonCancel { withContext(deps.ioDispatcher) { chats.historyAndPending(p.sessionId, imagesAllowed) } } ?: return
+        if (pending.texts.isEmpty()) { clear(); return }
+        if (_state.value.busy) return // the user sent something while this was loading
+        _state.update { it.copy(busy = true, error = null, streamingText = "", toolStatus = null) }
+        cancelRevert()
+        val base = Turn(p.sessionId, c, pending.history, "")
+        turnJob = launch { waitThenRun(base, pending.texts, pending.photos, sel, (p.deadlineEpochMs - clock.millis()).coerceAtLeast(0)) }
     }
 
     /** Looks up the selected client's image capability off the main thread; stores it if [sel] is still selected. */
@@ -416,7 +471,7 @@ class ChatViewModel(
      * busy or for blank text.
      */
     fun send(text: String) {
-        if (_state.value.busy) return
+        if (_state.value.busy && !_state.value.waiting) return
         val t = text.trim()
         if (t.isEmpty()) return
         startTurn(t, emptyList(), fromDraft = false)
@@ -432,7 +487,7 @@ class ChatViewModel(
      */
     fun send() {
         val s = _state.value
-        if (s.busy) return
+        if (s.busy && !(s.waiting && s.branchFromMessageId == null)) return // while the character is away more can be sent
         val t = s.draftText.trim()
         val photos = s.draftPhotos
         if (t.isEmpty() && photos.isEmpty()) return
@@ -448,6 +503,7 @@ class ChatViewModel(
      * [branchAt]: the user message of the current session to branch at before sending.
      */
     private fun startTurn(t: String, photos: List<NewAttachment>, fromDraft: Boolean, branchAt: Long? = null) {
+        if (_state.value.waiting) { addWhileWaiting(t, photos, fromDraft); return }
         _state.update {
             val base = it.copy(busy = true, error = null, streamingText = "", toolStatus = null)
             if (fromDraft) base.copy(draftText = "", draftPhotos = emptyList(), notice = null) else base
@@ -481,8 +537,76 @@ class ChatViewModel(
             } catch (_: Exception) {
                 return@launch notStarted(SAVE_FAILED)
             }
-            val images = if (imagesAllowed && photos.isNotEmpty()) withContext(deps.ioDispatcher) { chats.loadImages(photos) } else emptyList()
-            runTurn(Turn(row.id, c, history, t, images, photos.size), sel)
+            val delayed = try { deps.settings.delayedReplyEnabled.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+            if (delayed) {
+                val delayMs = deps.replyDelayMillis().coerceIn(0, ChatDeps.MAX_REPLY_DELAY_MS)
+                waitThenRun(Turn(row.id, c, history, ""), listOf(t), photos, sel, delayMs)
+            } else {
+                val images = if (imagesAllowed && photos.isNotEmpty()) withContext(deps.ioDispatcher) { chats.loadImages(photos) } else emptyList()
+                runTurn(Turn(row.id, c, history, t, images, photos.size), sel)
+            }
+        }
+    }
+
+    /** A message sent while the character is away: it is stored now and answered together with the earlier ones. */
+    private fun addWhileWaiting(t: String, photos: List<NewAttachment>, fromDraft: Boolean) {
+        val w = waiting ?: return
+        if (fromDraft) _state.update { it.copy(draftText = "", draftPhotos = emptyList(), notice = null) }
+        launch {
+            try {
+                chats.append(w.base.sessionId, "user", t, null, clock.instant(), attachments = photos)
+                if (waiting === w) { w.texts += t; w.photos += photos }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (fromDraft) restoreDraft(t, photos)
+                _state.update { it.copy(error = ChatError(null, SAVE_FAILED, false)) }
+            }
+        }
+    }
+
+    /**
+     * The character is away for [delayMs], then reads all [texts] (and [photos]) and answers them in one turn,
+     * online. [base] carries the session, the character and the history from before the first message.
+     */
+    private suspend fun waitThenRun(base: Turn, texts: List<String>, photos: List<NewAttachment>, sel: LlmSelection, delayMs: Long) = tracked {
+        val w = Waiting(base, texts.toMutableList(), photos.toMutableList())
+        waiting = w
+        onlineJob?.cancel()
+        // The wait is recorded first, so a restart keeps the remaining time; a left-behind wait is not restored (only the shown one is).
+        runCatchingNonCancel { deps.settings.putPendingReply(PendingReply(base.sessionId, clock.millis() + delayMs)) }
+        _state.update { it.copy(waiting = true, online = false) }
+        delay(delayMs)
+        runCatchingNonCancel { deps.settings.removePendingReply(base.sessionId) }
+        if (!w.detached) _state.update { it.copy(waiting = false, online = true) }
+        val imagesAllowed = w.photos.isNotEmpty() && refreshPhotoSupport(sel)
+        val images = if (imagesAllowed) withContext(deps.ioDispatcher) { chats.loadImages(w.photos) } else emptyList()
+        val text = w.texts.filter { it.isNotBlank() }.joinToString("\n")
+        val detached = w.detached // read last: the conversation may have been left while the photos loaded
+        if (waiting === w) waiting = null
+        runTurn(Turn(base.sessionId, base.character, base.history, text, images, w.photos.size), sel, detached)
+    }
+
+    /** Counts the waits and turns in flight (also detached ones) so [ChatUiState.working] keeps the process alive. */
+    private var inFlight = 0
+    private suspend fun <T> tracked(block: suspend () -> T): T {
+        inFlight++
+        _state.update { it.copy(working = true) }
+        try {
+            return block()
+        } finally {
+            inFlight--
+            if (inFlight == 0) _state.update { it.copy(working = false) }
+        }
+    }
+
+    /** The character stays online for a while after answering, then goes offline. */
+    private fun offlineSoon() {
+        if (!_state.value.online) return
+        onlineJob?.cancel()
+        onlineJob = launch {
+            delay(ONLINE_AFTER_REPLY_MS)
+            _state.update { it.copy(online = false) }
         }
     }
 
@@ -542,10 +666,17 @@ class ChatViewModel(
         return row
     }
 
-    private suspend fun runTurn(turn: Turn, sel: LlmSelection) {
+    /** [detached]: the conversation was left during the wait, so the screen is not followed. */
+    private suspend fun runTurn(turn: Turn, sel: LlmSelection, detached: Boolean = false) = tracked { runTurnTracked(turn, sel, detached) }
+
+    private suspend fun runTurnTracked(turn: Turn, sel: LlmSelection, detached: Boolean) {
         val engine = deps.engineFactory({ deps.clientFor(sel) }, deps.tools, deps.notionDatabaseId)
         var terminal: ChatEvent? = null
-        activeTurn = turn
+        if (!detached) {
+            activeTurn = turn
+            onlineJob?.cancel() // she reads the message now: online until 30 s after the reply
+            _state.update { it.copy(typing = true, online = true) }
+        }
         try {
             // A turn that never ends would leave `busy` set and swallow every later send: give up after TURN_TIMEOUT_MS.
             withTimeoutOrNull(TURN_TIMEOUT_MS) {
@@ -572,8 +703,8 @@ class ChatViewModel(
         }
         when (val t = terminal) {
             is ChatEvent.TurnComplete -> complete(turn, sel, t)
-            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, errorFor(turn, t.error))
-            else -> if (activeTurn === turn) fail(turn, ChatError(null, INTERRUPTED, true))
+            is ChatEvent.Failed -> if (activeTurn === turn) fail(turn, errorFor(turn, t.error)) else _backgroundReplies.tryEmit(VoiceReply.Failed)
+            else -> if (activeTurn === turn) fail(turn, ChatError(null, INTERRUPTED, true)) else _backgroundReplies.tryEmit(VoiceReply.Failed)
         }
         if (activeTurn === turn) activeTurn = null
     }
@@ -601,9 +732,11 @@ class ChatViewModel(
         }
         if (activeTurn !== turn) { // switched away meanwhile: the reply is saved in its own session, the screen is not touched
             if (row != null && reply.isNotBlank()) recordMemory(row, turn, label, reply, now)
+            if (reply.isNotBlank()) _backgroundReplies.tryEmit(VoiceReply.Reply(reply))
             return
         }
-        _state.update { it.copy(busy = false, streamingText = "", toolStatus = null, error = null) }
+        _state.update { it.copy(busy = false, typing = false, streamingText = "", toolStatus = null, error = null) }
+        offlineSoon()
         _voiceReplies.tryEmit(VoiceReply.Reply(reply))
         if (row == null) { // deleted meanwhile: nothing was stored, so do not keep showing / animating it
             if (session.value == turn.sessionId) {
@@ -633,7 +766,8 @@ class ChatViewModel(
 
     private fun fail(turn: Turn?, error: ChatError) {
         retryTurn = turn?.takeIf { error.canRetry }
-        _state.update { it.copy(busy = false, streamingText = "", toolStatus = null, error = error) }
+        _state.update { it.copy(busy = false, typing = false, streamingText = "", toolStatus = null, error = error) }
+        offlineSoon()
         _voiceReplies.tryEmit(VoiceReply.Failed)
         turn?.let { scheduleRevert(it.character) }
     }
@@ -645,6 +779,11 @@ class ChatViewModel(
             activeTurn = null
             _voiceReplies.tryEmit(VoiceReply.Failed) // its reply will not reach the screen: voice mode must not wait for it
         }
+        else if (waiting != null) { // the character is still away: the wait goes on and the reply is saved to its session
+            waiting?.detached = true
+            waiting = null
+            _voiceReplies.tryEmit(VoiceReply.Failed)
+        }
         else turnJob?.cancel() // not started yet: nothing to keep
         turnJob = null
         neutralNow()
@@ -655,7 +794,7 @@ class ChatViewModel(
         _state.update {
             // A branch edit belongs to the conversation being left: its text goes too.
             val text = if (it.branchFromMessageId != null) "" else it.draftText
-            it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, draftPhotos = emptyList(), notice = null,
+            it.copy(sessionId = null, streamingText = "", toolStatus = null, error = null, busy = false, waiting = false, typing = false, online = false, draftPhotos = emptyList(), notice = null,
                 draftText = text, branchFromMessageId = null)
         }
         unsent.forEach(::discard)
@@ -757,6 +896,7 @@ class ChatViewModel(
         const val NO_CHARACTER = "キャラクターが未設定です"
         const val NO_LLM = "LLMが選択されていません"
         const val TURN_TIMEOUT_MS = 300_000L
+        const val ONLINE_AFTER_REPLY_MS = 30_000L
         const val INTERRUPTED = "応答が途中で終了しました"
         const val SAVE_FAILED = "メッセージを保存できませんでした"
         /** = strings.xml chat_photos_maybe_unsupported. */

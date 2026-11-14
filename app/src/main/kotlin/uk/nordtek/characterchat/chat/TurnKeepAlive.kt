@@ -67,8 +67,8 @@ class TurnService : Service() {
     private companion object {
         const val CHANNEL_ID = "turn"
         const val NOTIFICATION_ID = 2
-        /** A turn gives up after 5 minutes (ChatViewModel); the lock never outlives that by much. */
-        const val WAKE_LOCK_TIMEOUT_MS = 6 * 60 * 1000L
+        /** A turn gives up after 5 minutes and a delayed reply waits at most 2 (ChatViewModel); the lock never outlives that by much. */
+        const val WAKE_LOCK_TIMEOUT_MS = 8 * 60 * 1000L
     }
 
     private var wakeLock: PowerManager.WakeLock? = null

@@ -81,7 +81,6 @@ import uk.nordtek.characterchat.data.LlmSelection
 import uk.nordtek.characterchat.llm.LlmErrorKind
 import uk.nordtek.characterchat.ui.chat.BubbleSide
 import uk.nordtek.characterchat.ui.chat.ChatTags
-import uk.nordtek.characterchat.ui.chat.FadeProfile
 import uk.nordtek.characterchat.ui.chat.HistoryMode
 import uk.nordtek.characterchat.ui.chat.HistoryMode.Mode
 import uk.nordtek.characterchat.ui.chat.bubbleAlignment
@@ -119,13 +118,18 @@ data class ChatCallbacks(
 internal const val WIDE_MIN_ASPECT = 0.9f
 /** Share of the width the thread pane takes on a wide screen; the character is centred in the rest. */
 internal const val WIDE_THREAD_FRACTION = 0.55f
+/** Portrait: the character is centred at the left third and the history stays in the right third, so they never overlap. */
+internal const val PORTRAIT_AVATAR_CENTER = 1f / 3f
+internal const val PORTRAIT_THREAD_FRACTION = 0.36f
 
 internal fun isWideLayout(widthPx: Int, heightPx: Int): Boolean = heightPx > 0 && widthPx.toFloat() / heightPx >= WIDE_MIN_ASPECT
 
-/** Extra horizontal offset (NDC-like, -1 = left edge) that moves a centred character to the centre of the left pane. */
-internal fun wideAvatarShift(wide: Boolean): Float = if (wide) -WIDE_THREAD_FRACTION else 0f
+/**
+ * Extra horizontal offset (NDC-like, -1 = left edge) of the character: wide = the centre of the left pane,
+ * portrait = the left third of the screen.
+ */
+internal fun avatarShift(wide: Boolean): Float = if (wide) -WIDE_THREAD_FRACTION else 2f * PORTRAIT_AVATAR_CENTER - 1f
 
-private const val NORMAL_HEIGHT_FRACTION = 0.67f
 private const val SCRIM_ALPHA = 0.55f
 
 /**
@@ -180,21 +184,20 @@ fun ChatScreenContent(
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val wide = isWideLayout(constraints.maxWidth, constraints.maxHeight)
-        avatarLayer(wideAvatarShift(wide))
+        avatarLayer(avatarShift(wide))
         // Scrim over the avatar, below everything else (drawn only; no recomposition per animation frame).
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * readingState.value)) })
         Column(Modifier.fillMaxSize()) {
             ChatTopBar(state, callbacks, llmChoices)
             Notices(state, callbacks, avatarNotice)
-            val thread: @Composable ColumnScope.() -> Unit = {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+            val history: @Composable (Modifier) -> Unit = { boxModifier ->
+                Box(boxModifier) {
                     if (state.ready && state.character == null) {
                         NoCharacterHint(Modifier.align(Alignment.Center))
                     }
                     HistoryOverlay(
                         state = state,
                         listState = listState,
-                        reading = readingState,
                         onCopy = callbacks.onCopy,
                         onReport = callbacks.onReport,
                         onBranchEdit = callbacks.onBranchEdit,
@@ -209,6 +212,8 @@ fun ChatScreenContent(
                         ) { Text(stringResource(R.string.chat_back_to_latest), color = Color.White) }
                     }
                 }
+            }
+            val input: @Composable () -> Unit = {
                 InputBar(
                     state = state,
                     callbacks = callbacks,
@@ -220,13 +225,22 @@ fun ChatScreenContent(
                     },
                 )
             }
-            if (wide) {
+            if (wide) { // history and input share the right pane; the character lives in the left one
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f - WIDE_THREAD_FRACTION)) // the character lives here; nothing overlaps it
-                    Column(Modifier.weight(WIDE_THREAD_FRACTION).fillMaxHeight(), content = thread)
+                    Spacer(Modifier.weight(1f - WIDE_THREAD_FRACTION))
+                    Column(Modifier.weight(WIDE_THREAD_FRACTION).fillMaxHeight()) {
+                        history(Modifier.weight(1f).fillMaxWidth())
+                        input()
+                    }
                 }
-            } else {
-                Column(Modifier.weight(1f).fillMaxWidth(), content = thread)
+            } else { // the history keeps to the right third (the character is at the left third); the input spans the width
+                Column(Modifier.weight(1f).fillMaxWidth()) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        Spacer(Modifier.weight(1f - PORTRAIT_THREAD_FRACTION))
+                        history(Modifier.weight(PORTRAIT_THREAD_FRACTION).fillMaxHeight())
+                    }
+                    input()
+                }
             }
         }
     }
@@ -257,6 +271,15 @@ private fun ChatTopBar(state: ChatUiState, cb: ChatCallbacks, llmChoices: List<L
             }
         }
 
+        run { // a green dot beside the name while she is online, a red one while she is not
+            val label = stringResource(if (state.online) R.string.chat_online else R.string.chat_offline)
+            Box(
+                Modifier.padding(start = 2.dp, end = 4.dp).size(10.dp)
+                    .background(if (state.online) Color(0xFF3DDC5A) else Color(0xFFE5484D), CircleShape)
+                    .testTag(if (state.online) ChatTags.ONLINE else ChatTags.OFFLINE)
+                    .semantics { contentDescription = label },
+            )
+        }
         Box(Modifier.weight(1f))
 
         var llmMenu by remember { mutableStateOf(false) }
@@ -300,6 +323,7 @@ private fun BarIconButton(glyph: String, description: String, onClick: () -> Uni
 @Composable
 private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.typing) TypingChip()
         statusText(state.toolStatus)?.let { ToolStatusChip(it) }
         state.error?.let { ErrorBanner(it, cb.onRetry, cb.onRetryWithoutPhotos, cb.onOpenSettings) }
         state.notice?.let { NoticeBanner(noticeText(it, state.llm), cb.onDismissNotice) }
@@ -312,6 +336,18 @@ private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?
                 Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
             }
         }
+    }
+}
+
+@Composable
+private fun TypingChip() {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.testTag(ChatTags.TYPING).semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text(stringResource(R.string.chat_typing), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -405,15 +441,13 @@ private fun NoCharacterHint(modifier: Modifier = Modifier) {
 // ---- history -----------------------------------------------------------------------------------------------
 
 /**
- * Newest message at the bottom (reverseLayout). In NORMAL mode the list takes ~2/3 of the area and a vertical
- * gradient mask (DstIn on an offscreen layer) makes older messages progressively transparent; [reading] (0..1)
- * widens it to the full area and relaxes the mask to opaque.
+ * Newest message at the bottom (reverseLayout), filling the whole area it is given. Every bubble is drawn with the
+ * same see-through-ness (settings), not fading by age.
  */
 @Composable
 private fun HistoryOverlay(
     state: ChatUiState,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    reading: State<Float>,
     onCopy: (String) -> Unit,
     onReport: (Long) -> Unit,
     onBranchEdit: (Long) -> Unit,
@@ -422,7 +456,7 @@ private fun HistoryOverlay(
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(state.messages) { state.messages.asReversed() }
-    val profile = FadeProfile.DEFAULT
+    val opacity = 1f - state.historyTransparency
     val description = stringResource(R.string.chat_history_list)
     LazyColumn(
         state = listState,
@@ -431,21 +465,7 @@ private fun HistoryOverlay(
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
         modifier = modifier
-            .fillMaxWidth()
-            .layout { measurable, constraints ->
-                val h = (constraints.maxHeight * (NORMAL_HEIGHT_FRACTION + (1f - NORMAL_HEIGHT_FRACTION) * reading.value)).roundToInt()
-                val p = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                layout(p.width, h) { p.place(0, 0) }
-            }
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val r = reading.value
-                if (r < 1f) {
-                    val stops = profile.stops.map { it.position to Color.Black.copy(alpha = profile.alphaAt(it.position, r)) }
-                    drawRect(brush = Brush.verticalGradient(colorStops = stops.toTypedArray()), blendMode = BlendMode.DstIn)
-                }
-            }
+            .fillMaxSize()
             .testTag(ChatTags.HISTORY)
             .semantics { contentDescription = description },
     ) {
@@ -458,6 +478,7 @@ private fun HistoryOverlay(
                     live = true,
                     onCopy = onCopy,
                     onReport = onReport,
+                    opacity = opacity,
                 )
             }
         }
@@ -465,7 +486,7 @@ private fun HistoryOverlay(
             Bubble(
                 m.role, m.text, m.id, live = false, onCopy = onCopy, onReport = onReport,
                 photos = m.attachments.map { File(photoRoot, it.path) }, onOpenPhoto = onOpenPhoto,
-                onBranchEdit = onBranchEdit, branchEnabled = !state.busy,
+                onBranchEdit = onBranchEdit, branchEnabled = !state.busy, opacity = opacity,
             )
         }
     }
@@ -485,6 +506,8 @@ private fun Bubble(
     onBranchEdit: (Long) -> Unit = {},
     /** "Edit and branch" is offered on user messages, disabled while a reply is pending. */
     branchEnabled: Boolean = false,
+    /** 1 - the history transparency setting. */
+    opacity: Float = 0.9f,
 ) {
     val side = bubbleAlignment(role)
     val isUser = side == BubbleSide.END
@@ -494,7 +517,7 @@ private fun Bubble(
         Box {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = if (isUser) scheme.primary.copy(alpha = 0.92f) else scheme.surface.copy(alpha = 0.9f),
+                color = if (isUser) scheme.primary.copy(alpha = opacity) else scheme.surface.copy(alpha = opacity),
                 contentColor = if (isUser) scheme.onPrimary else scheme.onSurface,
                 modifier = Modifier
                     .widthIn(max = 320.dp)
@@ -556,7 +579,7 @@ private fun PhotoGrid(photos: List<File>, onOpen: (File) -> Unit) {
 
 @Composable
 private fun InputBar(state: ChatUiState, callbacks: ChatCallbacks, voiceActive: Boolean, photoRoot: File, onSend: () -> Unit) {
-    val canSend = !state.busy && (state.draftText.isNotBlank() || state.draftPhotos.isNotEmpty())
+    val canSend = (!state.busy || state.waiting) && (state.draftText.isNotBlank() || state.draftPhotos.isNotEmpty())
     fun submit() {
         if (canSend) onSend()
     }

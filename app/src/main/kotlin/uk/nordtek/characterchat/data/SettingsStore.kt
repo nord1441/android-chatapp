@@ -39,6 +39,16 @@ object VoiceRange {
     fun clamp(v: Float): Float = if (v.isNaN()) 1f else v.coerceIn(MIN, MAX)
 }
 
+/** A delayed reply the app is still waiting out: the answer to [sessionId]'s newest user messages is due at [deadlineEpochMs]. */
+data class PendingReply(val sessionId: Long, val deadlineEpochMs: Long)
+
+/** How see-through the chat history's bubbles are (0 = solid, [MAX] = nearly invisible). */
+object HistoryTransparency {
+    const val DEFAULT = 0.1f
+    const val MAX = 0.9f
+    fun clamp(v: Float): Float = if (v.isNaN()) DEFAULT else v.coerceIn(0f, MAX)
+}
+
 class SettingsStore(private val ds: DataStore<Preferences>) {
     private val data: Flow<Preferences> = ds.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
@@ -123,7 +133,54 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
     suspend fun setVoicePitch(v: Float) { ds.edit { it[VOICE_PITCH] = VoiceRange.clamp(v) } }
     suspend fun setVoiceRate(v: Float) { ds.edit { it[VOICE_RATE] = VoiceRange.clamp(v) } }
 
+    val historyTransparency: Flow<Float> = data.map { p ->
+        try { HistoryTransparency.clamp(p[HISTORY_TRANSPARENCY] ?: HistoryTransparency.DEFAULT) } catch (_: ClassCastException) { HistoryTransparency.DEFAULT }
+    }
+
+    suspend fun setHistoryTransparency(v: Float) { ds.edit { it[HISTORY_TRANSPARENCY] = HistoryTransparency.clamp(v) } }
+
+    /** Answer after a random 0-15 minute delay, like a person would. Missing, corrupt or wrongly typed = false. */
+    val delayedReplyEnabled: Flow<Boolean> = data.map { p -> try { p[DELAYED_REPLY] ?: false } catch (_: ClassCastException) { false } }
+
+    suspend fun setDelayedReplyEnabled(enabled: Boolean) {
+        ds.edit { it[DELAYED_REPLY] = enabled }
+    }
+
+    /** The delays still running when the app was last closed, so a restart keeps the remaining wait. */
+    suspend fun pendingReplies(): List<PendingReply> = data.first().let { p ->
+        try {
+            p[PENDING]?.split(';')?.mapNotNull { e ->
+                val (s, d) = e.split(':').takeIf { it.size == 2 } ?: return@mapNotNull null
+                val sid = s.toLongOrNull() ?: return@mapNotNull null
+                val dl = d.toLongOrNull() ?: return@mapNotNull null
+                PendingReply(sid, dl)
+            }.orEmpty()
+        } catch (_: ClassCastException) { emptyList() }
+    }
+
+    /** Records (or replaces) the wait of one session. */
+    suspend fun putPendingReply(r: PendingReply) = updatePending { it.filter { e -> e.sessionId != r.sessionId } + r }
+
+    /** Forgets the wait of [sessionId] (null = of every session). */
+    suspend fun removePendingReply(sessionId: Long?) = updatePending { l -> if (sessionId == null) emptyList() else l.filter { it.sessionId != sessionId } }
+
+    private suspend fun updatePending(f: (List<PendingReply>) -> List<PendingReply>) {
+        ds.edit { p ->
+            val cur = try {
+                p[PENDING]?.split(';')?.mapNotNull { e ->
+                    val parts = e.split(':'); val sid = parts.getOrNull(0)?.toLongOrNull(); val d = parts.getOrNull(1)?.toLongOrNull()
+                    if (parts.size == 2 && sid != null && d != null) PendingReply(sid, d) else null
+                }.orEmpty()
+            } catch (_: ClassCastException) { emptyList() }
+            val next = f(cur)
+            if (next.isEmpty()) p.remove(PENDING) else p[PENDING] = next.joinToString(";") { "${it.sessionId}:${it.deadlineEpochMs}" }
+        }
+    }
+
     private companion object {
+        val HISTORY_TRANSPARENCY = floatPreferencesKey("history.transparency")
+        val DELAYED_REPLY = booleanPreferencesKey("reply.delayed")
+        val PENDING = stringPreferencesKey("reply.pending")
         val VOICE_PITCH = floatPreferencesKey("voice.pitch")
         val VOICE_RATE = floatPreferencesKey("voice.rate")
         val VOICE_MODE = booleanPreferencesKey("voice.enabled")

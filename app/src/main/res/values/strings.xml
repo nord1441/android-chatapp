@@ -3,6 +3,11 @@
 
     <string name="chat_input_hint">メッセージ</string>
     <string name="chat_send">送信</string>
+    <string name="chat_online">オンライン</string>
+    <string name="chat_offline">オフライン</string>
+    <string name="chat_typing">入力中…</string>
+    <string name="settings_history_transparency">会話履歴の透過率: %1$d%%</string>
+    <string name="settings_delayed_reply">返事をランダムに遅らせる（0〜2分）</string>
     <string name="chat_voice_start">音声会話を始める</string>
     <string name="chat_voice_stop">音声会話を止める</string>
     <string name="chat_open_sessions">会話履歴を開く</string>

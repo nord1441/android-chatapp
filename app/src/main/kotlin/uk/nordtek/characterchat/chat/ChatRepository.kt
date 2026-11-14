@@ -195,25 +195,49 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
      * Real images are sent only when [imagesAllowed] and only for the last [recentImageTurns] user turns of the
      * history; every other photo (and any photo whose file is gone) becomes a "[写真N枚]" text placeholder.
      */
-    suspend fun toHistory(sessionId: Long, imagesAllowed: Boolean, recentImageTurns: Int = 2): List<LlmMessage> {
+    suspend fun toHistory(sessionId: Long, imagesAllowed: Boolean, recentImageTurns: Int = 2): List<LlmMessage> =
+        dao.getMessages(sessionId).toHistory(imagesAllowed, recentImageTurns)
+
+    /** The trailing user messages of a session that no reply answers yet. */
+    data class PendingTurn(val history: List<LlmMessage>, val texts: List<String>, val photos: List<NewAttachment>)
+
+    /**
+     * Splits a session into the history before its trailing user messages (the ones not answered yet) and those
+     * messages' texts and photos, oldest first. Used to carry on a delayed reply after the app was restarted.
+     */
+    suspend fun historyAndPending(sessionId: Long, imagesAllowed: Boolean, recentImageTurns: Int = 2): PendingTurn {
         val msgs = dao.getMessages(sessionId)
-        val userIds = msgs.filter { it.message.role == "user" }.map { it.message.id }
+        val pending = msgs.takeLastWhile { it.message.role == "user" }
+        return PendingTurn(
+            history = msgs.dropLast(pending.size).toHistory(imagesAllowed, recentImageTurns),
+            texts = pending.map { it.message.text },
+            photos = pending.flatMap { m -> m.attachments.sortedBy { it.ordinal }.map { NewAttachment(it.path, it.mimeType, it.width, it.height) } },
+        )
+    }
+
+    private suspend fun List<MessageWithAttachments>.toHistory(imagesAllowed: Boolean, recentImageTurns: Int): List<LlmMessage> {
+        val userIds = filter { it.message.role == "user" }.map { it.message.id }
         val recent = if (imagesAllowed) userIds.takeLast(recentImageTurns.coerceAtLeast(0)).toSet() else emptySet()
-        return msgs.mapNotNull { m ->
+        val out = ArrayList<LlmMessage>()
+        for (m in this) {
             val e = m.message
             when (e.role) {
                 "user" -> {
                     val atts = m.attachments.sortedBy { it.ordinal }
                     val news = atts.map { NewAttachment(it.path, it.mimeType, it.width, it.height) }
                     val images = if (e.id in recent) loadImages(news) else emptyList()
-                    if (atts.isNotEmpty() && images.isEmpty()) LlmMessage.User(PhotoText.placeholder(atts.size, e.text))
+                    val user = if (atts.isNotEmpty() && images.isEmpty()) LlmMessage.User(PhotoText.placeholder(atts.size, e.text))
                     else LlmMessage.User(e.text, images)
+                    // Messages sent while a reply was pending sit next to each other: not every provider accepts two user messages in a row.
+                    val last = out.lastOrNull()
+                    if (last is LlmMessage.User) out[out.lastIndex] = LlmMessage.User(last.text + "\n" + user.text, last.images + user.images)
+                    else out += user
                 }
                 // The stored text is untagged (UI/DB); the LLM history shows the tag so the model keeps using it.
-                "assistant" -> LlmMessage.Assistant(e.emotion?.let { t -> "[emotion:$t]" }.orEmpty() + e.text, emptyList())
-                else -> null
+                "assistant" -> out += LlmMessage.Assistant(e.emotion?.let { t -> "[emotion:$t]" }.orEmpty() + e.text, emptyList())
             }
         }
+        return out
     }
 }
 

@@ -47,10 +47,16 @@ fun SettingsHomeScreen(
     when (route) {
         SettingsRoute.Home -> {
             val voiceMode by container.settings.voiceModeEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val delayedReply by container.settings.delayedReplyEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val transparency by container.settings.historyTransparency.collectAsStateWithLifecycle(initialValue = uk.nordtek.characterchat.data.HistoryTransparency.DEFAULT)
             SettingsHomeContent(
                 onOpen = { route = it }, onBack = onBack, onOpenGuide = onOpenGuide, modifier = modifier,
                 voiceModeEnabled = voiceMode,
                 onVoiceModeChange = { container.appScope.launch { container.settings.setVoiceModeEnabled(it) } },
+                delayedReplyEnabled = delayedReply,
+                onDelayedReplyChange = { container.appScope.launch { container.settings.setDelayedReplyEnabled(it) } },
+                historyTransparency = transparency,
+                onHistoryTransparencyChange = { container.appScope.launch { container.settings.setHistoryTransparency(it) } },
             )
         }
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)

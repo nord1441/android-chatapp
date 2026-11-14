@@ -4,6 +4,9 @@ package uk.nordtek.characterchat.ui.chat
 object ChatTags {
     const val INPUT = "chat_input"
     const val HISTORY = "chat_history"
+    const val ONLINE = "chat_online"
+    const val OFFLINE = "chat_offline"
+    const val TYPING = "chat_typing"
     const val ATTACH = "chat_attach"
     const val ATTACH_CAMERA = "chat_attach_camera"
     const val ATTACH_GALLERY = "chat_attach_gallery"

@@ -19,9 +19,10 @@ class WideLayoutTest {
 
     @Test fun zeroHeightIsNotWide() = assertFalse(isWideLayout(100, 0))
 
-    @Test fun avatarMovesIntoTheLeftPaneOnlyWhenWide() {
-        assertEquals(0f, wideAvatarShift(false), 0f)
-        // the left pane (45% of the width) is centred at 22.5% of the width = -0.55 in NDC
-        assertEquals(-0.55f, wideAvatarShift(true), 1e-6f)
+    @Test fun avatarPlacement() {
+        // wide: the centre of the left pane (the thread takes 55%) = 22.5% of the width = -0.55 in NDC
+        assertEquals(-0.55f, avatarShift(true), 1e-6f)
+        // portrait: centred at the left third of the width = -1/3 in NDC
+        assertEquals(-1f / 3f, avatarShift(false), 1e-6f)
     }
 }

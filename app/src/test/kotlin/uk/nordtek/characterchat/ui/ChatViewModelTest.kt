@@ -129,6 +129,7 @@ class ChatViewModelTest {
     private val port = FakeAvatarPort()
     private val host = FakeAvatarHost()
     private val selection = LlmSelection(Provider.OPENAI, "gpt-test")
+    private var replyDelay = 0L
 
     private lateinit var db: AppDatabase
     private lateinit var chats: ChatRepository
@@ -209,6 +210,7 @@ class ChatViewModelTest {
         engineFactory = { _, _, _ -> turns },
         sessionPolicy = policy,
         photos = photos,
+        replyDelayMillis = { replyDelay },
     )
 
     private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy(), saved: SavedStateHandle? = null): ChatViewModel {
@@ -1087,6 +1089,7 @@ class ChatViewModelTest {
         val recent = runBlocking {
             chats.startSession(miku.id, t0.minus(Duration.ofMinutes(1))).also {
                 chats.append(it.id, "user", "前", null, t0.minus(Duration.ofMinutes(1)), attachments = listOf(NewAttachment("old.jpg", "image/jpeg", 2, 2)))
+                chats.append(it.id, "assistant", "うん", Emotion.NEUTRAL, t0.minus(Duration.ofMinutes(1)))
             }
         }
         client = FakeLlmClient(images = false) { _ -> flowOf() }
@@ -1580,5 +1583,143 @@ class ChatViewModelTest {
         assertNull(s.sessionId)
         assertNull(s.branchFromMessageId)
         assertEquals("一b", s.draftText) // the text is kept as an ordinary draft
+    }
+
+    // ---- delayed replies ----------------------------------------------------------------------------------
+
+    private fun enableDelay(ms: Long) { replyDelay = ms; runBlocking { settings.setDelayedReplyEnabled(true) } }
+
+    @Test
+    fun delayedReplyWaitsThenAnswersWithOnlineAndTyping() {
+        saveCharacters(miku)
+        enableDelay(60_000)
+        val vm = newVm()
+        vm.send("やあ")
+        awaitUntil { vm.uiState.value.waiting }
+        assertTrue(vm.uiState.value.busy)
+        assertFalse(vm.uiState.value.typing)
+        assertFalse(vm.uiState.value.online)
+        assertEquals(0, turns.requests.size)
+        assertEquals(1, runBlocking { settings.pendingReplies() }.size)
+
+        scheduler.advanceTimeBy(59_000); settle(50)
+        assertEquals(0, turns.requests.size)
+        assertTrue(vm.uiState.value.waiting)
+
+        scheduler.advanceTimeBy(1_001)
+        awaitUntil { vm.idle() }
+        settle()
+        assertEquals(1, turns.requests.size)
+        assertFalse(vm.uiState.value.waiting)
+        assertFalse(vm.uiState.value.typing)
+        assertTrue(vm.uiState.value.online)
+        assertTrue(runBlocking { settings.pendingReplies() }.isEmpty())
+        assertEquals(listOf("user", "assistant"), messagesOf(vm.uiState.value.sessionId!!).map { it.role })
+
+        scheduler.advanceTimeBy(ChatViewModel.ONLINE_AFTER_REPLY_MS + 1); settle(50)
+        assertFalse(vm.uiState.value.online)
+    }
+
+    @Test
+    fun messagesSentWhileAwayAreAnsweredTogether() {
+        saveCharacters(miku)
+        enableDelay(60_000)
+        val vm = newVm()
+        vm.send("one")
+        awaitUntil { vm.uiState.value.waiting }
+        vm.send("two")
+        settle()
+        assertEquals(listOf("one", "two"), messagesOf(vm.uiState.value.sessionId!!).map { it.text })
+
+        scheduler.advanceTimeBy(60_001)
+        awaitUntil { vm.idle() }
+        settle()
+        assertEquals(1, turns.requests.size) // the second message did not start another wait or another turn
+        assertEquals("one\ntwo", turns.requests[0].text)
+    }
+
+    @Test
+    fun delayIsOffByDefault() {
+        saveCharacters(miku)
+        replyDelay = 60_000
+        val vm = newVm()
+        assertFalse(vm.uiState.value.online)
+        vm.sendAndWait("hi")
+        assertEquals(1, turns.requests.size)
+        assertFalse(vm.uiState.value.waiting)
+        assertTrue(vm.uiState.value.online) // she answered at once: online until 30 s after the reply
+        scheduler.advanceTimeBy(ChatViewModel.ONLINE_AFTER_REPLY_MS + 1); settle(50)
+        assertFalse(vm.uiState.value.online)
+    }
+
+    @Test
+    fun leavingTheConversationDuringTheWaitStillGetsTheReply() {
+        saveCharacters(miku, rin)
+        enableDelay(60_000)
+        val vm = newVm()
+        vm.send("hi")
+        awaitUntil { vm.uiState.value.waiting }
+        val first = vm.uiState.value.sessionId!!
+        assertTrue(vm.uiState.value.working)
+
+        vm.newConversation() // or a character switch: the wait goes on
+        settle()
+        assertFalse(vm.uiState.value.waiting)
+        assertFalse(vm.uiState.value.busy)
+        assertTrue(vm.uiState.value.working) // the process must be kept alive for the left-behind wait
+        assertEquals(0, turns.requests.size)
+
+        val background = mutableListOf<VoiceReply>()
+        val collector = CoroutineScope(dispatcher).launch { vm.backgroundReplies.collect { background += it } }
+        scheduler.advanceTimeBy(60_001)
+        awaitUntil { turns.requests.size == 1 && !vm.uiState.value.working }
+        settle()
+        collector.cancel()
+        assertEquals(listOf("user", "assistant"), messagesOf(first).map { it.role }) // answered in its own session
+        assertEquals(listOf<VoiceReply>(VoiceReply.Reply("はい")), background)
+        assertFalse(vm.uiState.value.online) // the shown (new) conversation is not touched
+        assertFalse(vm.uiState.value.typing)
+        assertNull(vm.uiState.value.sessionId)
+        assertTrue(runBlocking { settings.pendingReplies() }.isEmpty())
+    }
+
+    @Test
+    fun switchingCharacterDuringTheWaitStillGetsTheReply() {
+        saveCharacters(miku, rin)
+        enableDelay(60_000)
+        val vm = newVm()
+        vm.send("hi")
+        awaitUntil { vm.uiState.value.waiting }
+        val first = vm.uiState.value.sessionId!!
+        vm.switchCharacter(rin.id)
+        settle()
+        assertFalse(vm.uiState.value.waiting)
+        scheduler.advanceTimeBy(60_001)
+        awaitUntil { turns.requests.size == 1 && !vm.uiState.value.working }
+        settle()
+        assertEquals(miku.id, turns.requests[0].characterId)
+        assertEquals(listOf("user", "assistant"), messagesOf(first).map { it.role })
+        assertEquals(rin.id, vm.uiState.value.character?.id)
+    }
+
+    @Test
+    fun restartKeepsTheRemainingWait() {
+        saveCharacters(miku)
+        val row = runBlocking { chats.startSession(miku.id, clock.instant()) }
+        runBlocking {
+            chats.append(row.id, "user", "前の話", null, clock.instant())
+            chats.append(row.id, "assistant", "うん", Emotion.NEUTRAL, clock.instant())
+            chats.append(row.id, "user", "まだ？", null, clock.instant())
+            settings.putPendingReply(uk.nordtek.characterchat.data.PendingReply(row.id, clock.millis() + 30_000))
+        }
+        val vm = newVm()
+        awaitUntil { vm.uiState.value.waiting }
+        assertEquals(0, turns.requests.size)
+        scheduler.advanceTimeBy(30_001)
+        awaitUntil { vm.idle() }
+        settle()
+        assertEquals(1, turns.requests.size)
+        assertEquals("まだ？", turns.requests[0].text)
+        assertEquals(2, turns.requests[0].history.size)
     }
 }

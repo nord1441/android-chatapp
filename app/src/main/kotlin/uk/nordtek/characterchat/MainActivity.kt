@@ -96,11 +96,20 @@ class MainActivity : ComponentActivity() {
             AppRoot(container, chatViewModel, voiceActive = voiceActive, onVoiceToggle = ::toggleVoiceByHand)
         }
         turnKeepAlive = TurnKeepAliveController(
-            lifecycleScope, chatViewModel.uiState.map { it.busy }, voiceViewModel.active, ServiceTurnKeepAlive(applicationContext),
+            lifecycleScope, chatViewModel.uiState.map { it.working }, voiceViewModel.active, ServiceTurnKeepAlive(applicationContext),
         )
         lifecycleScope.launch {
             chatViewModel.uiState.map { it.busy }.distinctUntilChanged().collect { busy ->
                 if (busy && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) askNotificationsOnce()
+            }
+        }
+        // A reply to a conversation that was left meanwhile: its screen is not shown, so it is announced like one out of sight.
+        lifecycleScope.launch {
+            chatViewModel.backgroundReplies.collect { reply ->
+                when (reply) {
+                    is VoiceReply.Reply -> if (reply.text.isNotBlank()) replyNotifier.replyArrived(reply.text)
+                    VoiceReply.Failed -> replyNotifier.replyFailed()
+                }
             }
         }
         // Not repeatOnLifecycle: a reply that lands while the app is out of sight is exactly the case to announce.
