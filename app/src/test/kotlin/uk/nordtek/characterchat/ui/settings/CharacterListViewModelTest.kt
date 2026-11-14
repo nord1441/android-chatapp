@@ -30,6 +30,16 @@ private class FakeListPort : CharacterListPort {
     var gate: CompletableDeferred<Unit>? = null
     var failDelete = false
     override suspend fun select(id: Long) { calls += "select:$id"; selected.value = id }
+    val imported = mutableListOf<android.net.Uri>()
+    var importResult = 50L
+    var importError: Exception? = null
+    var importGate: CompletableDeferred<Unit>? = null
+    override suspend fun importCard(source: android.net.Uri): Long {
+        importGate?.await()
+        importError?.let { throw it }
+        imported += source
+        return importResult
+    }
     override suspend fun delete(id: Long) {
         gate?.await()
         calls += "delete:$id"

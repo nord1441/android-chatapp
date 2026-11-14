@@ -19,6 +19,9 @@ interface CharacterListPort {
 
     /** Deletes the character and every file it imported. */
     suspend fun delete(id: Long)
+
+    /** Imports the picked card as a NEW character and returns its id. Throws `CardException`. */
+    suspend fun importCard(source: Uri): Long
 }
 
 interface CharacterEditorPort {
@@ -39,6 +42,9 @@ interface CharacterEditorPort {
 
     /** Deletes imported files that no stored character references any more. */
     suspend fun releaseAssets(paths: Collection<String>)
+
+    /** Writes [character] (with its model and motions) as a card to the picked document [dest]. Throws `CardException`. */
+    suspend fun exportCard(character: Character, dest: Uri)
 }
 
 interface BackgroundSettingsPort {

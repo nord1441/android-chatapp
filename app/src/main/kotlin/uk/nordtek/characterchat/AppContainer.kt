@@ -2,6 +2,13 @@ package uk.nordtek.characterchat
 
 import android.content.Context
 import android.net.Uri
+import uk.nordtek.characterchat.avatar.AvatarSnapshot
+import uk.nordtek.characterchat.card.CardDocuments
+import uk.nordtek.characterchat.card.CardExporter
+import uk.nordtek.characterchat.card.CardImporter
+import uk.nordtek.characterchat.card.CardService
+import uk.nordtek.characterchat.card.SnapshotCardPicture
+import java.io.IOException
 import android.util.Log
 import androidx.room.Room
 import kotlinx.coroutines.CancellationException
@@ -562,11 +569,32 @@ class AppContainer(
     suspend fun setBackgroundFromUri(uri: Uri) { backgroundManager.setFromUri(uri) }
     suspend fun resetBackground() { backgroundManager.reset() }
 
+    /** Character cards: export (offscreen picture + files) and import (as a new character). */
+    val cardService: CardService by lazy {
+        CardService(
+            exporter = CardExporter(appContext.filesDir),
+            importer = CardImporter(appContext.filesDir),
+            picture = SnapshotCardPicture(
+                capture = { model, c ->
+                    AvatarSnapshot().capture(model, c.idleVmds, c.transform.x, c.transform.y, c.transform.scale, c.transform.rotYDeg)
+                },
+                io = dispatchers.io,
+            ),
+            save = { characters.save(it) },
+            releaseAssets = { characterAssets.releaseAssets(it) },
+            awaitIdle = { characterAssets.awaitIdle() },
+            io = dispatchers.io,
+        )
+    }
+
+    private val cardDocuments: CardDocuments by lazy { CardDocuments(appContext.contentResolver, appContext.cacheDir, cardService, dispatchers.io) }
+
     fun characterListPort(): CharacterListPort = object : CharacterListPort {
         override val characters: Flow<List<Character>> get() = this@AppContainer.characters.observeAll()
         override val selectedId: Flow<Long?> get() = settings.selectedCharacterId
         override suspend fun select(id: Long) = selectCharacter(id)
         override suspend fun delete(id: Long) = deleteCharacter(id)
+        override suspend fun importCard(source: Uri): Long = cardDocuments.import(source)
     }
 
     fun characterEditorPort(): CharacterEditorPort = object : CharacterEditorPort {
@@ -578,6 +606,7 @@ class AppContainer(
             if (characterAssets.isInsideModels(pmxPath)) PmxMorphNames.readCached(File(pmxPath)) else emptyList()
         }
         override suspend fun releaseAssets(paths: Collection<String>) = characterAssets.releaseAssets(paths)
+        override suspend fun exportCard(character: Character, dest: Uri) = cardDocuments.export(character, dest)
     }
 
     fun backgroundSettingsPort(): BackgroundSettingsPort = object : BackgroundSettingsPort {

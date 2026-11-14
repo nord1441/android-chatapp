@@ -67,6 +67,9 @@ class CharacterAssets(
     private val modelsRoot get() = File(filesDir, "models")
     private val motionsRoot get() = File(filesDir, "motions")
 
+    /** Waits for a running start-up sweep (card imports create files and must not interleave with it). */
+    suspend fun awaitIdle() = gate.awaitIdle()
+
     /** Copies the picked PMX folder; returns the absolute path of its first .pmx. The destination name is a generated token. */
     suspend fun importModel(tree: FileNode): String = withContext(io) {
         gate.awaitIdle()

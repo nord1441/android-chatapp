@@ -58,6 +58,14 @@ internal class FakeEditorPort : CharacterEditorPort {
     }
     override suspend fun morphNames(pmxPath: String) = morphs
     override suspend fun releaseAssets(paths: Collection<String>) { released += paths }
+    val exported = mutableListOf<Pair<Character, Uri>>()
+    var exportError: Exception? = null
+    var exportGate: CompletableDeferred<Unit>? = null
+    override suspend fun exportCard(character: Character, dest: Uri) {
+        exportGate?.await()
+        exportError?.let { throw it }
+        exported += character to dest
+    }
 }
 
 internal object EmptyTree : FileNode {
