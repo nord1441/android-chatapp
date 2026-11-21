@@ -29,7 +29,7 @@ class BackupTranscriptTest {
 
     private val awkward = listOf(
         "```", "</toggle>", "\"quoted\" \\ back", "😀👨‍👩‍👧", "\n\n", "a".repeat(5000), "こんにちは、世界。",
-        "https://example.com/a?b=c&d=e", "<script>", "&amp; &#x41;", "cr\r\nlf ps  tab\t nul\u0000 del\u007f", "",
+        "https://example.com/a?b=c&d=e", "<script>", "&amp; &#x41;", "cr\r\nlf\u2028ps\u2029 tab\t nul\u0000 del\u007f", "",
     )
 
     @Test
@@ -185,7 +185,7 @@ class BackupTranscriptTest {
 
     @Test
     fun encode_neverWritesEmptyBlocks_andNoRawNewlinesInsideLines() {
-        val out = BackupTranscript.encode(listOf(line(0, "\n\r \n")))
+        val out = BackupTranscript.encode(listOf(line(0, "\n\r\u2028\n")))
         val inner = out.lines().drop(1).dropLast(1)
         assertTrue(inner.isNotEmpty() && inner.all { it.isNotBlank() })
         assertEquals("", BackupTranscript.encode(emptyList()))
@@ -221,5 +221,101 @@ class BackupTranscriptTest {
         }
         repeat(300) { BackupTranscript.decode(String(CharArray(rnd.nextInt(200)) { (rnd.nextInt(0x10000)).toChar() })) }
         repeat(100) { BackupTranscript.decode("```txt\n" + "{".repeat(rnd.nextInt(100000)) + "\n```") }
+    }
+
+    @Test
+    fun encode_boundsEmittedLineLength_afterEscaping() {
+        val texts = listOf("<".repeat(4000), "`".repeat(4000), "&>".repeat(2000), "\u0001\n".repeat(2000), "<`\u0000".repeat(1000))
+        for (t in texts) {
+            val out = BackupTranscript.encode(listOf(line(7, t, emotion = "joy", llm = "fugu")))
+            val lines = out.lines().filter { it.startsWith("{") }
+            assertTrue(lines.size > 1)
+            for (l in lines) assertTrue("len ${l.length}", l.length <= BackupTranscript.MAX_LINE_CHARS)
+            assertEquals(t, decodeOk(pageOf(out)).lines.single().text)
+        }
+        // maximal emotion / llm still fit
+        val out = BackupTranscript.encode(listOf(line(1, "<".repeat(3000), emotion = "e".repeat(64), llm = "l".repeat(256))))
+        assertTrue(out.lines().filter { it.startsWith("{") }.all { it.length <= BackupTranscript.MAX_LINE_CHARS })
+    }
+
+    @Test
+    fun decode_rejectsOverlongEmotionAndLlm() {
+        fun raw(emotion: String, llm: String) =
+            "{\"seq\":0,\"p\":0,\"n\":1,\"role\":\"user\",\"text\":\"t\",\"emotion\":\"$emotion\",\"at\":1,\"llm\":\"$llm\"}"
+        assertTrue(BackupTranscript.decode(pageOf(fence(raw("e".repeat(64), "l".repeat(256)))), Limits()) is Decoded.Ok)
+        assertEquals(Reject.TOO_LARGE, rejected(pageOf(fence(raw("e".repeat(65), "l")))))
+        assertEquals(Reject.TOO_LARGE, rejected(pageOf(fence(raw("e", "l".repeat(257))))))
+    }
+
+    @Test
+    fun decode_countsEmotionAndLlmInTotal() {
+        val page = pageOf(fence(
+            "{\"seq\":0,\"p\":0,\"n\":1,\"role\":\"user\",\"text\":\"t\",\"emotion\":\"${"e".repeat(60)}\",\"at\":1,\"llm\":null}",
+        ))
+        assertEquals(Reject.TOO_LARGE, rejected(page, Limits(maxTotalChars = 60)))
+        assertTrue(BackupTranscript.decode(page, Limits(maxTotalChars = 61)) is Decoded.Ok)
+    }
+
+    @Test
+    fun encode_rejectsOverlongEmotionAndLlm() {
+        assertThrowsIae { BackupTranscript.encode(listOf(line(0, "a", emotion = "e".repeat(65)))) }
+        assertThrowsIae { BackupTranscript.encode(listOf(line(0, "a", llm = "l".repeat(257)))) }
+    }
+
+    @Test
+    fun decode_unknownVersion_winsOverShapeChecks() {
+        assertEquals(Reject.UNKNOWN_VERSION, rejected(fence("{\"v\":2,\"other\":[1,2]}")))
+        assertEquals(Reject.UNKNOWN_VERSION, rejected(fence("{\"v\":2}")))
+        assertEquals(Reject.UNKNOWN_VERSION, rejected(fence("{\"v\":99999999999999999999,\"sync\":\"s\"}")))
+        assertEquals(Reject.UNKNOWN_VERSION, rejected(fence("{\"v\":3,\"sync\":\"s\"}", "extra second line")))
+        assertEquals(Reject.CORRUPT, rejected(fence("{\"v\":0,\"sync\":\"s\"}")))
+        assertEquals(Reject.CORRUPT, rejected(fence("{\"v\":-5,\"sync\":\"s\"}")))
+        assertEquals(Reject.CORRUPT, rejected(fence("{\"v\":\"2\",\"sync\":\"s\"}")))
+    }
+
+    @Test
+    fun decode_ignoresTrailingSectionAfterContent_realFixture() {
+        val fixture = javaClass.classLoader!!.getResourceAsStream("notion-backup/fetch-page-codeblock.json")!!.readBytes().decodeToString()
+        val fetched = Json.parseToJsonElement(fixture).jsonObject["text"]!!.jsonPrimitive.content
+        val prefix = fetched.substring(0, fetched.indexOf("<content>") + "<content>".length)
+        val suffix = fetched.substring(fetched.indexOf("</content>"))
+        assertTrue(suffix.contains("parent-data-source-schema"))
+        val body = "\n" + BackupTranscript.header("s") + "\n\n" + BackupTranscript.encode(listOf(line(0, "a"))) + "\n"
+        assertEquals(listOf("a"), decodeOk(prefix + body + suffix).lines.map { it.text })
+        // a hostile schema section with an unterminated fence / garbage block must not matter
+        val hostile = "$suffix\n```sql\nnot json\n"
+        assertEquals(listOf("a"), decodeOk(prefix + body + hostile).lines.map { it.text })
+    }
+
+    @Test
+    fun encode_rejectsLinesThatDecodeWouldReject() {
+        assertThrowsIae { BackupTranscript.encode(listOf(line(0, "a", role = "system"))) }
+        assertThrowsIae { BackupTranscript.encode(listOf(line(-1, "a"))) }
+        assertThrowsIae { BackupTranscript.encode(listOf(line(0, "a".repeat(Limits().maxMessageChars + 1)))) }
+        assertTrue(BackupTranscript.encode(listOf(line(0, "a".repeat(Limits().maxMessageChars)))).isNotEmpty())
+    }
+
+    @Test
+    fun unpairedSurrogates_roundTrip() {
+        val t = "a\uD800b\uDC00c\uD83D"
+        val out = BackupTranscript.encode(listOf(line(0, t)))
+        assertTrue(out.contains("\\ud800"))
+        assertEquals(t, decodeOk(pageOf(out)).lines.single().text)
+    }
+
+    @Test
+    fun decode_rejectsJoinedMessageOverLimit_whenEveryPartFits() {
+        val page = pageOf(BackupTranscript.encode(listOf(line(0, "a".repeat(3000)))))
+        assertEquals(Reject.TOO_LARGE, rejected(page, Limits(maxMessageChars = 2000)))
+        assertTrue(BackupTranscript.decode(page, Limits(maxMessageChars = 3000)) is Decoded.Ok)
+    }
+
+    private fun assertThrowsIae(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: IllegalArgumentException) {
+            return
+        }
+        throw AssertionError("expected IllegalArgumentException")
     }
 }

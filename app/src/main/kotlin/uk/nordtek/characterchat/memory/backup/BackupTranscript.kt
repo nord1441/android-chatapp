@@ -13,7 +13,8 @@ import kotlinx.serialization.json.JsonPrimitive
  * `{"seq":0,"p":0,"n":1,"role":"user","text":"...","emotion":null,"at":123,"llm":null}`.
  * Backtick, `<`, `>`, `&` and every control char (incl. CR, LF, U+2028/9) are written as `\uXXXX`, so a line
  * never holds a raw newline or backtick and a fixed 3-backtick fence can never be closed by the content.
- * Text over [PART_CHARS] is split into parts (`p` of `n`). [header] is the first block (version + syncId);
+ * Text is split into parts (`p` of `n`) so that every emitted JSON line, measured AFTER escaping and including
+ * emotion / llm, is at most [MAX_LINE_CHARS] characters. [header] is the first block (version + syncId);
  * every append is a separate block, and [decode] reads every code block in order, ignoring all other text.
  *
  * The page is UNTRUSTED (it can be edited in Notion): [decode] never throws and returns [Decoded.Rejected]
@@ -22,8 +23,14 @@ import kotlinx.serialization.json.JsonPrimitive
 object BackupTranscript {
     const val VERSION = 1
 
-    /** Max characters of message text per JSON line (conservative; Notion showed no cap up to 5000). */
-    private const val PART_CHARS = 1500
+    /** Max length of one emitted JSON line, escapes included (conservative; Notion showed no cap up to 5000). */
+    const val MAX_LINE_CHARS = 1500
+    const val MAX_EMOTION_CHARS = 64
+    const val MAX_LLM_CHARS = 256
+
+    /** Smallest escaped text budget a line must leave; guards pathological emotion / llm that eat the line. */
+    private const val MIN_TEXT_BUDGET = 100
+    private const val PART_CHARS = MAX_LINE_CHARS
     private const val LANG = "txt"
     private const val SEQ_FACTOR = 4
 
@@ -47,12 +54,21 @@ object BackupTranscript {
     /** Body to append: one code block holding one JSON line per message part; "" for no lines. */
     fun encode(lines: List<Line>): String {
         val out = ArrayList<String>()
+        val limits = Limits()
         for (l in lines) {
-            val parts = split(l.text)
-            parts.forEachIndexed { p, t ->
-                out += "{\"seq\":${l.seq},\"p\":$p,\"n\":${parts.size},\"role\":${quote(l.role)},\"text\":${quote(t)}," +
+            require(l.role in roles) { "role must be user or assistant" }
+            require(l.seq >= 0) { "seq must not be negative" }
+            require(l.text.length <= limits.maxMessageChars) { "text too long" }
+            require((l.emotion?.length ?: 0) <= MAX_EMOTION_CHARS) { "emotion too long" }
+            require((l.llmLabel?.length ?: 0) <= MAX_LLM_CHARS) { "llm label too long" }
+            fun format(p: String, n: String, text: String) =
+                "{\"seq\":${l.seq},\"p\":$p,\"n\":$n,\"role\":${quote(l.role)},\"text\":$text," +
                     "\"emotion\":${quoteOrNull(l.emotion)},\"at\":${l.createdAt},\"llm\":${quoteOrNull(l.llmLabel)}}"
-            }
+            // worst-case digits for p / n so the budget holds for any part count
+            val budget = MAX_LINE_CHARS - format("2147483647", "2147483647", "\"\"").length
+            require(budget >= MIN_TEXT_BUDGET) { "emotion / llm label leave no room in the line" }
+            val parts = split(l.text, budget)
+            parts.forEachIndexed { p, t -> out += format(p.toString(), parts.size.toString(), quote(t)) }
         }
         return if (out.isEmpty()) "" else block(out)
     }
@@ -82,12 +98,17 @@ object BackupTranscript {
         if (blocks.isEmpty()) reject(Reject.CORRUPT)
 
         val headerLines = blocks[0]
-        if (headerLines.size != 1) reject(Reject.CORRUPT)
+        if (headerLines.isEmpty()) reject(Reject.CORRUPT)
         val h = parseObject(headerLines[0])
-        val version = h.int("v")
+        // version first: a future header may have any other shape
+        val v = h.primitive("v")?.takeIf { !it.isString }?.content ?: reject(Reject.CORRUPT)
+        if (!VERSION_DIGITS.matches(v)) reject(Reject.CORRUPT)
+        if (v.startsWith('-')) reject(Reject.CORRUPT)
+        val digits = v.trimStart('0')
+        if (digits.length > 1 || (digits.length == 1 && digits[0].digitToInt() > VERSION)) reject(Reject.UNKNOWN_VERSION)
+        if (digits.isEmpty()) reject(Reject.CORRUPT)
+        if (headerLines.size != 1) reject(Reject.CORRUPT)
         val sync = h.string("sync") ?: reject(Reject.CORRUPT)
-        if (version > VERSION) reject(Reject.UNKNOWN_VERSION)
-        if (version < 1) reject(Reject.CORRUPT)
 
         val maxLines = 2L * (limits.maxMessages.toLong() + limits.maxTotalChars / PART_CHARS + 1)
         var lineCount = 0L
@@ -111,6 +132,7 @@ object BackupTranscript {
             if (n < 1 || p < 0 || p >= n) reject(Reject.CORRUPT)
             if (n > maxOf(limits.maxMessageChars, 1)) reject(Reject.TOO_LARGE)
             if (text.length > limits.maxMessageChars) reject(Reject.TOO_LARGE)
+            if ((emotion?.length ?: 0) > MAX_EMOTION_CHARS || (llm?.length ?: 0) > MAX_LLM_CHARS) reject(Reject.TOO_LARGE)
             if (seq in done) continue // retry wrote this message again: first complete copy wins
 
             val g = pending.getOrPut(seq) { Group(n, role, emotion, at, llm) }
@@ -120,7 +142,7 @@ object BackupTranscript {
                 val sb = StringBuilder()
                 for (i in 0 until n) sb.append(g.parts.getValue(i))
                 if (sb.length > limits.maxMessageChars) reject(Reject.TOO_LARGE)
-                total += sb.length
+                total += sb.length + (emotion?.length ?: 0) + (llm?.length ?: 0)
                 if (total > limits.maxTotalChars) reject(Reject.TOO_LARGE)
                 pending.remove(seq)
                 done[seq] = Line(seq, role, sb.toString(), emotion, at, llm)
@@ -134,7 +156,10 @@ object BackupTranscript {
     /** Bodies (non-blank lines) of every fenced code block after `<content>` (or of the whole text). */
     private fun codeBlocks(page: String): List<List<String>> {
         val start = page.lastIndexOf("<content>")
-        val text = if (start >= 0) page.substring(start + "<content>".length) else page
+        var text = if (start >= 0) page.substring(start + "<content>".length) else page
+        // our own content never holds '<', so the first closing marker ends the body; what follows is untrusted
+        // Notion output (e.g. the schema section) that must not be scanned for fences
+        if (start >= 0) text = text.substringBefore("</content>")
         val blocks = ArrayList<List<String>>()
         var current: ArrayList<String>? = null
         var fenceLen = 0
@@ -159,6 +184,7 @@ object BackupTranscript {
         return blocks
     }
 
+    private val VERSION_DIGITS = Regex("-?[0-9]+")
     private val OPEN_FENCE = Regex(" {0,3}(`{3,})[^`]*")
     private val CLOSE_FENCE = Regex(" {0,3}(`{3,})[ \t]*")
 
@@ -183,32 +209,56 @@ object BackupTranscript {
 
     private fun block(bodyLines: List<String>): String = "```$LANG\n${bodyLines.joinToString("\n")}\n```"
 
-    /** Splits [text] into parts of at most [PART_CHARS] chars without cutting a surrogate pair; "" is one empty part. */
-    private fun split(text: String): List<String> {
-        if (text.length <= PART_CHARS) return listOf(text)
+    /**
+     * Splits [text] into parts whose ESCAPED length is at most [budget]; never cuts a surrogate pair.
+     * "" is one empty part.
+     */
+    private fun split(text: String, budget: Int): List<String> {
+        if (text.isEmpty()) return listOf("")
         val parts = ArrayList<String>()
+        var start = 0
+        var size = 0
         var i = 0
         while (i < text.length) {
-            var end = minOf(i + PART_CHARS, text.length)
-            if (end < text.length && text[end - 1].isHighSurrogate()) end--
-            parts += text.substring(i, end)
-            i = end
+            val pair = text[i].isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate()
+            val unit = if (pair) 2 else 1
+            val w = if (pair) 2 else escapedWidth(text[i])
+            if (size + w > budget) {
+                parts += text.substring(start, i)
+                start = i
+                size = 0
+            }
+            size += w
+            i += unit
         }
+        parts += text.substring(start)
         return parts
     }
+
+    private fun needsEscape(c: Char) =
+        c < ' ' || c == '\u007f' || c == '\u2028' || c == '\u2029' || c == '`' || c == '<' || c == '>' || c == '&' || c.isSurrogate()
+
+    private fun escapedWidth(c: Char) = if (c == '"' || c == '\\') 2 else if (needsEscape(c)) 6 else 1
 
     private fun quoteOrNull(s: String?): String = if (s == null) "null" else quote(s)
 
     private fun quote(s: String): String {
         val sb = StringBuilder(s.length + 2).append('"')
-        for (c in s) {
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) {
+                sb.append(c).append(s[i + 1])
+                i += 2
+                continue
+            }
             when {
                 c == '"' -> sb.append("\\\"")
                 c == '\\' -> sb.append("\\\\")
-                c < ' ' || c == '\u007f' || c == ' ' || c == ' ' || c == '`' || c == '<' || c == '>' || c == '&' ->
-                    sb.append("\\u").append(String.format("%04x", c.code))
+                needsEscape(c) -> sb.append("\\u").append(String.format("%04x", c.code))
                 else -> sb.append(c)
             }
+            i++
         }
         return sb.append('"').toString()
     }
