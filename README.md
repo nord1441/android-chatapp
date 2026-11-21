@@ -1,6 +1,6 @@
 # CharacterChat（MMDキャラクターとおしゃべり）
 
-**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1 is a release candidate: automated tests pass, but device checks are still pending (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
+**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. Optionally (off by default), the full text of your conversations can also be backed up to a separate Notion database you choose and restored on another device as a new conversation; this backup is stored as plain text in Notion, the AI cannot read it, and photos and character assets are not included. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1 is a release candidate: automated tests pass, but device checks are still pending (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
 
 ---
 
@@ -18,6 +18,7 @@
 - LLM: OpenAI互換 / Anthropic / Gemini / Sakana。会話中にも切り替え可能
 - 背景: 画像・動画・標準グラデーション
 - 記憶（任意）: Notion の専用DBに1セッション1ページで要約を追記。AIが過去の記録を検索して使える
+- 会話のバックアップと復元（任意・初期オフ）: 会話の全文を、記憶とは別の Notion のバックアップ用データベースに1セッション1ページで保存し、別の端末で「バックアップから復元」で新しい会話として取り込める。AIはこのデータベースを読めない
 - MCP: Notion 以外の MCP サーバーも追加でき、ツールごとにオン/オフできる
 - オンボーディング: キャラ取り込み → LLMキー → Notion（任意）の順に案内
 
@@ -27,7 +28,8 @@
 - **LLMプロバイダーに送られるもの**: 会話の内容（性格設定、履歴、あなたの発言、ツール結果）が、あなたが選んだプロバイダー（OpenAI / Anthropic / Google / Sakana など）に送信されます。各社のプライバシーポリシーに従って扱われます。
 - **Notion に送られるもの**（接続した場合のみ）: 会話の**要約**と、セッションのタイトル・日時・キャラ名・LLM名が、あなたが指定した専用データベースに書き込まれます。AIが検索・閲覧するときは、専用DBの内容がLLMプロバイダーにも渡ります。
 - **APIキーとトークン**: Android Keystore の鍵で暗号化して端末内に保存します。ログには出しません。端末のバックアップ（クラウド/端末間転送）の対象外です（`allowBackup=false`）。
-- 会話履歴・キャラクター・背景は端末内（アプリ専用領域）にのみ保存されます。
+- **会話の保存先**: 会話履歴・キャラクター・背景は端末内（アプリ専用領域）に保存されます。加えて、設定で「会話のバックアップ」をオンにした場合（任意・初期オフ）のみ、会話の**全文**があなたの Notion のバックアップ用データベースにも保存されます。
+- **バックアップで Notion に送られるもの**（オンにした場合のみ）: 発言の全文（あなたとキャラクターの発言、時刻、役割）、セッションのタイトル・日時・キャラ名・LLM名。Notion には**平文**で置かれます（アプリ側で暗号化はしません）。**AI（LLM）はこのバックアップ用データベースを読めません**し、バックアップの内容がLLMプロバイダーに渡ることもありません。**写真は同期されず**（「写真」という印の文字だけ）、キャラクターのモデル・モーション・背景も含まれません（キャラクターカードを使ってください）。
 - 分析・広告・クラッシュ送信のSDKは含みません。
 
 ## ビルド方法
@@ -74,7 +76,11 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
    1. 「Notionに接続」でブラウザ（Custom Tab）が開くので、許可してアプリに戻ります。
    2. Notion側で**記録専用のデータベース**を作り（既存の大事なDBは使わないでください）、接続に共有します。そのDBのURLまたはIDを貼り付けて保存します。アプリが必要な列（日時・キャラ・LLM）を追加します。
    3. **AIにできること**: 専用DBの中だけ検索・閲覧・ページ作成・ページ更新（下記）。それ以外は何もできません。
-4. 設定の「はじめに（ガイド）」から、いつでも同じ手順を見直せます。
+4. **会話をバックアップ・復元する（任意）**: 設定 → Notion → 「会話のバックアップ」。
+   - Notion側で、記憶用とは**別の**データベースを作って接続に共有し、そのURLまたはIDを「バックアップ用データベース」に貼って保存します（アプリが必要な6つの列を追加します）。
+   - スイッチをオンにすると、会話の全文がNotionに保存される旨の確認が出ます。「過去の会話もバックアップする」を選ぶと、端末内の既存の会話すべてを順に保存します。選ばない場合は、オンにした後に**始まった**会話だけが対象です（古い会話にあとから続きを送っても、バックアップされません）。
+   - 別の端末（またはアプリのデータを消した後）では、同じ Notion に接続し、同じバックアップ用データベースを設定して「バックアップから復元」を開き、会話を選んで取り込みます。キャラクターを選びます（同じ名前のキャラクターがちょうど1体あれば自動で選ばれます）。取り込んだ会話は、会話履歴の画面から開きます。
+5. 設定の「はじめに（ガイド）」から、いつでも同じ手順を見直せます。
 
 ## Notion の安全モデル（やさしい説明）
 
@@ -85,10 +91,27 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 - 要約の**文章は、選択中のLLMがSummarizer経由で生成**します（会話内容はこの時点でもそのLLMプロバイダーに送られます）。**書き込み自体**はアプリが直接行い、チャットLLMのツール呼び出しを経由しません（同じ範囲チェックを通ります）。通信できないときは端末内のキューに溜まり、後で自動再送されます。
 - 記録は設定でいつでも解除できます（Notion側のページは消えません）。
 
+### 会話のバックアップ用データベースの扱い
+
+- バックアップ用データベースは、記憶用とは**別のデータベース**です。記憶用と同じIDは、どちらの設定画面でも保存できません（同じIDを拒否します）。
+- バックアップ用データベースは**AIの範囲の外**です。AIの範囲チェック（記憶用DBだけを許可）はバックアップ用DBを拒否し、AIにはバックアップ関連のツールも見せません。AIはバックアップを検索も閲覧もできません。
+- バックアップはアプリ自身が書き込みます。使うNotionのツールは固定で、`notion-create-pages` / `notion-update-page` / `notion-fetch` / `notion-query-data-sources`（一覧、閲覧モード）/ `notion-update-data-source`（列を6つ追加）だけです。`notion-search` は使いません。書き込み・閲覧の前にアプリ側で対象がバックアップ用DBの中であることを確認し、確認できなければ実行しません。
+- 復元は、改ざんや破損のあるページを丸ごと取り込まない（途中までのセッションを残さない）作りです。
+
 ## 既知の制限（0.1）
 
 - **キャラクターカードは「ファイルとして」渡してください**: SNSやチャットアプリが画像を再圧縮すると、画像の末尾に付けたデータが失われ、取り込み時に「キャラクターカードではありません」と出ます。カードに入るモデル・モーションの利用規約の確認は、書き出す人の責任です。
 
+- **会話のバックアップ・復元の制限**:
+  - Notion には平文で保存されます。Notion側の共有設定・アクセス権の管理はあなたの責任です。
+  - 復元は一方向で、**新しい会話**として取り込みます（新しい会話ID、開始時刻は取り込んだ時刻、発言ごとの元の時刻は保持）。2台の端末のリアルタイム同期や、元の会話への合流はしません。取り込んだ会話は次の同期で新しいページとして全文がバックアップされ、元のページは変更されません。
+  - 写真は同期されず、印の文字だけが残ります。キャラクターのモデル・モーション・背景は含まれません（キャラクターカードを使ってください）。
+  - 「過去の会話もバックアップする」をオフにしてオンにした場合、オンにする前に始まった会話は、あとから続けてもバックアップされません。
+  - バックアップ用データベースを変更しても、すでに全文の同期が済んでいる会話は、新しい発言があるまで新しいデータベースにはコピーされません。
+  - 長時間の通信不能で、会話が「失敗」になることがあります。その場合は設定の再試行を押すまで再送されません。バックアップ先ページをNotionで消した場合も「失敗」と表示するだけで、ページは再作成しません。
+  - 重複（at-least-once の再送）は、復元時に発言の通し番号で取り除きます。
+  - Notion本文での改行コード（CRLF）の挙動は未検証ですが、アプリは生のCR/LFを書き込みません。
+  - `notion-query-data-sources` などバックアップで使うツールは、2026-11-21 に Notion MCP のツールで確認しましたが、アプリ自身の `mcp.notion.com` OAuth 接続を使った実機での確認はまだです。
 - Sakana のツール呼び出し（記憶の検索）は `sakana-namazu` と `fugu` の両方で実機確認済みです。
 - **Notion の応答形式（notion-fetch / create-pages / search）は実際のNotionでの検証が未実施**です。形式が想定と違うと、安全側に倒れて記録や閲覧が拒否されます。出荷前の最優先確認項目です。
 - **本文中の通常のリンクは情報漏えい経路になり得ます**: 要約にはリンクが書けるため、悪意ある内容でLLMが外部URLを含むリンクを書く可能性が理論上あります。画像・埋め込み・メンションなどの自動取得されるものは拒否しています。
