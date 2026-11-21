@@ -3,6 +3,9 @@ package uk.nordtek.characterchat.memory
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.mcp.ToolHost
+import uk.nordtek.characterchat.memory.backup.BackupWriter
+import uk.nordtek.characterchat.memory.backup.McpBackupWriter
+import uk.nordtek.characterchat.memory.backup.MemoryInfoStore
 import java.time.Clock
 import java.time.ZoneId
 
@@ -25,6 +28,8 @@ open class NotionAccess(
     infoStore: DatabaseInfoStore,
     clock: Clock,
     zone: ZoneId = ZoneId.systemDefault(),
+    /** The CURRENT backup database (null = none); read on every backup call. */
+    private val backupDatabaseId: () -> String? = { null },
 ) {
     val parentResolver: FetchParentResolver = FetchParentResolver(rawHub, "${serverId}__")
     val infoProvider: NotionDatabaseInfoProvider =
@@ -44,6 +49,15 @@ open class NotionAccess(
         llmToolHost, rawHub, serverId, infoProvider, clock, zone = zone,
         currentDatabaseId = databaseId, pageDatabaseOf = { chats.notionDatabaseOf(it) },
     )
+
+    /** Backup writes use the raw hub on purpose (no LLM policy); McpBackupWriter enforces its own scope. */
+    val backupWriter: BackupWriter by lazy {
+        McpBackupWriter(
+            rawHub, serverId, parentResolver,
+            NotionDatabaseInfoProvider(rawHub, serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = backupDatabaseId),
+            backupDatabaseId = backupDatabaseId, memoryDatabaseId = databaseId, zone = zone,
+        )
+    }
 
     /**
      * Fast path for pages the app created: known only when recorded as created in the CURRENT database (read once
