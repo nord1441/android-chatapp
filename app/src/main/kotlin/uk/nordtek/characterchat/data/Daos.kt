@@ -140,6 +140,67 @@ interface ChatDao {
         return sid
     }
 
+    @Query("SELECT * FROM sessions WHERE syncId = :syncId AND deletedLocally = 0 LIMIT 1")
+    suspend fun getLiveSessionBySyncId(syncId: String): SessionEntity?
+
+    @Upsert
+    suspend fun upsertBackupState(e: BackupStateEntity)
+
+    @Query("SELECT * FROM backup_state WHERE sessionId = :sessionId")
+    suspend fun backupStateOf(sessionId: Long): BackupStateEntity?
+
+    @Query("DELETE FROM messages WHERE sessionId = :id AND seq >= :fromSeq")
+    suspend fun deleteMessagesFrom(id: Long, fromSeq: Int)
+
+    /** lastActivityAt only moves forward. */
+    @Query("UPDATE sessions SET lastActivityAt = MAX(lastActivityAt, :at) WHERE id = :id AND deletedLocally = 0")
+    suspend fun bumpActivity(id: Long, at: Long)
+
+    /** A session taken over from a backup page: its messages (seq 0..) and its backup_state, all or nothing. */
+    @Transaction
+    suspend fun insertSynced(session: SessionEntity, messages: List<MessageEntity>, state: BackupStateEntity): Long {
+        val sid = insertSession(session.copy(id = 0))
+        for ((i, m) in messages.withIndex()) insertMessage(m.copy(id = 0, sessionId = sid, seq = i))
+        upsertBackupState(state.copy(sessionId = sid))
+        return sid
+    }
+
+    /**
+     * Appends messages pulled from the page, but only while the session still holds exactly [expectedCount] messages
+     * (nothing was added meanwhile); writtenSeq follows, so they are never written back.
+     */
+    @Transaction
+    suspend fun appendPulled(sessionId: Long, expectedCount: Int, messages: List<MessageEntity>, knownUpdated: Long): Boolean {
+        if (getLiveSession(sessionId) == null) return false
+        val st = backupStateOf(sessionId) ?: return false
+        if (nextSeq(sessionId) != expectedCount) return false
+        for ((i, m) in messages.withIndex()) insertMessage(m.copy(id = 0, sessionId = sessionId, seq = expectedCount + i))
+        messages.maxOfOrNull { it.createdAt }?.let { bumpActivity(sessionId, it) }
+        upsertBackupState(st.copy(writtenSeq = maxOf(st.writtenSeq, expectedCount + messages.size - 1), knownUpdated = knownUpdated))
+        return true
+    }
+
+    /**
+     * The only operation that rewrites history: [branch] (new session, no backup_state) takes the whole local history,
+     * the original drops its messages from [divergeAt] on and takes [pageTail] instead. False (nothing changed) when
+     * the session is gone or no longer holds exactly [expectedCount] messages.
+     */
+    @Transaction
+    suspend fun diverge(
+        sessionId: Long, divergeAt: Int, expectedCount: Int, branch: SessionEntity,
+        branchMessages: List<Pair<MessageEntity, List<AttachmentEntity>>>, pageTail: List<MessageEntity>, knownUpdated: Long,
+    ): Long? {
+        if (getLiveSession(sessionId) == null) return null
+        val st = backupStateOf(sessionId) ?: return null
+        if (nextSeq(sessionId) != expectedCount) return null
+        val branchId = insertBranch(branch, branchMessages)
+        deleteMessagesFrom(sessionId, divergeAt)
+        for ((i, m) in pageTail.withIndex()) insertMessage(m.copy(id = 0, sessionId = sessionId, seq = divergeAt + i))
+        pageTail.maxOfOrNull { it.createdAt }?.let { bumpActivity(sessionId, it) }
+        upsertBackupState(st.copy(writtenSeq = divergeAt + pageTail.size - 1, knownUpdated = knownUpdated))
+        return branchId
+    }
+
     @Transaction
     suspend fun softDelete(id: Long) {
         markDeleted(id)

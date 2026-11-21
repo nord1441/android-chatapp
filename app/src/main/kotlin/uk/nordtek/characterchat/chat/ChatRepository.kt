@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.data.AttachmentEntity
+import uk.nordtek.characterchat.data.BackupStateEntity
 import uk.nordtek.characterchat.data.ChatDao
 import uk.nordtek.characterchat.data.MessageWithAttachments
 import uk.nordtek.characterchat.data.MessageEntity
@@ -195,6 +196,84 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
         return e.copy(id = id).toRow()
     }
 
+    /** The live (not deleted) session carrying [syncId] as its own id; a restored copy's [SessionRow.restoredFromSyncId] does not count. */
+    suspend fun liveSessionBySyncId(syncId: String): SessionRow? = dao.getLiveSessionBySyncId(syncId)?.toRow()
+
+    /**
+     * Takes a conversation over from its backup page under the SAME [syncId] (unlike [importRestored]), with
+     * [messages] numbered from seq 0, and records the page in backup_state with writtenSeq = the last seq so that
+     * nothing is written back. One transaction; photos are never attached. [IllegalArgumentException] for a role
+     * other than user / assistant (nothing is stored).
+     */
+    suspend fun importSynced(
+        characterId: Long, title: String, syncId: String, startedAt: Instant, messages: List<RestoredMessage>,
+        pageId: String, databaseId: String, knownUpdated: Long,
+    ): SessionRow {
+        require(messages.all { it.role == "user" || it.role == "assistant" }) { "role must be user|assistant" }
+        val last = messages.maxOfOrNull { it.createdAt } ?: startedAt
+        val e = SessionEntity(
+            characterId = characterId, startedAt = startedAt.toEpochMilli(), lastActivityAt = last.toEpochMilli(),
+            notionPageId = null, title = title, syncId = syncId,
+        )
+        val state = BackupStateEntity(sessionId = 0, pageId = pageId, databaseId = databaseId, writtenSeq = messages.size - 1, knownUpdated = knownUpdated)
+        val id = withContext(NonCancellable) { dao.insertSynced(e, messages.map { it.toEntity() }, state) }
+        return e.copy(id = id).toRow()
+    }
+
+    /**
+     * Appends [messages] (the page is ahead) after the [expectedCount] messages the caller saw, and moves writtenSeq
+     * with them. False, changing nothing, when the session is gone or its message count is no longer [expectedCount].
+     */
+    suspend fun appendPulled(sessionId: Long, expectedCount: Int, messages: List<RestoredMessage>, knownUpdated: Long): Boolean {
+        require(messages.all { it.role == "user" || it.role == "assistant" }) { "role must be user|assistant" }
+        return withContext(NonCancellable) { dao.appendPulled(sessionId, expectedCount, messages.map { it.toEntity() }, knownUpdated) }
+    }
+
+    /**
+     * A device that wrote second finds the page already holds other messages from [divergeAt] on. This device's whole
+     * history becomes a new branch session (photos copied to new files, new syncId, no page yet: the next sync writes
+     * it in full), and the original session follows the page: its messages from [divergeAt] are replaced by [pageTail]
+     * (page messages from seq [divergeAt], contiguous). This is the ONLY place where history is not append-only.
+     * Null, changing nothing, when the session is gone or no longer holds exactly [expectedCount] messages.
+     */
+    suspend fun divergeToBranch(
+        sessionId: Long, divergeAt: Int, expectedCount: Int, pageTail: List<RestoredMessage>, knownUpdated: Long, now: Instant,
+    ): SessionRow? {
+        require(pageTail.all { it.role == "user" || it.role == "assistant" }) { "role must be user|assistant" }
+        val source = dao.getLiveSession(sessionId) ?: return null
+        val msgs = dao.getMessages(sessionId).sortedBy { it.message.seq }
+        if (msgs.size != expectedCount || divergeAt !in 0..msgs.size) return null
+        val tailPaths = msgs.filter { it.message.seq >= divergeAt }.flatMap { it.attachments }.map { it.path }
+        val copied = mutableListOf<String>()
+        var committed = false
+        try {
+            val rows = msgs.map { m ->
+                val atts = m.attachments.sortedBy { it.ordinal }.mapNotNull { a ->
+                    val name = runCatching { files.copy(a.path) }.getOrNull() ?: return@mapNotNull null
+                    copied += name
+                    a.copy(path = name)
+                }.mapIndexed { i, a -> a.copy(ordinal = i) }
+                val msg = if (m.attachments.isNotEmpty() && atts.isEmpty()) {
+                    m.message.copy(text = PhotoText.placeholder(m.attachments.size, m.message.text))
+                } else m.message
+                msg to atts
+            }
+            val branch = SessionEntity(
+                characterId = source.characterId, startedAt = now.toEpochMilli(), lastActivityAt = now.toEpochMilli(),
+                notionPageId = null, title = source.title, branchedFromSessionId = sessionId,
+            )
+            val id = withContext(NonCancellable) {
+                dao.diverge(sessionId, divergeAt, expectedCount, branch, rows, pageTail.map { it.toEntity() }, knownUpdated)
+                    ?.also { committed = true }
+            } ?: return null
+            // the removed tail's own photo files go only now that the rows are gone; the branch holds copies
+            withContext(NonCancellable) { tailPaths.forEach { runCatching { files.delete(it) } } }
+            return branch.copy(id = id).toRow()
+        } finally {
+            if (!committed) copied.forEach { runCatching { files.delete(it) } }
+        }
+    }
+
     /** Duplicates the photos of [messageId] into new files for an edit draft; empty when there are none or files are gone. */
     suspend fun copyAttachmentsForDraft(messageId: Long): List<NewAttachment> {
         val atts = dao.attachmentsOfMessage(messageId).sortedBy { it.ordinal }
@@ -271,6 +350,9 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
         return out
     }
 }
+
+private fun RestoredMessage.toEntity() =
+    MessageEntity(sessionId = 0, role = role, text = text, emotion = emotion?.tag, createdAt = createdAt.toEpochMilli(), llmLabel = llmLabel)
 
 private fun SessionEntity.toRow() = SessionRow(
     id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title, syncId, restoredFromSyncId, branchedFromSessionId,
