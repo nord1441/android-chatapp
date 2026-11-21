@@ -87,6 +87,22 @@ class BackupSettingsViewModel(
                 setStatus(BackupDbStatus.NONE)
                 return@launch
             }
+            // C1: also never a database that shares a data source with the memory database (fail closed: unknown = not saved)
+            if (memory != null) {
+                val shares = try {
+                    port.sharesDataWithMemory(id, memory)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    setStatus(BackupDbStatus.TRANSIENT)
+                    return@launch
+                }
+                if (shares) {
+                    _state.update { it.copy(sameAsMemoryDb = true) }
+                    setStatus(BackupDbStatus.NONE)
+                    return@launch
+                }
+            }
             try {
                 port.setDatabaseId(id)
             } catch (e: CancellationException) {

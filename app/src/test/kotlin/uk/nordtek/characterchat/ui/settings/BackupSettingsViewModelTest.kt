@@ -44,6 +44,14 @@ private class FakeBackupPort : BackupSettingsPort {
     }
     override suspend fun setEnabled(on: Boolean, includePast: Boolean) { log += "enabled:$on:$includePast"; enabledFlow.value = on }
     override suspend fun retryFailed(): Int { log += "retry"; return retryResult }
+
+    /** (backup, memory) pairs that share a database / data-source id (C1); [overlapError] makes the check fail. */
+    val overlapping = mutableSetOf<Pair<String, String>>()
+    var overlapError: Exception? = null
+    override suspend fun sharesDataWithMemory(databaseId: String, memoryDatabaseId: String): Boolean {
+        overlapError?.let { throw it }
+        return (databaseId to memoryDatabaseId) in overlapping
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -80,6 +88,32 @@ class BackupSettingsViewModelTest {
         assertNull(port.db.value)
         vm.clearDbInputError()
         assertFalse(vm.state.value.sameAsMemoryDb)
+    }
+
+    @Test fun submitDatabase_rejectsADatabaseThatSharesADataSourceWithTheMemoryDatabase() = runBlocking {
+        port.memoryDb.value = otherId
+        port.overlapping += dbId to otherId // e.g. dbId is the memory database's data source (C1)
+        vm.submitDatabase(dbId)
+        assertTrue(vm.state.value.sameAsMemoryDb)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        assertEquals(BackupDbStatus.NONE, vm.state.value.status)
+    }
+
+    @Test fun submitDatabase_whenTheOverlapCannotBeCheckedNothingIsSaved() = runBlocking {
+        port.memoryDb.value = otherId
+        port.overlapError = NotionWriteException(NotionWriteException.Kind.TRANSIENT, "offline")
+        vm.submitDatabase(dbId)
+        assertFalse(vm.state.value.sameAsMemoryDb)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        assertEquals(BackupDbStatus.TRANSIENT, vm.state.value.status)
+    }
+
+    @Test fun submitDatabase_withoutAMemoryDatabaseSkipsTheOverlapCheck() = runBlocking {
+        port.overlapError = IllegalStateException("must not be called")
+        vm.submitDatabase(dbId)
+        assertEquals(listOf("db:$dbId", "ensure:$dbId"), port.log)
     }
 
     @Test fun submitDatabase_savesNormalizedIdThenChecks() = runBlocking {

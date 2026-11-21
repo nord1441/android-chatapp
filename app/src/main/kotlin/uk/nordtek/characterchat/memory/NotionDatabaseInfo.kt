@@ -123,6 +123,9 @@ class NotionDatabaseInfoProvider(
         return entry(db)?.info ?: quietly { store.load(db) }
     }
 
+    /** The in-memory cached info for [databaseId] (even if past its ttl); no store, no network, not suspending. */
+    fun peek(databaseId: String): DatabaseInfo? = NotionIds.normalize(databaseId)?.let { entry(it)?.info }
+
     private fun record(db: String, e: NotionWriteException) {
         try { android.util.Log.w("NotionDbInfo", "discovery failed (${e.kind}): ${e.message}") } catch (_: Throwable) { }
         failures[db] = when {

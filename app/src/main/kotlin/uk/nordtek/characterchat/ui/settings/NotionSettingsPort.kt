@@ -25,6 +25,13 @@ interface NotionSettingsPort {
     suspend fun isLoggedIn(server: McpServer): Boolean
     suspend fun logout(serverId: String)
 
+    /**
+     * True when [databaseId] (a candidate memory database) and the backup database [backupDatabaseId] share a database
+     * or data-source id (C1). Throws (e.g. [uk.nordtek.characterchat.memory.NotionWriteException]) when that cannot
+     * be determined: the caller then saves nothing.
+     */
+    suspend fun sharesDataWithBackup(databaseId: String, backupDatabaseId: String): Boolean
+
     /** Stores the (already normalized) database id, or clears it; returns once the app uses the new id. */
     suspend fun setDatabaseId(id: String?)
 

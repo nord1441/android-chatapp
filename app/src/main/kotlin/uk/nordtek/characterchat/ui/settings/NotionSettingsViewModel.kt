@@ -194,7 +194,24 @@ class NotionSettingsViewModel(
                 _state.update { it.copy(sameAsBackupDb = true) }
                 return@launch
             }
+            val before = _state.value.dbStatus
             setStatus(DbStatus.CHECKING)
+            // C1: also never a database that shares a data source with the backup database (fail closed: unknown = not saved)
+            if (backup != null) {
+                val shares = try {
+                    port.sharesDataWithBackup(id, backup)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    setStatus(DbStatus.TRANSIENT)
+                    return@launch
+                }
+                if (shares) {
+                    _state.update { it.copy(sameAsBackupDb = true) }
+                    setStatus(before) // the saved database is unchanged
+                    return@launch
+                }
+            }
             try {
                 port.setDatabaseId(id)
             } catch (e: CancellationException) {

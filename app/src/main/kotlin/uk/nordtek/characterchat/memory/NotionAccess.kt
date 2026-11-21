@@ -50,13 +50,42 @@ open class NotionAccess(
         currentDatabaseId = databaseId, pageDatabaseOf = { chats.notionDatabaseOf(it) },
     )
 
+    /** The backup database's schema cache (in memory only; never persisted). */
+    val backupInfoProvider: NotionDatabaseInfoProvider =
+        NotionDatabaseInfoProvider(rawHub, serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = backupDatabaseId)
+
     /** Backup writes use the raw hub on purpose (no LLM policy); McpBackupWriter enforces its own scope. */
     open val backupWriter: BackupWriter by lazy {
         McpBackupWriter(
-            rawHub, serverId, parentResolver,
-            NotionDatabaseInfoProvider(rawHub, serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = backupDatabaseId),
+            rawHub, serverId, parentResolver, backupInfoProvider, memoryInfo = infoProvider,
             backupDatabaseId = backupDatabaseId, memoryDatabaseId = databaseId, zone = zone,
         )
+    }
+
+    /**
+     * C1: true when the memory database [memoryId] and the backup database [backupId] share the database id or any
+     * data-source id (in either role; a data-source id is accepted where a database id is expected). Fetches both
+     * (cached info is used per the providers' rules) and fails closed: throws [NotionWriteException] when either
+     * cannot be determined, or when an id is not a Notion id.
+     */
+    open suspend fun databasesOverlap(memoryId: String, backupId: String): Boolean {
+        val m = NotionIds.normalize(memoryId) ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "データベースIDが正しくありません")
+        val b = NotionIds.normalize(backupId) ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "データベースIDが正しくありません")
+        if (m == b) return true
+        return McpBackupWriter.sharesIds(infoProvider.get(m), backupInfoProvider.get(b))
+    }
+
+    /**
+     * [databasesOverlap] from in-memory cached info only (either provider), never the network: a best-effort guard
+     * for synchronous callers. It cannot fail closed (unknown = only the ids themselves are compared), so
+     * [McpBackupWriter]'s own check stays the gate.
+     */
+    open fun databasesOverlapCached(memoryId: String, backupId: String): Boolean {
+        val m = NotionIds.normalize(memoryId) ?: memoryId.trim()
+        val b = NotionIds.normalize(backupId) ?: backupId.trim()
+        if (m == b) return true
+        fun known(id: String) = infoProvider.peek(id) ?: backupInfoProvider.peek(id) ?: DatabaseInfo(id, emptyList(), "", emptyMap())
+        return McpBackupWriter.sharesIds(known(m), known(b))
     }
 
     /**

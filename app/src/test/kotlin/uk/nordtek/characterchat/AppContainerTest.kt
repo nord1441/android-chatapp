@@ -95,6 +95,11 @@ class SpyNotionAccess(
 ) : NotionAccess(rawHub, serverId, databaseId, chats, info, clock, backupDatabaseId = backupDatabaseId) {
     val backupDbId = backupDatabaseId
     override val backupWriter: BackupWriter get() = fakeBackup ?: super.backupWriter
+    /** C1 test hooks: non-null replaces the real overlap answers. */
+    @Volatile var overlapCached: Boolean? = null
+    @Volatile var overlap: Boolean? = null
+    override fun databasesOverlapCached(memoryId: String, backupId: String): Boolean = overlapCached ?: super.databasesOverlapCached(memoryId, backupId)
+    override suspend fun databasesOverlap(memoryId: String, backupId: String): Boolean = overlap ?: super.databasesOverlap(memoryId, backupId)
     val invalidations = AtomicInteger()
     override fun invalidateCaches() {
         invalidations.incrementAndGet()
@@ -341,6 +346,35 @@ class AppContainerTest {
         eventually { c.backupConfig.databaseId() == dbBackup && c.backupConfig.notBefore() == 77L }
         c.settings.setBackupEnabled(false)
         eventually { !c.backupConfig.enabled() }
+    }
+
+    @Test
+    fun backupConfigRefusesADatabaseThatSharesADataSourceWithTheMemoryDatabase() = runBlocking {
+        connectedBackup()
+        val access = c.notionAccess.value as SpyNotionAccess
+        access.overlapCached = true // e.g. the backup id is the memory database's data source (C1)
+        assertNull(c.backupConfig.databaseId())
+        access.overlapCached = false
+        assertEquals(dbBackup, c.backupConfig.databaseId())
+    }
+
+    @Test
+    fun settingsPortsAskTheNotionAccessForTheOverlap_andFailClosedWithoutNotion() = runBlocking {
+        c.start()
+        try {
+            c.backupSettingsPort().sharesDataWithMemory(dbBackup, dbMemory)
+            fail("expected NotionWriteException")
+        } catch (e: NotionWriteException) {
+            assertEquals(NotionWriteException.Kind.TRANSIENT, e.kind)
+        }
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.currentNotionAccess() != null }
+        val access = c.currentNotionAccess() as SpyNotionAccess
+        access.overlap = true
+        assertTrue(c.backupSettingsPort().sharesDataWithMemory(dbBackup, dbMemory))
+        assertTrue(c.notionSettingsPort().sharesDataWithBackup(dbMemory, dbBackup))
+        access.overlap = false
+        assertFalse(c.notionSettingsPort().sharesDataWithBackup(dbMemory, dbBackup))
     }
 
     @Test

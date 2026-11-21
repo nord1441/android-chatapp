@@ -367,4 +367,71 @@ class NotionAccessTest {
         // pages created by the recorder are bound to the database they were created in
         assertTrue(chats.hasNotionPageIn(page, dbId))
     }
+
+    // ---------------- C1: memory and backup databases never share a database or data-source id ----------------
+
+    private val backupDb = "41f7c1f8f3548076828bcb80ba526920"
+    private val backupDs = "41f7c1f8f3548057af6a000b6d16f4b3"
+
+    /** A second database (the backup) with its own data source; data-source ids fetched bare answer as data sources. */
+    private fun withBackupDatabase() {
+        val fixture = javaClass.classLoader!!.getResource("notion-backup/fetch-database.json")!!.readText()
+        world.override = { bare, args ->
+            val n = if (bare == "notion-fetch") NotionIds.normalize(args["id"]!!.jsonPrimitive.content) else null
+            when (n) {
+                null -> null
+                backupDb -> ToolResult(fixture, false)
+                backupDs -> ToolResult(FULL_SCHEMA.replace(dsDashed, NotionIds.dashed(backupDs)), false)
+                NotionSchemaParserTest.DS -> ToolResult(world.schemaOutput, false)
+                else -> null
+            }
+        }
+    }
+
+    @Test fun databasesOverlap_distinctDatabasesDoNotOverlap() = runBlocking {
+        withBackupDatabase()
+        assertFalse(access.databasesOverlap(dbId, backupDb))
+    }
+
+    @Test fun databasesOverlap_backupIdThatIsTheMemoryDataSource() = runBlocking {
+        withBackupDatabase()
+        assertTrue(access.databasesOverlap(dbId, NotionSchemaParserTest.DS))
+        assertTrue(access.databasesOverlap(dbId, "collection://$dsDashed"))
+        assertTrue(access.databasesOverlap(dbId, dbId))
+    }
+
+    @Test fun databasesOverlap_memoryIdThatIsTheBackupDataSource() = runBlocking {
+        withBackupDatabase()
+        assertTrue(access.databasesOverlap(backupDs, backupDb))
+    }
+
+    @Test fun databasesOverlap_failsClosedWhenADatabaseCannotBeRead() = runBlocking {
+        withBackupDatabase()
+        val base = world.override
+        world.override = { bare, args ->
+            if (bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == backupDb) ToolResult("MCPサーバーとの通信に失敗しました", true)
+            else base(bare, args)
+        }
+        try {
+            access.databasesOverlap(dbId, backupDb)
+            org.junit.Assert.fail("expected NotionWriteException")
+        } catch (e: NotionWriteException) {
+            assertEquals(NotionWriteException.Kind.TRANSIENT, e.kind)
+        }
+    }
+
+    @Test fun databasesOverlapCached_usesOnlyWhatIsCached() = runBlocking {
+        withBackupDatabase()
+        assertTrue(access.databasesOverlapCached(dbId, dbId))
+        assertFalse(access.databasesOverlapCached(dbId, NotionSchemaParserTest.DS)) // nothing known yet
+        val before = world.host.calls.size
+        assertTrue(access.databasesOverlap(dbId, NotionSchemaParserTest.DS)) // fetches both
+        assertTrue(access.databasesOverlapCached(dbId, NotionSchemaParserTest.DS))
+        assertTrue(access.databasesOverlapCached(NotionSchemaParserTest.DS, dbId))
+        assertFalse(access.databasesOverlapCached(dbId, backupDb))
+        val calls = world.host.calls.size
+        access.databasesOverlapCached(dbId, backupDb)
+        assertEquals(calls, world.host.calls.size) // never touches the network
+        assertTrue(calls > before)
+    }
 }

@@ -347,6 +347,8 @@ class AppContainer(
             val id = _backupDatabaseId.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val memory = _notionDatabaseId.value?.trim()?.takeIf { it.isNotEmpty() }
             if (memory != null && (NotionIds.normalize(memory) ?: memory) == (NotionIds.normalize(id) ?: id)) return null
+            // C1, best effort from cached info (no network here); McpBackupWriter's own check fails closed
+            if (memory != null && _notionAccess.value?.databasesOverlapCached(memory, id) == true) return null
             return id
         }
 
@@ -398,6 +400,12 @@ class AppContainer(
         withTimeoutOrNull(DB_ID_PROPAGATION_TIMEOUT_MS) { notionDatabaseId.first { it == id } }
     }
 
+    /** C1 overlap check through the current Notion access; fails closed (TRANSIENT) without a Notion server. */
+    private suspend fun databasesOverlap(memoryId: String, backupId: String): Boolean {
+        val access = currentNotionAccess() ?: throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "Notionが未接続です")
+        return access.databasesOverlap(memoryId, backupId)
+    }
+
     /** The Notion settings screen's view of the app. */
     fun notionSettingsPort(): NotionSettingsPort = object : NotionSettingsPort {
         override val servers: Flow<List<McpServer>> get() = observeMcpServers()
@@ -409,6 +417,8 @@ class AppContainer(
         override suspend fun beginLogin(server: McpServer): Uri = beginMcpLogin(server)
         override suspend fun isLoggedIn(server: McpServer): Boolean = isMcpLoggedIn(server)
         override suspend fun logout(serverId: String) = logoutMcp(serverId)
+        override suspend fun sharesDataWithBackup(databaseId: String, backupDatabaseId: String): Boolean =
+            databasesOverlap(memoryId = databaseId, backupId = backupDatabaseId)
         override suspend fun setDatabaseId(id: String?) = setNotionDatabase(id)
         override suspend fun ensureDatabaseProperties(databaseId: String) = notionWriter.ensureDatabaseProperties(databaseId)
         override suspend fun cachedDatabaseStatus(databaseId: String): DbStatus? {
@@ -432,6 +442,8 @@ class AppContainer(
         override val memoryDatabaseId: Flow<String?> get() = notionSettingsPort().databaseId
         override val pendingCount: Flow<Int> get() = settings.backupNotBefore.flatMapLatest { database.backupStateDao().observePendingCount(it) }
         override val failedCount: Flow<Int> get() = database.backupStateDao().observeFailedCount()
+        override suspend fun sharesDataWithMemory(databaseId: String, memoryDatabaseId: String): Boolean =
+            databasesOverlap(memoryId = memoryDatabaseId, backupId = databaseId)
         override suspend fun setDatabaseId(id: String?) = settings.setBackupDatabaseId(id)
         override suspend fun ensureDatabaseProperties(databaseId: String) = backupWriter.ensureDatabaseProperties(databaseId)
         override suspend fun setEnabled(on: Boolean, includePast: Boolean) {

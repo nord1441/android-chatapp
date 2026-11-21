@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.memory.backup
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -43,8 +44,8 @@ class MemoryInfoStore : DatabaseInfoStore {
  * this class enforces the scope itself. Only these tools are ever called: `notion-create-pages`, `notion-update-page`,
  * `notion-fetch`, `notion-query-data-sources` (listing, `view` mode) and `notion-update-data-source` (adding columns).
  *
- * Every call first checks that `databaseId` is the CURRENT [backupDatabaseId] and not the memory database
- * ([memoryDatabaseId]); a mismatch is PERMANENT. Calls on a page also resolve the page's parent via [parents] and
+ * Every call first checks that `databaseId` is the CURRENT [backupDatabaseId] and shares no database or data-source
+ * id with the memory database ([memoryDatabaseId], data sources via [memoryInfo]); a mismatch is PERMANENT. Calls on a page also resolve the page's parent via [parents] and
  * require it to be the backup database or one of its data sources (PERMANENT; unresolvable = TRANSIENT, fail closed).
  * Transcript text is passed through unchanged (BackupTranscript already fenced it).
  */
@@ -53,6 +54,8 @@ class McpBackupWriter(
     serverId: String,
     private val parents: FetchParentResolver,
     private val info: NotionDatabaseInfoProvider,
+    /** The MEMORY database's info provider (the one the LLM policy uses). */
+    private val memoryInfo: NotionDatabaseInfoProvider,
     private val backupDatabaseId: () -> String?,
     private val memoryDatabaseId: () -> String?,
     private val callTimeout: Duration = 60.seconds,
@@ -66,10 +69,9 @@ class McpBackupWriter(
     private val viewIds = HashMap<String, String>()
 
     override suspend fun createSessionPage(databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant, header: String): String {
-        val dbId = checkDatabase(databaseId)
+        val db = checkDatabase(databaseId)
         val syncId = (BackupTranscript.decode(header) as? BackupTranscript.Decoded.Ok)?.syncId
             ?: throw NotionWriteException(Kind.PERMANENT, "ヘッダーが正しくありません")
-        val db = info.get(dbId)
         requireColumns(db, REQUIRED_WRITE)
         val ds = db.dataSourceIds.firstOrNull() ?: throw NotionWriteException(Kind.PERMANENT, "データソースを特定できません")
         val props = buildJsonObject {
@@ -120,8 +122,9 @@ class McpBackupWriter(
     }
 
     override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage {
-        val dbId = checkDatabase(databaseId)
-        val titleProperty = info.get(dbId).titleProperty
+        val dbInfo = checkDatabase(databaseId)
+        val dbId = dbInfo.databaseId
+        val titleProperty = dbInfo.titleProperty
         val data = buildJsonObject {
             put("mode", "view")
             put("view_url", "https://app.notion.com/p/$dbId?v=${viewId(dbId)}")
@@ -144,7 +147,7 @@ class McpBackupWriter(
     }
 
     override suspend fun ensureDatabaseProperties(databaseId: String) {
-        val db = info.get(checkDatabase(databaseId), forceRefresh = true)
+        val db = checkDatabase(databaseId, forceRefresh = true)
         val ds = db.dataSourceIds.firstOrNull() ?: throw NotionWriteException(Kind.PERMANENT, "データソースを特定できません")
         val missing = COLUMNS.filter { (name, _) -> name !in db.properties }
         if (missing.isEmpty()) return
@@ -158,20 +161,40 @@ class McpBackupWriter(
         info.get(databaseId, forceRefresh = true)
     }
 
-    /** [databaseId] must be the configured backup database (normalized id returned), never the memory database. */
-    private fun checkDatabase(databaseId: String): String {
+    /**
+     * [databaseId] must be the configured backup database, never the memory database; returns its info. Ids alone are
+     * not enough (C1): a data-source id is accepted by `notion-fetch`, so the id SETS {database} ∪ data sources of the
+     * backup and of the memory database must be disjoint, and an id that turns out to be a data source (its own info
+     * lists it as one) is refused. Every mismatch is PERMANENT and happens before any write. While a memory database
+     * is configured but its data sources cannot be determined (no fetch, nothing cached) the call is refused
+     * (TRANSIENT, fail closed).
+     */
+    private suspend fun checkDatabase(databaseId: String, forceRefresh: Boolean = false): DatabaseInfo {
         val wanted = NotionIds.normalize(databaseId)
         val current = backupDatabaseId()?.let { NotionIds.normalize(it) }
         val memory = memoryDatabaseId()?.let { NotionIds.normalize(it) }
         if (wanted == null || current == null || wanted != current) throw NotionWriteException(Kind.PERMANENT, "バックアップ先のデータベースではありません")
-        if (memory != null && memory == current) throw NotionWriteException(Kind.PERMANENT, "メモリ用データベースにはバックアップできません")
-        return wanted
+        if (memory != null && memory == current) throw NotionWriteException(Kind.PERMANENT, SAME_AS_MEMORY)
+        val db = info.get(wanted, forceRefresh)
+        if (db.databaseId in db.dataSourceIds) throw NotionWriteException(Kind.PERMANENT, "データソースではなくデータベースを指定してください")
+        if (memory != null && sharesIds(db, memoryInfoOf(memory))) throw NotionWriteException(Kind.PERMANENT, SAME_AS_MEMORY)
+        return db
     }
 
+    /** The memory database's info: fetched (stale allowed after a transient failure), else cached; else fail closed. */
+    private suspend fun memoryInfoOf(memory: String): DatabaseInfo =
+        try {
+            memoryInfo.get(memory)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            memoryInfo.cached(memory) ?: throw NotionWriteException(Kind.TRANSIENT, "メモリ用データベースを確認できません")
+        }
+
     private suspend fun checkPage(databaseId: String, pageId: String): DatabaseInfo {
-        val dbId = checkDatabase(databaseId)
+        val db = checkDatabase(databaseId)
+        val dbId = db.databaseId
         val page = NotionIds.normalize(pageId) ?: throw NotionWriteException(Kind.PERMANENT, "ページIDが正しくありません")
-        val db = info.get(dbId)
         val parent = parents.parentOf(page) ?: throw NotionWriteException(Kind.TRANSIENT, "ページの親を確認できません")
         if (parent != dbId && parent !in db.dataSourceIds) throw NotionWriteException(Kind.PERMANENT, "バックアップ先のページではありません")
         return db
@@ -236,6 +259,7 @@ class McpBackupWriter(
         const val PROP_UPDATED = "最終更新"
 
         private const val PAGE_SIZE = 100
+        private const val SAME_AS_MEMORY = "メモリ用データベースにはバックアップできません"
         private const val MAX_PROP = 200
         private val TEXTLIKE = setOf(NotionPropType.TEXT, NotionPropType.SELECT)
         private val REQUIRED_WRITE = listOf(
@@ -250,6 +274,12 @@ class McpBackupWriter(
         private val VIEW = Regex("view://([0-9a-fA-F-]{32,36})")
         private val ADD = COLUMNS.joinToString("|") { (n, t) -> "ADD COLUMN \"$n\" $t" }
         private val SAFE_STATEMENT = Regex("^($ADD)(; ($ADD))*$")
+
+        /** True when [a] and [b] share the database id or any data-source id (in either role). */
+        fun sharesIds(a: DatabaseInfo, b: DatabaseInfo): Boolean {
+            val ids = a.dataSourceIds.toHashSet().apply { add(a.databaseId) }
+            return b.databaseId in ids || b.dataSourceIds.any { it in ids }
+        }
 
         /** Hard guard for the app's DDL: only `ADD COLUMN` of the six backup columns with their exact types. */
         fun isSafeStatement(s: String): Boolean = SAFE_STATEMENT.matches(s)

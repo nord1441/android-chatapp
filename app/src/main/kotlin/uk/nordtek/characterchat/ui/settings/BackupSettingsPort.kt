@@ -12,6 +12,13 @@ interface BackupSettingsPort {
     val pendingCount: Flow<Int>
     val failedCount: Flow<Int>
 
+    /**
+     * True when [databaseId] (a candidate backup database) and the memory database [memoryDatabaseId] share a database
+     * or data-source id (C1). Throws (e.g. [uk.nordtek.characterchat.memory.NotionWriteException]) when that cannot
+     * be determined: the caller then saves nothing.
+     */
+    suspend fun sharesDataWithMemory(databaseId: String, memoryDatabaseId: String): Boolean
+
     /** Stores the (already normalized) backup database id, or clears it. */
     suspend fun setDatabaseId(id: String?)
 

@@ -66,6 +66,14 @@ private class FakePort : NotionSettingsPort {
     var cachedStatus: DbStatus? = null
     override suspend fun cachedDatabaseStatus(databaseId: String): DbStatus? { log += "cached:$databaseId"; return cachedStatus }
     override suspend fun retryFailed(): Int { log += "retry"; return retryResult }
+
+    /** (memory, backup) pairs that share a database / data-source id (C1); [overlapError] makes the check fail. */
+    val overlapping = mutableSetOf<Pair<String, String>>()
+    var overlapError: Exception? = null
+    override suspend fun sharesDataWithBackup(databaseId: String, backupDatabaseId: String): Boolean {
+        overlapError?.let { throw it }
+        return (databaseId to backupDatabaseId) in overlapping
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -216,6 +224,27 @@ class NotionSettingsViewModelTest {
         assertNull(port.db.value)
         vm.clearDbInputError()
         assertFalse(vm.state.value.sameAsBackupDb)
+    }
+
+    @Test fun notionSettings_submitDatabase_rejectsADatabaseThatSharesADataSourceWithTheBackupDatabase() = runBlocking {
+        val backup = "fedcba9876543210fedcba9876543210"
+        port.backupDb.value = backup
+        port.overlapping += dbId to backup // e.g. dbId is the backup database's data source (C1)
+        vm.submitDatabase(dbId)
+        assertTrue(vm.state.value.sameAsBackupDb)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        assertEquals(DbStatus.NONE, vm.state.value.dbStatus)
+    }
+
+    @Test fun notionSettings_submitDatabase_whenTheOverlapCannotBeCheckedNothingIsSaved() = runBlocking {
+        port.backupDb.value = "fedcba9876543210fedcba9876543210"
+        port.overlapError = NotionWriteException(NotionWriteException.Kind.TRANSIENT, "offline")
+        vm.submitDatabase(dbId)
+        assertFalse(vm.state.value.sameAsBackupDb)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        assertEquals(DbStatus.TRANSIENT, vm.state.value.dbStatus)
     }
 
     @Test fun invalidDatabaseInputIsRejectedInline() = runBlocking {

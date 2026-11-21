@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import uk.nordtek.characterchat.mcp.ToolResult
+import uk.nordtek.characterchat.memory.FULL_SCHEMA
 import uk.nordtek.characterchat.memory.FakeNotion
 import uk.nordtek.characterchat.memory.FetchParentResolver
 import uk.nordtek.characterchat.memory.MutableClock
@@ -28,6 +29,8 @@ class McpBackupWriterTest {
     private val ds = "41f7c1f8-f354-8057-af6a-000b6d16f4b3"
     private val page = "41f7c1f8f354810d8531c98e09a3f160"
     private val memoryDb = NotionSchemaParserTest.DB
+    /** The memory database's data source. */
+    private val memDs = NotionSchemaParserTest.DS
     private val clock = MutableClock(Instant.parse("2026-11-21T06:00:00Z"))
 
     private fun res(name: String) = javaClass.classLoader!!.getResource("notion-backup/$name")!!.readText()
@@ -48,7 +51,7 @@ class McpBackupWriterTest {
         </data-source>
     """.trimIndent()
 
-    private val world = FakeNotion(schemaOutput = fullSchema, dbOutput = res("fetch-database.json"))
+    private val world = FakeNotion(schemaOutput = fullSchema, dbOutput = NotionSchemaParserTest.DB_FETCH) // dbOutput: the memory database
     private var backup: String? = db
     private var memory: String? = memoryDb
 
@@ -61,6 +64,8 @@ class McpBackupWriterTest {
                     val n = NotionIds.normalize(id)
                     when {
                         n == db -> ToolResult(res("fetch-database.json"), false)
+                        n == memoryDb -> ToolResult(NotionSchemaParserTest.DB_FETCH, false)
+                        n == memDs -> ToolResult(FULL_SCHEMA, false)
                         n == NotionIds.normalize(ds) -> ToolResult(world.schemaOutput, false)
                         n == page && world.parents[page]!!.contains(ds) -> ToolResult(res("fetch-page-roundtrip.json"), false)
                         else -> null
@@ -80,8 +85,9 @@ class McpBackupWriterTest {
 
     private fun writer(): McpBackupWriter {
         val info = NotionDatabaseInfoProvider(world.host, world.serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = { backup })
+        val memoryInfo = NotionDatabaseInfoProvider(world.host, world.serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = { memory })
         return McpBackupWriter(
-            world.host, world.serverId, FetchParentResolver(world.host, "${world.serverId}__"), info,
+            world.host, world.serverId, FetchParentResolver(world.host, "${world.serverId}__"), info, memoryInfo,
             backupDatabaseId = { backup }, memoryDatabaseId = { memory }, callTimeout = 5.seconds, zone = ZoneOffset.UTC,
         )
     }
@@ -222,9 +228,9 @@ class McpBackupWriterTest {
     }
 
     @Test fun listSessions_skipsRowsWithoutSessionId() = runTest {
-        world.override = { bare, _ ->
+        world.override = { bare, args ->
             when (bare) {
-                "notion-fetch" -> ToolResult(res("fetch-database.json"), false)
+                "notion-fetch" -> if (NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == memoryDb) null else ToolResult(res("fetch-database.json"), false)
                 "notion-query-data-sources" -> ToolResult(
                     """{"results":[{"名前":"x","url":"https://app.notion.com/p/$page"},{"セッションID":"","名前":"y","url":"https://app.notion.com/p/$page"}],"has_more":false}""", false,
                 )
@@ -264,5 +270,72 @@ class McpBackupWriterTest {
     @Test fun ensureDatabaseProperties_noCallWhenColumnsExist() = runTest {
         writer().ensureDatabaseProperties(db)
         assertTrue(world.host.named("notion-update-data-source").isEmpty())
+    }
+
+    // ---- C1: the backup database and the memory database never share a database or data source id -----------------
+
+    private val everyCall: List<suspend (McpBackupWriter, String) -> Unit> = listOf(
+        { w, id -> w.ensureDatabaseProperties(id) },
+        { w, id -> w.createSessionPage(id, "t", "c", "l", at, BackupTranscript.header("s")) },
+        { w, id -> w.appendTranscript(id, page, "x", 1, at) },
+        { w, id -> w.listSessions(id, null) },
+        { w, id -> w.readPage(id, page) },
+    )
+
+    @Test fun backupIdThatIsADataSourceOfTheMemoryDatabase_isRejectedWithoutWriting() = runTest {
+        val base = world.override
+        // notion-fetch accepts a bare data-source id and answers with the data source itself (premise of C1)
+        world.override = { bare, args ->
+            // the memory database's data source has every backup column, so only the isolation check can refuse it
+            if (bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == memDs) {
+                ToolResult(fullSchema.replace(ds, NotionSchemaParserTest.DS_DASHED), false)
+            } else base(bare, args)
+        }
+        world.parents[page] = "collection://${NotionSchemaParserTest.DS_DASHED}"
+        backup = memDs
+        for (call in everyCall) expect(NotionWriteException.Kind.PERMANENT) { call(writer(), memDs) }
+        assertTrue(writeCalls().isEmpty())
+        assertTrue(world.host.named("notion-query-data-sources").isEmpty())
+    }
+
+    @Test fun memoryIdThatIsADataSourceOfTheBackupDatabase_isRejectedWithoutWriting() = runTest {
+        memory = NotionIds.normalize(ds) // the other direction: memory points at the backup database's data source
+        for (call in everyCall) expect(NotionWriteException.Kind.PERMANENT) { call(writer(), db) }
+        assertTrue(writeCalls().isEmpty())
+        assertTrue(world.host.named("notion-query-data-sources").isEmpty())
+    }
+
+    @Test fun backupIdThatIsAnyDataSource_isRejected() = runTest {
+        val other = "0a1b2c3d-0000-4000-8000-00000000abcd"
+        val base = world.override
+        world.override = { bare, args ->
+            if (bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == NotionIds.normalize(other)) {
+                ToolResult(fullSchema.replace(ds, other), false)
+            } else base(bare, args)
+        }
+        backup = NotionIds.normalize(other)
+        for (call in everyCall) expect(NotionWriteException.Kind.PERMANENT) { call(writer(), backup!!) }
+        assertTrue(writeCalls().isEmpty())
+    }
+
+    @Test fun memoryDatabaseThatCannotBeRead_failsClosed() = runTest {
+        val base = world.override
+        var memoryDown = true
+        world.override = { bare, args ->
+            if (memoryDown && bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == memoryDb) {
+                ToolResult("MCPサーバーとの通信に失敗しました", true)
+            } else base(bare, args)
+        }
+        for (call in everyCall) expect(NotionWriteException.Kind.TRANSIENT) { call(writer(), db) }
+        assertTrue(writeCalls().isEmpty())
+        memoryDown = false
+        writer().createSessionPage(db, "t", "c", "l", at, BackupTranscript.header("s"))
+        assertEquals(1, world.host.named("notion-create-pages").size)
+    }
+
+    @Test fun withoutAMemoryDatabase_theMemoryDatabaseIsNeverFetched() = runTest {
+        memory = null
+        writer().createSessionPage(db, "t", "c", "l", at, BackupTranscript.header("s"))
+        assertTrue(world.host.named("notion-fetch").none { NotionIds.normalize(it.args.str("id")) == memoryDb })
     }
 }
