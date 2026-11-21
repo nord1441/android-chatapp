@@ -122,6 +122,7 @@ class AppContainerTest {
     @Before
     fun setUp() {
         MemoryFlushHolder.runner = null
+        uk.nordtek.characterchat.memory.backup.BackupFlushHolder.runner = null
         dsScope = CoroutineScope(Dispatchers.IO + Job())
         dsFile = File.createTempFile("settings", ".preferences_pb").also { it.delete() }
         val ds = PreferenceDataStoreFactory.create(corruptionHandler = settingsCorruptionHandler, scope = dsScope, produceFile = { dsFile })
@@ -374,6 +375,67 @@ class AppContainerTest {
         c.start()
         eventually { backupScheduler.count == 1 }
         assertNotNull(uk.nordtek.characterchat.memory.backup.BackupFlushHolder.runner)
+    }
+
+    private suspend fun connectedBackup() {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        c.settings.setNotionDatabaseId(dbMemory)
+        c.settings.setBackupDatabaseId(dbBackup)
+        c.settings.setBackupEnabled(true)
+        eventually { c.backupConfig.enabled() && c.backupConfig.databaseId() == dbBackup }
+        eventually { backupScheduler.count == 1 } // the "switched on" request
+    }
+
+    private suspend fun oneTurn(): Unit {
+        val s = c.chats.startSession(1, Instant.EPOCH)
+        c.chats.append(s.id, "user", "q", null, Instant.EPOCH)
+        c.chatDeps().recorder.onTurnComplete(s, "Miku", "X:y", "q", "a", Instant.EPOCH)
+    }
+
+    @Test
+    fun backup_transientFailureOnTheTurnPathRearmsTheWorker_andDoneDoesNot() = runBlocking {
+        connectedBackup()
+        backupWriter.script = { throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "offline") }
+        oneTurn()
+        eventually { backupScheduler.count == 2 }
+        backupWriter.script = {}
+        oneTurn()
+        eventually { backupWriter.done.any { it is FakeBackupWriter.Call.Append } }
+        delay(300)
+        assertEquals(2, backupScheduler.count)
+    }
+
+    @Test
+    fun backupSettingsFailClosedWhenTheirStreamsBreak_andNotBeforeStartsClosed() = runBlocking {
+        c.close()
+        val enabledKey = androidx.datastore.preferences.core.booleanPreferencesKey("backup.enabled")
+        val notBeforeKey = androidx.datastore.preferences.core.longPreferencesKey("backup.notBefore")
+        val broken = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+            override val data = kotlinx.coroutines.flow.flow {
+                emit(androidx.datastore.preferences.core.mutablePreferencesOf(enabledKey to true, notBeforeKey to 0L))
+                delay(20)
+                throw IllegalStateException("datastore broke")
+            }
+            override suspend fun updateData(
+                transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+            ) = error("read only")
+        }
+        c = AppContainer(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            secretStoreFactory = { InMemorySecretStore() },
+            inMemoryDatabase = true,
+            settingsFactory = { SettingsStore(broken) },
+            flushSchedulerFactory = { scheduler },
+            backupSchedulerFactory = { backupScheduler },
+            dbIdRetryDelayMs = 10,
+        )
+        assertEquals(Long.MAX_VALUE, c.backupConfig.notBefore()) // nothing eligible before the settings are known
+        c.start()
+        delay(1000) // all retries used up
+        assertFalse(c.backupConfig.enabled())
+        assertEquals(Long.MAX_VALUE, c.backupConfig.notBefore())
+        assertTrue(backupWriter.attempts.isEmpty())
     }
 
     @Test

@@ -77,17 +77,28 @@ class BackupSync(
             return true
         } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive) throw e
-            return failed(id, e)
+            return safeFailed(id, e)
         } catch (e: Exception) {
-            return failed(id, e)
+            return safeFailed(id, e)
         }
     }
 
+    /** The bookkeeping itself may fail (database): then this session is just retried, the pass goes on. */
+    private suspend fun safeFailed(id: Long, e: Exception): Boolean =
+        try {
+            failed(id, e)
+        } catch (c: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw c
+            false
+        } catch (_: Exception) {
+            false
+        }
+
     private suspend fun syncSession(id: Long, db: String) {
         val session = chats.liveSession(id) ?: return
-        val dbKey = NotionIds.normalize(db) ?: db
+        val dbKey = key(db)
         var st = state.get(id) ?: BackupStateEntity(id, pageId = null, databaseId = null)
-        if (st.pageId != null && NotionIds.normalize(st.databaseId.orEmpty()) != dbKey) {
+        if (st.pageId != null && st.databaseId?.let(::key) != dbKey) {
             st = st.copy(pageId = null, databaseId = null, writtenSeq = -1) // the user switched databases: start over there
         }
         val messages = chats.messagesOf(id)
@@ -122,9 +133,11 @@ class BackupSync(
         }
     }
 
+    private fun key(id: String): String = NotionIds.normalize(id) ?: id
+
     private fun line(m: MessageRow) = BackupTranscript.Line(
-        m.seq, m.role, m.text, m.emotion?.let { cut(it, BackupTranscript.MAX_EMOTION_CHARS) }, m.createdAt.toEpochMilli(),
-        m.llmLabel?.let { cut(it, BackupTranscript.MAX_LLM_CHARS) },
+        m.seq, m.role, m.text, m.emotion?.let { cutUnits(it, BackupTranscript.MAX_EMOTION_CHARS) }, m.createdAt.toEpochMilli(),
+        m.llmLabel?.let { cutUnits(it, BackupTranscript.MAX_LLM_CHARS) },
     )
 
     /** Records a failed attempt; false when the session stays PENDING (transient), true when it is now FAILED. */
@@ -150,6 +163,13 @@ class BackupSync(
         private fun errorText(e: Exception): String = when (e) {
             is NotionWriteException -> NotionText.title("${e.kind}: ${e.message.orEmpty()}").take(ERROR_MAX)
             else -> e.javaClass.simpleName.ifEmpty { "Exception" }.take(ERROR_MAX)
+        }
+
+        /** At most [max] UTF-16 units (the encoder's limit), never splitting a surrogate pair. */
+        private fun cutUnits(s: String, max: Int): String {
+            if (s.length <= max) return s
+            val end = if (s[max - 1].isHighSurrogate() && s[max].isLowSurrogate()) max - 1 else max
+            return s.substring(0, end)
         }
 
         /** Plain truncation to [max] code points (property labels, not transcript content). */

@@ -82,6 +82,7 @@ import uk.nordtek.characterchat.memory.DatabaseInfoStore
 import uk.nordtek.characterchat.memory.McpNotionWriter
 import uk.nordtek.characterchat.memory.NotionDatabaseInfoProvider
 import uk.nordtek.characterchat.ui.settings.DbStatus
+import uk.nordtek.characterchat.memory.FlushResult
 import uk.nordtek.characterchat.memory.FlushScheduler
 import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.MemoryRecorder
@@ -220,7 +221,7 @@ class AppContainer(
     // Fail-closed mirrors of the backup settings (R20 style): null / false until loaded and whenever the stream breaks.
     private val _backupEnabled = MutableStateFlow(false)
     private val _backupDatabaseId = MutableStateFlow<String?>(null)
-    private val _backupNotBefore = MutableStateFlow(0L)
+    private val _backupNotBefore = MutableStateFlow(Long.MAX_VALUE) // closed: nothing is eligible until the real value is known
     private val backupEnabledLoaded = CompletableDeferred<Unit>()
     private val backupDatabaseIdLoaded = CompletableDeferred<Unit>()
     private val backupNotBeforeLoaded = CompletableDeferred<Unit>()
@@ -428,7 +429,7 @@ class AppContainer(
             // The backup is state based and has its own job: it neither waits for nor is affected by the memory summarizer.
             appScope.launch {
                 try {
-                    backup.syncAll()
+                    if (backup.syncAll() == FlushResult.RETRY) backup.requestSync() // the worker resends when online
                 } catch (e: CancellationException) {
                     if (!currentCoroutineContext().isActive) throw e
                 } catch (_: Throwable) {
@@ -465,7 +466,7 @@ class AppContainer(
             }
         }
         appScope.launch { collectFailClosed(settings.backupDatabaseId, backupDatabaseIdLoaded, { _backupDatabaseId.value = null }) { _backupDatabaseId.value = it } }
-        appScope.launch { collectFailClosed(settings.backupNotBefore, backupNotBeforeLoaded, { _backupNotBefore.value = 0L }) { _backupNotBefore.value = it } }
+        appScope.launch { collectFailClosed(settings.backupNotBefore, backupNotBeforeLoaded, { _backupNotBefore.value = Long.MAX_VALUE }) { _backupNotBefore.value = it } }
         appScope.launch {
             try { quietly {
                 servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->
@@ -755,6 +756,7 @@ class AppContainer(
     /** Tests only: stops background work and closes an in-memory database. */
     fun close() {
         appScope.cancel()
+        BackupFlushHolder.runner = null
         if (inMemoryDatabase && databaseLazy.isInitialized()) database.close()
     }
 

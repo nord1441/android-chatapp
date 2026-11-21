@@ -345,6 +345,60 @@ class BackupSyncTest {
     }
 
     @Test
+    fun sync_truncatesEmotionAndLabelToTheEncoderLimitWithoutSplittingSurrogates() = runBlocking {
+        val s = session()
+        val emotion = "a".repeat(63) + "😀" + "b" // a code point cut would be 65 UTF-16 units: the encoder would reject it
+        db.chatDao().appendWithAttachments(
+            uk.nordtek.characterchat.data.MessageEntity(sessionId = s.id, role = "assistant", text = "t", emotion = emotion,
+                createdAt = t0.toEpochMilli(), llmLabel = "😀".repeat(300)), emptyList(),
+        )
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(BackupStatus.PENDING, db.backupStateDao().get(s.id)!!.status)
+        val line = decoded(writer.pages.keys.single()).single()
+        assertEquals("a".repeat(63), line.emotion)
+        assertEquals(256, line.llmLabel!!.length) // 128 whole pairs = 256 UTF-16 units
+        assertEquals(256, creates().single().llmLabel.codePointCount(0, creates().single().llmLabel.length))
+    }
+
+    @Test
+    fun sync_cutsCharacterNameAtOneHundredCodePoints() = runBlocking {
+        val s = session()
+        say(s, "a")
+        BackupSync(chats, db.backupStateDao(), writer, { "😀".repeat(150) }, config, scheduler, clock).syncAll()
+        val c = creates().single()
+        assertEquals(100, c.characterName.codePointCount(0, c.characterName.length))
+    }
+
+    @Test
+    fun sync_unnormalisableDatabaseIdDoesNotCreateAPageOnEveryPass() = runBlocking {
+        databaseId = "not-a-notion-id"
+        val s = session()
+        say(s, "1")
+        val sy = sync()
+        sy.syncAll()
+        chats.append(s.id, "user", "2", null, t0)
+        sy.syncAll()
+        assertEquals(1, creates().size)
+        assertEquals(2, appends().size)
+    }
+
+    @Test
+    fun sync_bookkeepingFailureOfOneSessionDoesNotAbortThePass() = runBlocking {
+        val a = session()
+        val b = session()
+        say(a, "a1")
+        say(b, "b1")
+        val real = db.backupStateDao()
+        val flaky = object : uk.nordtek.characterchat.data.BackupStateDao by real {
+            override suspend fun upsert(e: BackupStateEntity) { if (e.sessionId == a.id) error("disk") else real.upsert(e) }
+        }
+        writer.script = { if (writer.attempts.size == 1) throw transient() }
+        val r = BackupSync(chats, flaky, writer, { "Miku" }, config, scheduler, clock).syncAll()
+        assertEquals(FlushResult.RETRY, r)
+        assertEquals(0, real.get(b.id)!!.writtenSeq)
+    }
+
+    @Test
     fun requestSync_onlyWakesTheScheduler() {
         sync().requestSync()
         assertEquals(1, scheduler.count)
