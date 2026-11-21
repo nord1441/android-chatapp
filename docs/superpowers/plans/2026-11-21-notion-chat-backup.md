@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - バックアップDBは記憶DB（`memoryDatabaseId()`）と**別のID**でなければならない。設定時に同一IDを拒否する（記憶DB側を同じIDに変えることも拒否）。
-- 書き込み・読み出しに使う MCP ツールは固定の許可リスト: `notion-create-pages`, `notion-update-page`, `notion-fetch`, `notion-search`, `notion-update-data-source`（列追加のみ）。引数は定数とアプリが作った値だけで組み、LLM の出力を混ぜない。AI のツール定義にはバックアップDBを出さない。
+- 書き込み・読み出しに使う MCP ツールは固定の許可リスト: `notion-create-pages`, `notion-update-page`, `notion-fetch`, `notion-query-data-sources`（一覧。`view` モード）, `notion-update-data-source`（列追加のみ）。`notion-search` は使わない（Task 1 の発見: 続きの取得もプロパティも無い）。引数は定数とアプリが作った値だけで組み、LLM の出力を混ぜない。AI のツール定義にはバックアップDBを出さない。
 - バックアップする文章は `NotionText` を**通さない**（可逆性優先）。往復で一字一句同じであること。
 - 復元で作るのは「user / assistant の文章メッセージ」だけ。Notion 側の文字列を、パス・ID・設定・ツール実行として解釈しない。
 - 画面に出す文言は日本語の固定文。例外メッセージや Notion の返答をそのまま出さない。
@@ -126,7 +126,7 @@ object BackupTranscript {
   - `decode_rejectsUnknownVersion`, `decode_rejectsRoleOutsideUserAssistant`, `decode_rejectsNegativeOrHugeSeq`, `decode_rejectsOverLimit`（件数・1件の文字数・合計）, `decode_rejectsGarbageLine`（JSON でない行を含む）→ いずれも `Rejected` で、部分的な `Ok` を返さない。
   - `encode_neverEmitsRawBackticksFromText`: テキストに含まれるバッククォートは、出力のコードブロックの区切りと混ざらない（本文中の ``` が出力に生のまま現れない）。
 - [ ] **Step 2: Run:** `./gradlew :app:testDebugUnitTest --tests '*BackupTranscriptTest'` → FAIL。
-- [ ] **Step 3: Implement** `BackupTranscript`。1行1JSON（`seq`, `p`/`n` = 分割の番号と総数, `role`, `text`, `emotion`, `at`, `llm`）をコードブロックに入れる。JSON 文字列中のバッククォート・`<`・`>`・`&` は `\uXXXX` でエスケープして、Notion のマークアップに解釈されないようにする。`NotionText` は使わない。結合は `seq` ごとに `p` の順。
+- [ ] **Step 3: Implement** `BackupTranscript`。1行1JSON（`seq`, `p`/`n` = 分割の番号と総数, `role`, `text`, `emotion`, `at`, `llm`）をコードブロックに入れる。JSON 文字列中のバッククォート・`<`・`>`・`&` は `\uXXXX` でエスケープして、Notion のマークアップに解釈されないようにする。`NotionText` は使わない。結合は `seq` ごとに `p` の順。Task 1 の発見に従う: 本文は**必ず言語名つきのフェンス付きコードブロックに入れる**（平文は Markdown として解釈され往復しない。言語名は固定で付け、戻りの言語名は読み捨てる）。追記のたびに別のコードブロックになるので、`decode` は本文中の**全コードブロック**を順に読む。1行の長さは安全側に 1500 文字以内に分割する。日時は UTC で戻るので `createdAt` は epoch millis のままJSON内に持つ（プロパティ側の日時には頼らない）。
 - [ ] **Step 4: Run** → PASS。
 - [ ] **Step 5: Commit**
 
@@ -169,7 +169,7 @@ interface BackupWriter {
   - `appendTranscript_usesInsertContentAtEnd_andUpdatesCountColumn`
   - `append_toPageOutsideBackupDatabase_isRejectedWithoutCalling`: 親がバックアップDBでないページ（`FakeNotion.parents` で別DBにする）への `appendTranscript` / `readPage` は `NotionWriteException(PERMANENT)` で、書き込みツールが呼ばれない。親が解決できないときも拒否（TRANSIENT）。
   - `onlyAllowlistedToolsAreCalled`: 全メソッドを通して、`FakeRawHost.calls` のツール名が許可リストだけ。
-  - `listSessions_parsesPagesAndCursor`（Task 1 の `search-datasource*.json` を使う。2ページ目の続きも）
+  - `listSessions_parsesPagesAndCursor`（Task 1 の `query-view-page1.json` / `query-view-last-page.json` を使う。`next_cursor` を `start_cursor` に渡して続きを取る。順序が不定なので、一覧は `最終更新` の新しい順にアプリ側で並べ替える。タイトルの `\[` `\]` は元に戻す）
   - `readPage_returnsRecordedContentVerbatim`（Task 1 の `fetch-page.txt`）
   - `ensureDatabaseProperties_addsOnlyConstantColumns`（`isSafeStatement` 相当の検査が通らない文は送らない）
 - [ ] **Step 2: Run:** `./gradlew :app:testDebugUnitTest --tests '*McpBackupWriterTest'` → FAIL。

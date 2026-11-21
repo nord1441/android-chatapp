@@ -34,7 +34,7 @@
 
 ## 制約（調べて分かったこと）
 
-- Notion との通信は MCP（OAuth）経由のツール呼び出しだけ。REST API を直接叩く経路はない。書き込みも読み戻しも MCP ツール（`notion-create-pages`、`notion-update-page`、`notion-fetch`、`notion-search` など）の範囲で行う。
+- Notion との通信は MCP（OAuth）経由のツール呼び出しだけ。REST API を直接叩く経路はない。書き込みも読み戻しも MCP ツール（`notion-create-pages`、`notion-update-page`、`notion-fetch`、`notion-query-data-sources` など）の範囲で行う。
 - 今の安全モデル（`NotionScopePolicy`）は、AI が触れる範囲を「記憶用の専用DB1つ」に厳密に絞っている。**バックアップDBを記憶DBと別にすれば、AI からは範囲外として拒否される**（この性質を設計の土台にする）。
 - アプリ自身の書き込みは `NotionWriter` 経由の記憶用（`McpNotionWriter`）で、AI 用の `PolicyToolHost` を通している。バックアップの書き込み・読み出しは別の経路（生のホスト）を使うため、**アプリ側で独自の範囲チェックが要る**（下記）。
 - README の記載どおり、Notion の応答形式（`notion-fetch` / `notion-create-pages` / `notion-search`）は実際の Notion で未検証。一覧の取得と本文の読み戻しは、この未検証の部分に最も依存する。
@@ -117,6 +117,10 @@
 - 「会話履歴・キャラクター・背景は端末内のみ」の記述を、「会話の全文を Notion のバックアップDBに保存できる（任意・初期オフ）」に直す。
 - プライバシーの概要・既知の制限に、「Notion には平文で置かれる」「AI はバックアップDBを読めない」「写真・キャラ素材は含まれない」を追記する。
 - 「Notion の安全モデル」に、バックアップDBの扱い（AI の範囲外、アプリ自身の範囲チェック）を追記する。
+
+## 確認の結果（Task 1、2026-11-21）
+
+実際の Notion で検証済み（`docs/superpowers/spikes/2026-11-21-backup-notion-spike.md`）。本文は必ず言語名つきのフェンス付きコードブロックに入れる（平文は往復しない）。一覧は `notion-search` ではなく `notion-query-data-sources`（view モード、カーソル付き、プロパティ付き）を使う。日時は UTC で戻る。
 
 ## 確認の順序（最初にやること）
 
