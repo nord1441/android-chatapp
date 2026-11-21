@@ -359,4 +359,91 @@ class BackupTranscriptTest {
         assertEquals(null to null, BackupTranscript.fitLabels(null, null))
         assertEquals("e".repeat(64) to "l".repeat(256), BackupTranscript.fitLabels("e".repeat(70), "l".repeat(300)))
     }
+
+    // ---- hash chain ----
+
+    private fun chained(from: Int, count: Int, prev: Line? = null, tag: String = ""): List<Line> {
+        val out = ArrayList<Line>()
+        var before = prev
+        for (i in from until from + count) {
+            val l = Line(i, if (i % 2 == 0) "user" else "assistant", "m$i$tag", null, 1_700_000_000_000L + i, null,
+                prevHash = if (i == 0) "" else before?.let(BackupTranscript::chainHash))
+            out += l
+            before = l
+        }
+        return out
+    }
+
+    @Test
+    fun chainHash_isStable12HexAndDependsOnEveryField() {
+        val base = line(3, "hello", role = "user", at = 5)
+        val h = BackupTranscript.chainHash(base)
+        assertEquals(h, BackupTranscript.chainHash(base.copy(emotion = "joy", llmLabel = "x", prevHash = "zz")))
+        assertEquals(12, h.length)
+        assertTrue(h.all { it in "0123456789abcdef" })
+        assertEquals(4, listOf(base.copy(seq = 4), base.copy(role = "assistant"), base.copy(createdAt = 6), base.copy(text = "hellp")).map(BackupTranscript::chainHash).toSet().size)
+        assertFalse(h in listOf(base.copy(seq = 4), base.copy(role = "assistant"), base.copy(createdAt = 6), base.copy(text = "hellp")).map(BackupTranscript::chainHash))
+    }
+
+    @Test
+    fun chain_roundTripKeepsPrevHash() {
+        val lines = chained(0, 5)
+        val ok = decodeOk(pageOf(BackupTranscript.encode(lines)))
+        assertEquals(lines, ok.lines)
+        assertEquals("", ok.lines[0].prevHash)
+        assertEquals(BackupTranscript.chainHash(lines[3]), ok.lines[4].prevHash)
+    }
+
+    @Test
+    fun chain_legacyLinesWithoutHashAreAccepted_andChainMayContinueFromThem() {
+        val legacy = (0..2).map { line(it, "old$it") }
+        val next = Line(3, "assistant", "new", null, 9, null, prevHash = BackupTranscript.chainHash(legacy[2]))
+        val ok = decodeOk(pageOf(BackupTranscript.encode(legacy), BackupTranscript.encode(listOf(next))))
+        assertEquals(legacy + next, ok.lines)
+        assertTrue(ok.lines.take(3).all { it.prevHash == null })
+    }
+
+    @Test
+    fun chain_foreignTailIsNotRead_andIsNotAnError() {
+        val a = chained(0, 12)
+        val b10 = Line(10, "user", "B-10", null, 77, null, prevHash = BackupTranscript.chainHash(a[9]))
+        val b11 = Line(11, "assistant", "B-11", null, 78, null, prevHash = BackupTranscript.chainHash(b10))
+        val b12 = Line(12, "user", "B-12", null, 79, null, prevHash = BackupTranscript.chainHash(b11))
+        val page = pageOf(BackupTranscript.encode(a), BackupTranscript.encode(listOf(b10, b11, b12)))
+        assertEquals(a, decodeOk(page).lines)
+    }
+
+    @Test
+    fun chain_foreignMultiPartLineWithMissingPartDoesNotCorruptThePage() {
+        val a = chained(0, 3)
+        val bad = Line(3, "user", "x".repeat(4000), null, 1, null, prevHash = "ffffffffffff")
+        val partial = BackupTranscript.encode(listOf(bad)).lines().filter { it.startsWith("{") }.dropLast(1)
+        val page = pageOf(BackupTranscript.encode(a), fence(*partial.toTypedArray()))
+        assertEquals(a, decodeOk(page).lines)
+    }
+
+    @Test
+    fun chain_incompleteChainedLineThatIsAcceptedStillCorrupts() {
+        val a = chained(0, 2)
+        val ok3 = Line(2, "user", "y".repeat(4000), null, 1, null, prevHash = BackupTranscript.chainHash(a[1]))
+        val partial = BackupTranscript.encode(listOf(ok3)).lines().filter { it.startsWith("{") }.dropLast(1)
+        assertEquals(Reject.CORRUPT, rejected(pageOf(BackupTranscript.encode(a), fence(*partial.toTypedArray()))))
+    }
+
+    @Test
+    fun chain_firstLineWithNonEmptyHash_andGapLines_areNotAccepted() {
+        val first = Line(0, "user", "a", null, 1, null, prevHash = "abcabcabcabc")
+        assertEquals(emptyList<Line>(), decodeOk(pageOf(BackupTranscript.encode(listOf(first)))).lines)
+        val a = chained(0, 2)
+        val gap = Line(3, "user", "c", null, 3, null, prevHash = "abcabcabcabc") // seq 2 is missing
+        assertEquals(a, decodeOk(pageOf(BackupTranscript.encode(a), BackupTranscript.encode(listOf(gap)))).lines)
+    }
+
+    @Test
+    fun chain_wideLabelsStillFitTheLineBudget() {
+        val (e, l) = BackupTranscript.fitLabels("e".repeat(64), "`".repeat(256))
+        val ln = Line(Int.MAX_VALUE / 8, "assistant", "t", e, Long.MIN_VALUE, l, prevHash = "abcdefabcdef")
+        val out = BackupTranscript.encode(listOf(ln))
+        assertTrue(out.lines().filter { it.startsWith("{") }.all { it.length <= BackupTranscript.MAX_LINE_CHARS })
+    }
 }

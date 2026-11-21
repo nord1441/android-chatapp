@@ -54,7 +54,7 @@ object BackupTranscript {
     fun fitLabels(emotion: String?, llm: String?): Pair<String?, String?> {
         val e = emotion?.let { cutUnits(it, MAX_EMOTION_CHARS) }
         val l = llm?.let { cutUnits(it, MAX_LLM_CHARS) } ?: return e to null
-        val fixed = lineJson(Int.MAX_VALUE, WORST_INT, WORST_INT, "assistant", "\"\"", e, Long.MIN_VALUE, null).length - "null".length
+        val fixed = lineJson(Int.MAX_VALUE, WORST_INT, WORST_INT, "assistant", "\"\"", e, Long.MIN_VALUE, null, "0".repeat(HASH_CHARS)).length - "null".length
         val room = MAX_LINE_CHARS - MIN_TEXT_BUDGET - fixed - 2 // the llm's quotes
         return e to cutEscaped(l, maxOf(room, 0))
     }
@@ -80,7 +80,25 @@ object BackupTranscript {
         return s.substring(0, i)
     }
 
-    data class Line(val seq: Int, val role: String, val text: String, val emotion: String?, val createdAt: Long, val llmLabel: String?)
+    /**
+     * [prevHash] chains a line to the one before it: null = a line written before chains existed (not checked), "" = the
+     * first message, otherwise [chainHash] of the previous message. A reader drops lines whose chain does not fit what it
+     * already accepted, so a stale writer's continuation never joins another writer's history.
+     */
+    data class Line(
+        val seq: Int, val role: String, val text: String, val emotion: String?, val createdAt: Long, val llmLabel: String?,
+        val prevHash: String? = null,
+    )
+
+    /** Short fingerprint of a message (seq, role, time, text) for the next line's [Line.prevHash]; labels are not part of it. */
+    fun chainHash(line: Line): String {
+        val d = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("${line.seq}\n${line.role}\n${line.createdAt}\n${line.text}".toByteArray(Charsets.UTF_8))
+        return d.take(HASH_BYTES).joinToString("") { "%02x".format(it) }
+    }
+
+    private const val HASH_BYTES = 6
+    private const val HASH_CHARS = HASH_BYTES * 2
 
     data class Limits(val maxMessages: Int = 20_000, val maxMessageChars: Int = 200_000, val maxTotalChars: Int = 8_000_000)
 
@@ -107,7 +125,8 @@ object BackupTranscript {
             require(l.text.length <= limits.maxMessageChars) { "text too long" }
             require((l.emotion?.length ?: 0) <= MAX_EMOTION_CHARS) { "emotion too long" }
             require((l.llmLabel?.length ?: 0) <= MAX_LLM_CHARS) { "llm label too long" }
-            fun format(p: String, n: String, text: String) = lineJson(l.seq, p, n, l.role, text, l.emotion, l.createdAt, l.llmLabel)
+            require((l.prevHash?.length ?: 0) <= HASH_CHARS) { "prev hash too long" }
+            fun format(p: String, n: String, text: String) = lineJson(l.seq, p, n, l.role, text, l.emotion, l.createdAt, l.llmLabel, l.prevHash)
             // worst-case digits for p / n so the budget holds for any part count
             val budget = MAX_LINE_CHARS - format(WORST_INT, WORST_INT, "\"\"").length
             require(budget >= MIN_TEXT_BUDGET) { "emotion / llm label leave no room in the line" }
@@ -119,9 +138,10 @@ object BackupTranscript {
 
     private const val WORST_INT = "2147483647"
 
-    private fun lineJson(seq: Int, p: String, n: String, role: String, textJson: String, emotion: String?, at: Long, llm: String?) =
+    private fun lineJson(seq: Int, p: String, n: String, role: String, textJson: String, emotion: String?, at: Long, llm: String?, prevHash: String?) =
         "{\"seq\":$seq,\"p\":$p,\"n\":$n,\"role\":${quote(role)},\"text\":$textJson," +
-            "\"emotion\":${quoteOrNull(emotion)},\"at\":$at,\"llm\":${quoteOrNull(llm)}}"
+            "\"emotion\":${quoteOrNull(emotion)},\"at\":$at,\"llm\":${quoteOrNull(llm)}" +
+            (if (prevHash != null) ",\"h\":${quote(prevHash)}" else "") + "}"
 
     fun decode(pageContent: String, limits: Limits = Limits()): Decoded =
         try {
@@ -138,7 +158,7 @@ object BackupTranscript {
 
     private fun reject(reason: Reject): Nothing = throw Rejection(reason)
 
-    private class Group(val n: Int, val role: String, val emotion: String?, val at: Long, val llm: String?) {
+    private class Group(val n: Int, val role: String, val emotion: String?, val at: Long, val llm: String?, val prevHash: String?) {
         val parts = HashMap<Int, String>()
     }
 
@@ -177,6 +197,7 @@ object BackupTranscript {
             val emotion = o.stringOrNull("emotion")
             val at = o.long("at")
             val llm = o.stringOrNull("llm")
+            val prevHash = if ("h" in o) (o.string("h") ?: reject(Reject.CORRUPT)) else null
             if (role !in roles) reject(Reject.CORRUPT)
             if (seq < 0 || seq.toLong() > limits.maxMessages.toLong() * SEQ_FACTOR) reject(Reject.CORRUPT)
             if (n < 1 || p < 0 || p >= n) reject(Reject.CORRUPT)
@@ -184,8 +205,11 @@ object BackupTranscript {
             if (text.length > limits.maxMessageChars) reject(Reject.TOO_LARGE)
             if ((emotion?.length ?: 0) > MAX_EMOTION_CHARS || (llm?.length ?: 0) > MAX_LLM_CHARS) reject(Reject.TOO_LARGE)
             if (seq in done) continue // retry wrote this message again: first complete copy wins
+            if (prevHash != null && prevHash.length > HASH_CHARS) reject(Reject.CORRUPT)
+            // a chained line that does not continue what was accepted so far belongs to a stale writer: never read it
+            if (prevHash != null && !chainFits(seq, prevHash, done)) continue
 
-            val g = pending.getOrPut(seq) { Group(n, role, emotion, at, llm) }
+            val g = pending.getOrPut(seq) { Group(n, role, emotion, at, llm, prevHash) }
             if (g.n != n || g.role != role || g.emotion != emotion || g.at != at || g.llm != llm) reject(Reject.CORRUPT)
             g.parts.putIfAbsent(p, text)
             if (g.parts.size == n) {
@@ -195,13 +219,16 @@ object BackupTranscript {
                 total += sb.length + (emotion?.length ?: 0) + (llm?.length ?: 0)
                 if (total > limits.maxTotalChars) reject(Reject.TOO_LARGE)
                 pending.remove(seq)
-                done[seq] = Line(seq, role, sb.toString(), emotion, at, llm)
+                done[seq] = Line(seq, role, sb.toString(), emotion, at, llm, g.prevHash)
                 if (done.size > limits.maxMessages) reject(Reject.TOO_LARGE)
             }
         }
         if (pending.isNotEmpty()) reject(Reject.CORRUPT)
         return Decoded.Ok(sync, done.values.sortedBy { it.seq })
     }
+
+    private fun chainFits(seq: Int, prevHash: String, done: Map<Int, Line>): Boolean =
+        if (seq == 0) prevHash.isEmpty() else done[seq - 1]?.let { chainHash(it) == prevHash } ?: false
 
     /** Bodies (non-blank lines) of every fenced code block after `<content>` (or of the whole text). */
     private fun codeBlocks(page: String): List<List<String>> {
