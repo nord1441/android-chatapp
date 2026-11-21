@@ -8,6 +8,7 @@ import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.character.CharacterRepository
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.chat.RestoredMessage
+import uk.nordtek.characterchat.memory.NotionIds
 import uk.nordtek.characterchat.memory.NotionWriteException
 import java.time.Clock
 
@@ -24,10 +25,12 @@ sealed interface RestoreResult {
 }
 
 /**
- * Brings a backed-up conversation back as a NEW local session. The backup page is untrusted (anyone with access to the
- * Notion database can edit it): it is decoded with the default limits and a rejected page stores nothing. Restoring never
- * changes or deletes an existing session and creates no backup_state row, so the next sync writes the restored history
- * (which [onImported] asks for) to a new page and leaves the original page alone.
+ * Takes a backed-up conversation over under its OWN syncId and page (the same conversation as on the other device, not a
+ * copy), as the catch-up sync does for conversations it finds. The page is recorded in backup_state with everything on it
+ * already written, so nothing is written back and later messages are appended to the same page. The backup page is
+ * untrusted (anyone with access to the Notion database can edit it): it is decoded with the default limits and a rejected
+ * page stores nothing. Restoring never changes or deletes an existing session. A conversation whose syncId is already
+ * here (deleted ones and older restored copies included) is [RestoreResult.AlreadyImported].
  */
 class BackupRestorer(
     private val writer: BackupWriter,
@@ -79,7 +82,10 @@ class BackupRestorer(
         val messages = decoded.lines.map {
             RestoredMessage(it.role, it.text, it.emotion?.let(Emotion::fromTag), java.time.Instant.ofEpochMilli(it.createdAt), it.llmLabel)
         }
-        val session = chats.importRestored(character.id, title, decoded.syncId, clock.instant(), messages)
+        val session = chats.importSynced(
+            character.id, title, decoded.syncId, clock.instant(), messages,
+            pageId = summary.pageId, databaseId = NotionIds.normalize(db) ?: db, knownUpdated = summary.lastUpdated.epochSecond,
+        )
         onImported()
         return RestoreResult.Imported(session.id)
     }

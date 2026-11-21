@@ -77,7 +77,7 @@ class BackupRestorerTest {
     private suspend fun allSessions() = db.chatDao().let { dao -> (1L..50L).mapNotNull { dao.getSession(it) } }
 
     @Test
-    fun restore_createsNewSessionWithAllMessagesInOrder_andNewSyncId() = runBlocking {
+    fun restore_createsTheSessionWithAllMessagesInOrder_underTheSourceSyncId() = runBlocking {
         val mikuId = character("Miku")
         val r = restorer.restore(candidate(page()), mikuId)
         val id = (r as RestoreResult.Imported).sessionId
@@ -85,9 +85,9 @@ class BackupRestorerTest {
         assertEquals(mikuId, s.characterId)
         assertEquals("元のタイトル", s.title)
         assertEquals(t0, s.startedAt)
-        assertEquals(t0, s.lastActivityAt)
-        assertNotEquals("src-1", s.syncId)
-        assertTrue(s.syncId.isNotBlank())
+        assertEquals(Instant.ofEpochMilli(3_000), s.lastActivityAt) // the last message's time, not the restore time
+        assertEquals("src-1", s.syncId) // the same conversation, not a copy
+        assertNull(s.restoredFromSyncId)
         assertNull(s.notionPageId)
         val m = chats.messagesOf(id)
         assertEquals(listOf("こんにちは", "やあ", "元気?"), m.map { it.text })
@@ -116,16 +116,33 @@ class BackupRestorerTest {
     }
 
     @Test
-    fun restore_setsRestoredFromSyncId_andSecondRestoreIsAlreadyImported() = runBlocking {
+    fun restore_recordsTheSourcePage_andSecondRestoreIsAlreadyImported() = runBlocking {
         val mikuId = character("Miku")
         val s = page()
         val id = (restorer.restore(candidate(s), mikuId) as RestoreResult.Imported).sessionId
-        assertEquals("src-1", chats.get(id)!!.restoredFromSyncId)
+        val st = db.backupStateDao().get(id)!!
+        assertEquals(s.pageId, st.pageId)
+        assertEquals(DB, st.databaseId)
+        assertEquals(2, st.writtenSeq) // everything on the page is already written: nothing goes back
+        assertEquals(s.lastUpdated.epochSecond, st.knownUpdated)
         // a stale candidate (alreadyImported = false) is still refused, nothing is added
         assertEquals(RestoreResult.AlreadyImported, restorer.restore(RestoreCandidate(s, false, listOf(mikuId)), mikuId))
         assertEquals(1, allSessions().size)
         assertEquals(1, imported)
         assertTrue(candidate(s).alreadyImported)
+    }
+
+    @Test
+    fun restore_ofADeletedConversationOrAnOldRestoredCopy_isAlreadyImported() = runBlocking {
+        val mikuId = character("Miku")
+        val gone = chats.startSession(mikuId, t0)
+        chats.deleteLocal(gone.id)
+        assertEquals(RestoreResult.AlreadyImported, restorer.restore(candidate(page(syncId = gone.syncId)), mikuId))
+        // a copy made by the earlier restore (its own syncId, restoredFromSyncId = the page's) stays a separate conversation
+        chats.importRestored(mikuId, "copy", "src-1", t0, emptyList())
+        assertEquals(RestoreResult.AlreadyImported, restorer.restore(candidate(page(syncId = "src-1", pageId = "b".repeat(32))), mikuId))
+        assertEquals(2, allSessions().size)
+        assertTrue(db.backupStateDao().pageOwners().isEmpty())
     }
 
     @Test
@@ -206,6 +223,7 @@ class BackupRestorerTest {
         }
         assertTrue(allSessions().isEmpty())
         assertEquals(0, db.query("SELECT COUNT(*) FROM messages", null).use { it.moveToFirst(); it.getInt(0) })
+        assertTrue(db.backupStateDao().pageOwners().isEmpty())
         assertEquals(0, imported)
     }
 
@@ -238,7 +256,7 @@ class BackupRestorerTest {
     }
 
     @Test
-    fun restore_thenSync_writesFullHistoryToNewPage() = runBlocking {
+    fun restore_thenSync_writesNothingUntilThereIsSomethingNew_thenAppendsToTheSamePage() = runBlocking {
         val mikuId = character("Miku")
         val src = page()
         val before = writer.pages.getValue(src.pageId).toString()
@@ -248,14 +266,20 @@ class BackupRestorerTest {
             override fun databaseId() = DB
             override fun notBefore() = 0L
         }
-        BackupSync(chats, db.backupStateDao(), writer, { "Miku" }, config, FakeFlushScheduler(), clock, ZoneOffset.UTC).syncAll()
-        val creates = writer.done.filterIsInstance<FakeBackupWriter.Call.Create>()
-        assertEquals(1, creates.size)
-        val newPage = writer.pages.entries.single { it.key != src.pageId }
-        val d = BackupTranscript.decode(newPage.value.toString()) as BackupTranscript.Decoded.Ok
-        assertEquals(chats.get(id)!!.syncId, d.syncId)
-        assertEquals(listOf("こんにちは", "やあ", "元気?"), d.lines.map { it.text })
-        assertEquals(before, writer.pages.getValue(src.pageId).toString()) // the original page is untouched
+        val sync = BackupSync(chats, db.backupStateDao(), writer, { "Miku" }, config, FakeFlushScheduler(), clock, ZoneOffset.UTC)
+        sync.syncAll()
+        assertTrue(writer.done.isEmpty())
+        assertEquals(before, writer.pages.getValue(src.pageId).toString()) // the page is untouched: no echo, no copy
+        chats.append(id, "assistant", "続き", null, t0.plusSeconds(6))
+        sync.syncAll()
+        assertTrue(writer.done.filterIsInstance<FakeBackupWriter.Call.Create>().isEmpty())
+        assertEquals(listOf(src.pageId), writer.pages.keys.toList())
+        val append = writer.done.filterIsInstance<FakeBackupWriter.Call.Append>().single()
+        assertEquals(src.pageId, append.pageId)
+        assertEquals(4, append.messageCount)
+        val d = BackupTranscript.decode(writer.pages.getValue(src.pageId).toString()) as BackupTranscript.Decoded.Ok
+        assertEquals("src-1", d.syncId)
+        assertEquals(listOf("こんにちは", "やあ", "元気?", "続き"), d.lines.map { it.text }) // the chain continues the old lines
     }
 
     @Test
