@@ -68,7 +68,7 @@ private fun SectionTitle(text: String) =
 
 @Composable
 private fun SwitchCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) {
-    val canEnable = state.enabled || state.databaseId != null
+    val canEnable = state.enabled || (state.databaseId != null && state.status != BackupDbStatus.CHECKING)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(

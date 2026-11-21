@@ -37,6 +37,11 @@ class BackupSettingsContentTest {
         rule.onNodeWithText("会話をNotionにバックアップする").assertIsNotEnabled()
     }
 
+    @Test fun switchIsDisabledWhileChecking() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", status = BackupDbStatus.CHECKING))
+        rule.onNodeWithText("会話をNotionにバックアップする").assertIsNotEnabled()
+    }
+
     @Test fun switchOnlyAsksForConfirmation() {
         show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef"))
         rule.onNodeWithText("会話をNotionにバックアップする").assertIsEnabled().performClick()

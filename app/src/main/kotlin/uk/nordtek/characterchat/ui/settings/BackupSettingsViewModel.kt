@@ -44,11 +44,27 @@ class BackupSettingsViewModel(
 
     private var checkJob: Job? = null
 
+    /** The id whose check last succeeded; READY only counts while it is also the saved id. */
+    private var readyFor: String? = null
+
     private fun launch(block: suspend () -> Unit): Job = viewModelScope.launch(dispatcher) { block() }
 
     init {
         launch { port.enabled.collect { on -> _state.update { it.copy(enabled = on) } } }
-        launch { port.databaseId.collect { id -> _state.update { it.copy(databaseId = id?.takeIf(String::isNotBlank)) } } }
+        launch {
+            port.databaseId.collect { raw ->
+                val id = raw?.takeIf(String::isNotBlank)
+                _state.update {
+                    val stale = it.status == BackupDbStatus.READY && id != readyFor
+                    if (stale) readyFor = null
+                    it.copy(
+                        databaseId = id,
+                        status = if (stale) BackupDbStatus.NONE else it.status,
+                        confirmEnable = it.confirmEnable && !stale,
+                    )
+                }
+            }
+        }
         launch { port.pendingCount.collect { n -> _state.update { it.copy(pending = n) } } }
         launch { port.failedCount.collect { n -> _state.update { it.copy(failed = n) } } }
     }
@@ -60,15 +76,17 @@ class BackupSettingsViewModel(
             _state.update { it.copy(dbInputError = true, sameAsMemoryDb = false) }
             return
         }
+        // CHECKING right now (before anything suspends): the old READY must never be usable for the new id.
         _state.update { it.copy(dbInputError = false, sameAsMemoryDb = false) }
+        setStatus(BackupDbStatus.CHECKING)
         checkJob?.cancel()
         checkJob = launch {
             val memory = try { port.memoryDatabaseId.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             if (memory != null && (NotionIds.normalize(memory) ?: memory.trim()) == id) {
                 _state.update { it.copy(sameAsMemoryDb = true) }
+                setStatus(BackupDbStatus.NONE)
                 return@launch
             }
-            setStatus(BackupDbStatus.CHECKING)
             try {
                 port.setDatabaseId(id)
             } catch (e: CancellationException) {
@@ -86,13 +104,16 @@ class BackupSettingsViewModel(
     /** Runs the schema check again for the saved database. */
     fun recheckDatabase() {
         val id = _state.value.databaseId ?: return
+        if (_state.value.status == BackupDbStatus.CHECKING) return
+        setStatus(BackupDbStatus.CHECKING)
         checkJob?.cancel()
-        checkJob = launch { setStatus(BackupDbStatus.CHECKING); runEnsure(id) }
+        checkJob = launch { runEnsure(id) }
     }
 
     private suspend fun runEnsure(id: String) {
         val status = try {
             port.ensureDatabaseProperties(id)
+            readyFor = id
             BackupDbStatus.READY
         } catch (e: CancellationException) {
             throw e
@@ -101,25 +122,35 @@ class BackupSettingsViewModel(
         } catch (_: Exception) {
             BackupDbStatus.TRANSIENT
         }
+        if (status != BackupDbStatus.READY) readyFor = null
         setStatus(status)
     }
 
-    private fun setStatus(s: BackupDbStatus) = _state.update { it.copy(status = s) }
+    /** Anything but READY also closes the confirmation dialog. */
+    private fun setStatus(s: BackupDbStatus) = _state.update {
+        it.copy(status = s, confirmEnable = it.confirmEnable && s == BackupDbStatus.READY)
+    }
+
+    private fun isReady(): Boolean {
+        val st = _state.value
+        return st.status == BackupDbStatus.READY && st.databaseId != null && st.databaseId == readyFor
+    }
 
     // ---- switch -----------------------------------------------------------------------------------------------------
 
     /** First tap on the switch: needs a READY database (checked now when unknown), then only shows the dialog. */
     fun requestEnable() {
         val id = _state.value.databaseId ?: return
-        if (_state.value.status == BackupDbStatus.READY) {
+        if (_state.value.status == BackupDbStatus.CHECKING) return
+        if (isReady()) {
             _state.update { it.copy(confirmEnable = true) }
             return
         }
+        setStatus(BackupDbStatus.CHECKING)
         checkJob?.cancel()
         checkJob = launch {
-            setStatus(BackupDbStatus.CHECKING)
             runEnsure(id)
-            if (_state.value.status == BackupDbStatus.READY) _state.update { it.copy(confirmEnable = true) }
+            if (isReady() && _state.value.databaseId == id) _state.update { it.copy(confirmEnable = true) }
         }
     }
 
@@ -127,9 +158,11 @@ class BackupSettingsViewModel(
 
     /** The user confirmed the dialog and chose whether past conversations are backed up too. */
     fun confirmEnable(includePast: Boolean) {
-        if (!_state.value.confirmEnable) return
+        if (!_state.value.confirmEnable || !isReady()) return
         _state.update { it.copy(confirmEnable = false) }
-        launch { safely { port.setEnabled(true, includePast) } }
+        launch {
+            if (isReady()) safely { port.setEnabled(true, includePast) } // re-checked right before the write
+        }
     }
 
     /** Switching off is immediate and leaves Notion untouched. */

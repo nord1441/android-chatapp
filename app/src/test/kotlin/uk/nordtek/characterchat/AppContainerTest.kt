@@ -775,7 +775,7 @@ class AppContainerTest {
     }
 
     @Test
-    fun backupSettingsPortStoresNormalizedIdAndSetsNotBeforeOnEnable() = runBlocking {
+    fun backupSettingsPort_storesTheId_enableSetsNotBeforeZeroOrNow_offChangesNothingElse_retryRequestsSync() = runBlocking {
         val port = c.backupSettingsPort()
         port.setDatabaseId(dbBackup)
         assertEquals(dbBackup, port.databaseId.first())
@@ -790,6 +790,9 @@ class AppContainerTest {
         assertEquals(0L, c.settings.backupNotBefore.first())
         port.setDatabaseId(null)
         assertNull(port.databaseId.first())
+        val before = backupScheduler.count
+        assertEquals(0, port.retryFailed())
+        assertEquals(before + 1, backupScheduler.count) // a retry is followed by requestSync()
     }
 
     // ---- Task 19C-1: characters, background, licenses -------------------------------------------------------------

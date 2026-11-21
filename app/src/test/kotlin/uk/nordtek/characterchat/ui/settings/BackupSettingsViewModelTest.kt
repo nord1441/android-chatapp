@@ -1,8 +1,10 @@
 package uk.nordtek.characterchat.ui.settings
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -26,7 +28,8 @@ private class FakeBackupPort : BackupSettingsPort {
     val failed = MutableStateFlow(0)
     override val enabled = enabledFlow
     override val databaseId = db
-    override val memoryDatabaseId = memoryDb
+    var memoryGate: CompletableDeferred<Unit>? = null
+    override val memoryDatabaseId = flow { memoryGate?.await(); emit(memoryDb.value) }
     override val pendingCount = pending
     override val failedCount = failed
 
@@ -109,7 +112,7 @@ class BackupSettingsViewModelTest {
         assertTrue(vm.state.value.confirmEnable)
     }
 
-    @Test fun enable_withPastTrue_setsNotBeforeZero() = runBlocking {
+    @Test fun enable_withPastTrue_passesIncludePastTrueToThePort() = runBlocking {
         vm.submitDatabase(dbId)
         vm.requestEnable()
         vm.confirmEnable(includePast = true)
@@ -118,7 +121,7 @@ class BackupSettingsViewModelTest {
         assertTrue(vm.state.value.enabled)
     }
 
-    @Test fun enable_withPastFalse_setsNotBeforeNow() = runBlocking {
+    @Test fun enable_withPastFalse_passesIncludePastFalseToThePort() = runBlocking {
         vm.submitDatabase(dbId)
         vm.requestEnable()
         vm.confirmEnable(includePast = false)
@@ -165,5 +168,42 @@ class BackupSettingsViewModelTest {
         vm.recheckDatabase()
         assertEquals(BackupDbStatus.TRANSIENT, vm.state.value.status)
         assertFalse(vm.state.value.toString().contains("TOKEN"))
+    }
+
+    @Test fun submitNewId_thenImmediateRequestEnable_doesNothing() = runBlocking {
+        vm.submitDatabase(dbId)
+        assertEquals(BackupDbStatus.READY, vm.state.value.status)
+        port.log.clear()
+        port.memoryGate = CompletableDeferred() // the new submit suspends on the memory id read
+        vm.submitDatabase(otherId)
+        assertEquals(BackupDbStatus.CHECKING, vm.state.value.status) // synchronously, never the stale READY
+        vm.requestEnable()
+        assertFalse(vm.state.value.confirmEnable)
+        assertTrue(port.log.isEmpty()) // the old id is not re-checked either
+        port.memoryGate!!.complete(Unit)
+        assertEquals(listOf("db:$otherId", "ensure:$otherId"), port.log)
+        assertEquals(BackupDbStatus.READY, vm.state.value.status)
+    }
+
+    @Test fun databaseIdFlowEmittingADifferentId_resetsStatusAndIgnoresConfirm() = runBlocking {
+        vm.submitDatabase(dbId)
+        vm.requestEnable()
+        assertTrue(vm.state.value.confirmEnable)
+        port.log.clear()
+        port.db.value = otherId
+        assertEquals(BackupDbStatus.NONE, vm.state.value.status)
+        assertFalse(vm.state.value.confirmEnable)
+        vm.confirmEnable(includePast = true)
+        assertTrue(port.log.isEmpty())
+    }
+
+    @Test fun confirmEnable_isIgnoredWhenStatusIsNotReady() = runBlocking {
+        vm.submitDatabase(dbId)
+        vm.requestEnable()
+        port.ensureError = NotionWriteException(NotionWriteException.Kind.PERMANENT, "x")
+        vm.recheckDatabase()
+        assertEquals(BackupDbStatus.PERMANENT, vm.state.value.status)
+        vm.confirmEnable(includePast = true)
+        assertFalse(port.log.any { it.startsWith("enabled") })
     }
 }
