@@ -131,4 +131,10 @@ data class BackupStateEntity(
     val attempts: Int = 0,
     val status: BackupStatus = BackupStatus.PENDING,
     val lastError: String? = null,
+    /** The page's "最終更新" (epoch seconds) when this device last read the page or wrote to it; 0 = never. */
+    @ColumnInfo(defaultValue = "0")
+    val knownUpdated: Long = 0,
+    /** The "最終更新" (epoch seconds) of a page version whose import was refused; -1 = none. That version is not read again. */
+    @ColumnInfo(defaultValue = "-1")
+    val rejectedUpdated: Long = -1,
 )

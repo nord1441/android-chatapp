@@ -139,4 +139,42 @@ class BackupSchemaTest {
         // no backup database configured: the switch reason does not apply
         assertEquals(listOf(oldBehind), backup.dirtySessionIds(500, ""))
     }
+
+    @Test
+    fun migration2to3_keepsBackupStateAndAddsPullColumns() {
+        helper.createDatabase("mig3.db", 2).apply {
+            execSQL("INSERT INTO backup_state (sessionId, pageId, databaseId, writtenSeq, attempts, status, lastError) VALUES (7, 'p', 'd', 4, 1, 'PENDING', NULL)")
+            close()
+        }
+        val migrated = helper.runMigrationsAndValidate("mig3.db", 3, true, MIGRATION_2_3)
+        migrated.query("SELECT pageId, writtenSeq, knownUpdated, rejectedUpdated FROM backup_state WHERE sessionId = 7").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("p", it.getString(0))
+            assertEquals(4, it.getInt(1))
+            assertEquals(0L, it.getLong(2))
+            assertEquals(-1L, it.getLong(3))
+        }
+    }
+
+    @Test
+    fun pageOwners_reportsPagesAndDeletedFlag_andSkipsRowsWithoutPage() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val d = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { db = it }
+        val chat = d.chatDao()
+        val backup = d.backupStateDao()
+        suspend fun session() = chat.insertSession(SessionEntity(characterId = 1, startedAt = 1, lastActivityAt = 1, notionPageId = null, title = ""))
+        val live = session()
+        val gone = session()
+        val noPage = session()
+        backup.upsert(BackupStateEntity(live, "p1", "d1"))
+        backup.upsert(BackupStateEntity(gone, "p2", null))
+        backup.upsert(BackupStateEntity(noPage, null, null))
+        chat.markDeleted(gone)
+        assertEquals(
+            listOf(PageOwner(live, "p1", "d1", false), PageOwner(gone, "p2", null, true)),
+            backup.pageOwners().sortedBy { it.sessionId },
+        )
+        assertEquals(0L, backup.get(live)!!.knownUpdated)
+        assertEquals(-1L, backup.get(live)!!.rejectedUpdated)
+    }
 }

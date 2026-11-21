@@ -7,8 +7,9 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+// Version 3 adds the pull bookkeeping columns of backup_state (see MIGRATION_2_3).
 // Version 2 adds session syncId, message seq and the backup_state table (see MIGRATION_1_2).
-@Database(entities = [CharacterEntity::class, SessionEntity::class, MessageEntity::class, AttachmentEntity::class, McpServerEntity::class, PendingOpEntity::class, BackupStateEntity::class], version = 2, exportSchema = true)
+@Database(entities = [CharacterEntity::class, SessionEntity::class, MessageEntity::class, AttachmentEntity::class, McpServerEntity::class, PendingOpEntity::class, BackupStateEntity::class], version = 3, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun characterDao(): CharacterDao
     abstract fun chatDao(): ChatDao
@@ -22,7 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun getInstance(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext, AppDatabase::class.java, "characterchat.db",
-            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
         }
     }
 }
@@ -51,5 +52,13 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 "`writtenSeq` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `status` TEXT NOT NULL, `lastError` TEXT, " +
                 "PRIMARY KEY(`sessionId`))",
         )
+    }
+}
+
+/** Adds backup_state.knownUpdated / rejectedUpdated (catch-up sync bookkeeping). */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE backup_state ADD COLUMN knownUpdated INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE backup_state ADD COLUMN rejectedUpdated INTEGER NOT NULL DEFAULT -1")
     }
 }

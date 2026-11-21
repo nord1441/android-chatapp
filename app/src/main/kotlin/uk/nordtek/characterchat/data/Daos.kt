@@ -325,4 +325,10 @@ interface BackupStateDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE syncId = :syncId OR restoredFromSyncId = :syncId)")
     suspend fun hasSyncId(syncId: String): Boolean
+
+    /** Every session that owns a backup page (deleted ones flagged), for matching the backup listing by page id. */
+    @Query("SELECT b.sessionId AS sessionId, b.pageId AS pageId, b.databaseId AS databaseId, s.deletedLocally AS deleted FROM backup_state b JOIN sessions s ON s.id = b.sessionId WHERE b.pageId IS NOT NULL")
+    suspend fun pageOwners(): List<PageOwner>
 }
+
+data class PageOwner(val sessionId: Long, val pageId: String, val databaseId: String?, val deleted: Boolean)
