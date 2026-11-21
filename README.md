@@ -1,6 +1,6 @@
 # CharacterChat（MMDキャラクターとおしゃべり）
 
-**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. Optionally (off by default), the full text of your conversations can also be backed up to a separate Notion database you choose and restored on another device as a new conversation; this backup is stored as plain text in Notion, the AI cannot read it, and photos and character assets are not included. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1 is a release candidate: automated tests pass, but device checks are still pending (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
+**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. Optionally (off by default), the full text of your conversations can also be backed up to a separate Notion database you choose and picked up on your other devices automatically (they join the same conversation; if two devices continued it differently, the one that wrote first wins and the other's part is kept as a separate branch conversation) or restored by hand; this backup is stored as plain text in Notion, the AI cannot read it, and photos and character assets are not included. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1 is a release candidate: automated tests pass, but device checks are still pending (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
 
 ---
 
@@ -18,7 +18,7 @@
 - LLM: OpenAI互換 / Anthropic / Gemini / Sakana。会話中にも切り替え可能
 - 背景: 画像・動画・標準グラデーション
 - 記憶（任意）: Notion の専用DBに1セッション1ページで要約を追記。AIが過去の記録を検索して使える
-- 会話のバックアップと復元（任意・初期オフ）: 会話の全文を、記憶とは別の Notion のバックアップ用データベースに1セッション1ページで保存し、別の端末で「バックアップから復元」で新しい会話として取り込める。AIはこのデータベースを読めない
+- 会話のバックアップと自動の取り込み（任意・初期オフ）: 会話の全文を、記憶とは別の Notion のバックアップ用データベースに1セッション1ページで保存します。他の端末は、同じデータベースを設定すれば、他の端末で進んだ会話を**同じ会話として自動で取り込み**ます（アプリを開いている間は約20秒おき、閉じている間は約15分おき）。取り込めない会話は「バックアップから復元」で手動で取り込めます。AIはこのデータベースを読めません。
 - MCP: Notion 以外の MCP サーバーも追加でき、ツールごとにオン/オフできる
 - オンボーディング: キャラ取り込み → LLMキー → Notion（任意）の順に案内
 
@@ -79,7 +79,9 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 4. **会話をバックアップ・復元する（任意）**: 設定 → Notion → 「会話のバックアップ」。
    - Notion側で、記憶用とは**別の**データベースを作って接続に共有し、そのURLまたはIDを「バックアップ用データベース」に貼って保存します（アプリが必要な6つの列を追加します）。
    - スイッチをオンにすると、会話の全文がNotionに保存される旨の確認が出ます。「過去の会話もバックアップする」を選ぶと、端末内の既存の会話すべてを順に保存します。選ばない場合は、オンにした後に**始まった**会話だけが対象です（まだバックアップのページが無い古い会話は、あとから続きを送ってもバックアップされません。すでにページがある会話は、オフ→オンの後も続きがバックアップされます）。
-   - 別の端末（またはアプリのデータを消した後）では、同じ Notion に接続し、同じバックアップ用データベースを設定して「バックアップから復元」を開き、会話を選んで取り込みます。キャラクターを選びます（同じ名前のキャラクターがちょうど1体あれば自動で選ばれます）。取り込んだ会話は、会話履歴の画面から開きます。
+   - 別の端末（またはアプリのデータを消した後）では、同じ Notion に接続し、同じバックアップ用データベースを設定してバックアップをオンにします。「他の端末の会話を自動で取り込む」（初期オン）が働き、他の端末で進んだ会話の続きと、この端末に無い会話（最終更新が30日以内で、同じ名前のキャラクターがちょうど1体いるもの）が自動で入ります。取り込めなかった会話の件数は設定に出ます。
+   - それらは「バックアップから復元」から手動で取り込めます。キャラクターを選びます（同じ名前のキャラクターがちょうど1体あれば自動で選ばれます）。手動の復元も、別のコピーではなく**同じ会話**に合流し、続きは同じNotionページに追記されます。取り込んだ会話は、会話履歴の画面から開きます。
+   - 2台を**同時に**使うことは想定していません（順番に使う前提です）。両方が同じ続きに別の発言を書いた場合は、先にNotionに書かれた方が残り、後から書いた端末の食い違った部分は消さずに**別の会話（分岐）**として残ります。
 5. 設定の「はじめに（ガイド）」から、いつでも同じ手順を見直せます。
 
 ## Notion の安全モデル（やさしい説明）
@@ -96,7 +98,8 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 - バックアップ用データベースは、記憶用とは**別のデータベース**です。記憶用と同じIDは、どちらの設定画面でも保存できません（同じIDを拒否します）。データベースのIDだけでなく、そのデータソース（`collection://…`）のIDも比べます: 一方のデータソースのIDをもう一方に貼っても拒否し、データソースのIDをバックアップ用データベースとして使うこともできません。どちらかのデータベースの構成を確認できないときは、保存も書き込みもしません。
 - バックアップ用データベースは**AIの範囲の外**です。AIの範囲チェック（記憶用DBだけを許可）はバックアップ用DBを拒否し、AIにはバックアップ関連のツールも見せません。AIはバックアップを検索も閲覧もできません。
 - バックアップはアプリ自身が書き込みます。使うNotionのツールは固定で、`notion-create-pages` / `notion-update-page` / `notion-fetch` / `notion-query-data-sources`（一覧、閲覧モード）/ `notion-update-data-source`（列を6つ追加）だけです。`notion-search` は使いません。書き込み・閲覧の前にアプリ側で対象がバックアップ用DBの中であることを確認し、確認できなければ実行しません。
-- 復元は、改ざんや破損のあるページを丸ごと取り込まない（途中までのセッションを残さない）作りです。
+- 復元と自動の取り込みは、改ざんや破損のあるページを丸ごと取り込まない（途中までのセッションを残さない）作りです。拒否したページは、Notion側で書き換わるまで読み直さず、その会話には書き込みません。
+- 自動の確認は、Notionのレート制限（最も低いプランで毎分180回）に収まるよう、1回に使う呼び出しを20回以内にし、失敗（レート制限を含む）のたびに間隔を倍にして最長5分まで間引きます。画面を閉じている間は約15分おきの定期実行1本だけです。通知は出しません。
 
 ## 既知の制限（0.1）
 
@@ -104,13 +107,17 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 
 - **会話のバックアップ・復元の制限**:
   - Notion には平文で保存されます。Notion側の共有設定・アクセス権の管理はあなたの責任です。
-  - 復元は一方向で、**新しい会話**として取り込みます（新しい会話ID、開始時刻は取り込んだ時刻、発言ごとの元の時刻は保持）。2台の端末のリアルタイム同期や、元の会話への合流はしません。取り込んだ会話は次の同期で新しいページとして全文がバックアップされ、元のページは変更されません。
+  - 他の端末の会話は、同じ会話ID・同じNotionページを共有して**合流**します（別のコピーは作りません）。同時利用の完全な対応（発言の時刻による混ぜ合わせ）はなく、食い違いは先着優先＋分岐で扱います。食い違いの検出は、確認のたびにNotionの「最終更新」と件数を見て、変わったページだけを読む方法です。
+  - 端末で消した会話は、他の端末には伝わらず、確認のたびに復活することもありません（削除は同期しません）。過去のメッセージの編集も同期しません。
+  - すでに以前の復元で作った別のコピー（元と別の会話ID）は、そのまま別の会話として残ります。取り込んだ発言から記憶（要約）は作りません。
+  - バックアップ用データベースの一覧が5ページ（約500件）を超えると、一覧に出てこない会話は、そのサイクルでは確認も書き込みもされません。2台がそれぞれ別の新しいデータベースへ切り替えて、会話ごとに別のページを作ってしまう場合は対象外です。
+  - 返事の生成中の会話には、そのターンが終わるまで他の端末の発言を入れません（次の確認で入ります）。
   - 写真は同期されず、印の文字だけが残ります。キャラクターのモデル・モーション・背景は含まれません（キャラクターカードを使ってください）。
   - 「過去の会話もバックアップする」を選ばずにオンにした場合、オンにする前に始まり、まだバックアップのページが無い会話は、あとから続けてもバックアップされません（すでにページがある会話は続きもバックアップされます）。
   - バックアップ用データベースを変更すると、次の同期で、バックアップ済みのすべての会話が新しいデータベースに全文コピーされます（古いデータベースのページはそのまま残ります）。
   - 復元できる大きさの上限: 1会話あたり 20,000 件・1件あたり 200,000 文字・1会話の合計 8,000,000 文字。200,000 文字を超える発言は、その長さで切って末尾に「…（長すぎるため省略）」を付けて保存します（全文は端末内にだけ残ります）。上限を超えた会話の復元は、取り込まずに理由を表示します（上限に近づいたことの警告はありません）。
   - 長時間の通信不能で、会話が「失敗」になることがあります。その場合は設定の再試行を押すまで再送されません。バックアップ先ページをNotionで消した場合も「失敗」と表示するだけで、ページは再作成しません。
-  - 重複（at-least-once の再送）は、復元時に発言の通し番号で取り除きます。
+  - 重複（at-least-once の再送）は、復元時に発言の通し番号で取り除きます。各発言の行には直前の発言のハッシュが付いていて、確認と書き込みの隙間に別の端末が先に書いた場合、後から書いた側の続きは、どの端末からも読まれません（Notionのページには残ります）。以前の版が書いた行にはハッシュが無く、そのまま受け入れます。
   - Notion本文での改行コード（CRLF）の挙動は未検証ですが、アプリは生のCR/LFを書き込みません。
   - `notion-query-data-sources` などバックアップで使うツールは、2026-11-21 に Notion MCP のツールで確認しましたが、アプリ自身の `mcp.notion.com` OAuth 接続を使った実機での確認はまだです。
 - Sakana のツール呼び出し（記憶の検索）は `sakana-namazu` と `fugu` の両方で実機確認済みです。
