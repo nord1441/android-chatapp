@@ -774,6 +774,24 @@ class AppContainerTest {
         assertTrue(port.isExcludedFromLlm(server("x", "https://notion.evil.com/mcp")))
     }
 
+    @Test
+    fun backupSettingsPortStoresNormalizedIdAndSetsNotBeforeOnEnable() = runBlocking {
+        val port = c.backupSettingsPort()
+        port.setDatabaseId(dbBackup)
+        assertEquals(dbBackup, port.databaseId.first())
+        port.setEnabled(true, includePast = false)
+        assertTrue(port.enabled.first())
+        assertEquals(Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC).millis(), c.settings.backupNotBefore.first())
+        assertEquals(1, backupScheduler.count)
+        port.setEnabled(false, includePast = true) // off changes nothing else
+        assertFalse(port.enabled.first())
+        assertEquals(Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC).millis(), c.settings.backupNotBefore.first())
+        port.setEnabled(true, includePast = true)
+        assertEquals(0L, c.settings.backupNotBefore.first())
+        port.setDatabaseId(null)
+        assertNull(port.databaseId.first())
+    }
+
     // ---- Task 19C-1: characters, background, licenses -------------------------------------------------------------
 
     private fun character(model: String? = null, idle: List<String> = emptyList()) = uk.nordtek.characterchat.character.Character(

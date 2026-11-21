@@ -32,6 +32,8 @@ private class FakePort : NotionSettingsPort {
     val failed = MutableStateFlow(0)
     override val servers = serverList
     override val databaseId = db
+    val backupDb = MutableStateFlow<String?>(null)
+    override val backupDatabaseId = backupDb
     override val pendingCount = pending
     override val failedCount = failed
 
@@ -204,6 +206,17 @@ class NotionSettingsViewModelTest {
     }
 
     // ---- dedicated database -----------------------------------------------------------------------------------------
+
+    @Test fun notionSettings_submitDatabase_rejectsSameIdAsBackupDatabase() = runBlocking {
+        port.backupDb.value = dbId
+        vm.submitDatabase("https://www.notion.so/ws/$dbId?v=1")
+        assertTrue(vm.state.value.sameAsBackupDb)
+        assertFalse(vm.state.value.dbInputError)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        vm.clearDbInputError()
+        assertFalse(vm.state.value.sameAsBackupDb)
+    }
 
     @Test fun invalidDatabaseInputIsRejectedInline() = runBlocking {
         vm.submitDatabase("not a database")

@@ -11,6 +11,9 @@ import uk.nordtek.characterchat.mcp.McpServer
 interface NotionSettingsPort {
     val servers: Flow<List<McpServer>>
     val databaseId: Flow<String?>
+
+    /** The chat-backup database id (the memory database must differ from it). */
+    val backupDatabaseId: Flow<String?>
     val pendingCount: Flow<Int>
     val failedCount: Flow<Int>
 

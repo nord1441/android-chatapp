@@ -22,6 +22,7 @@ class SettingsHomeContentTest {
         rule.setContent { SettingsHomeContent(onOpen = { opened += it }, onBack = {}) }
         val expected = listOf(
             "LLM（APIキー・モデル）" to SettingsRoute.Llm, "Notion（長期記憶）" to SettingsRoute.Notion,
+            "会話のバックアップ（Notion）" to SettingsRoute.Backup,
             "MCPサーバー" to SettingsRoute.Mcp, "キャラクター" to SettingsRoute.Characters,
             "声（高さ・速さ）" to SettingsRoute.Voice, "背景" to SettingsRoute.Background, "ライセンス" to SettingsRoute.Licenses,
         )

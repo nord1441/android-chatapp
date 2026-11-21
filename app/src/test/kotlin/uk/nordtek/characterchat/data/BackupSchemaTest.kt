@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -77,5 +78,29 @@ class BackupSchemaTest {
         assertEquals(1, backup.retryFailed())
         assertEquals(listOf(fresh, noState, partial, failed), backup.dirtySessionIds(500))
         assertTrue(old !in backup.dirtySessionIds(500))
+    }
+
+    @Test
+    fun counts_excludeSoftDeletedSessions() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val d = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { db = it }
+        val chat = d.chatDao()
+        val backup = d.backupStateDao()
+        suspend fun session(): Long {
+            val id = chat.insertSession(SessionEntity(characterId = 1, startedAt = 1000, lastActivityAt = 1000, notionPageId = null, title = ""))
+            chat.appendAndTouch(MessageEntity(sessionId = id, role = "user", text = "x", emotion = null, createdAt = 1000))
+            return id
+        }
+        val live = session()
+        val liveFailed = session()
+        val goneFailed = session()
+        val gonePending = session()
+        backup.upsert(BackupStateEntity(liveFailed, "p", "d", status = BackupStatus.FAILED))
+        backup.upsert(BackupStateEntity(goneFailed, "p", "d", status = BackupStatus.FAILED))
+        chat.markDeleted(goneFailed)
+        chat.markDeleted(gonePending)
+        assertEquals(1, backup.observeFailedCount().first())
+        assertEquals(1, backup.observePendingCount(0).first())
+        assertTrue(live in backup.dirtySessionIds(0))
     }
 }

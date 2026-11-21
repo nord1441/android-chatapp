@@ -1,0 +1,79 @@
+package uk.nordtek.characterchat.ui.settings
+
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class BackupSettingsContentTest {
+    @get:Rule val rule = createComposeRule()
+
+    private val calls = mutableListOf<String>()
+    private val cb = BackupSettingsCallbacks(
+        onRequestEnable = { calls += "askEnable" },
+        onConfirmEnable = { calls += "enable:$it" },
+        onDismissEnable = { calls += "cancelEnable" },
+        onDisable = { calls += "disable" },
+        onSubmitDatabase = { calls += "db:$it" },
+        onRecheckDatabase = { calls += "recheck" },
+        onRetryFailed = { calls += "retry" },
+    )
+
+    private fun show(state: BackupSettingsState) = rule.setContent { BackupSettingsContent(state, cb) }
+
+    @Test fun switchIsDisabledWithoutADatabase() {
+        show(BackupSettingsState())
+        rule.onNodeWithText("会話をNotionにバックアップする").assertIsNotEnabled()
+    }
+
+    @Test fun switchOnlyAsksForConfirmation() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef"))
+        rule.onNodeWithText("会話をNotionにバックアップする").assertIsEnabled().performClick()
+        assertEquals(listOf("askEnable"), calls)
+    }
+
+    @Test fun switchOffIsImmediate() {
+        show(BackupSettingsState(enabled = true, databaseId = "0123456789abcdef0123456789abcdef"))
+        rule.onNodeWithText("会話をNotionにバックアップする").performClick()
+        assertEquals(listOf("disable"), calls)
+    }
+
+    @Test fun dialogShowsTheFixedTextAndDefaultsToIncludingThePast() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", confirmEnable = true))
+        rule.onNodeWithText("会話の全文が、あなたの Notion のバックアップ用データベースに保存されます。AIはこのデータベースを読めません。").assertExists()
+        rule.onNodeWithText("始める").performClick()
+        assertEquals(listOf("enable:true"), calls)
+    }
+
+    @Test fun dialogChoiceCanExcludeThePast_andCancelChangesNothing() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", confirmEnable = true))
+        rule.onNodeWithText("過去の会話もバックアップする").performClick()
+        rule.onNodeWithText("始める").performClick()
+        rule.onNodeWithText("キャンセル").performClick()
+        assertEquals(listOf("enable:false", "cancelEnable"), calls)
+    }
+
+    @Test fun sameAsMemoryDatabaseShowsAFixedMessage() {
+        show(BackupSettingsState(sameAsMemoryDb = true))
+        rule.onNodeWithText("このデータベースは記憶用に使われています。バックアップ用には別のデータベースを指定してください").performScrollTo().assertExists()
+    }
+
+    @Test fun submitAndRetryAreWired() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", failed = 2))
+        rule.onNodeWithText("データベースのURLまたはID").performScrollTo().performTextInput("abc")
+        rule.onNodeWithText("保存して確認").performScrollTo().performClick()
+        rule.onNodeWithText("失敗した会話を再試行").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf("db:abc", "retry"), calls)
+    }
+}

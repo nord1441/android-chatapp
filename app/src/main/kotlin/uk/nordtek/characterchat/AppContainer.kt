@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -106,6 +107,7 @@ import uk.nordtek.characterchat.memory.backup.WorkManagerBackupScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
 import uk.nordtek.characterchat.ui.TurnRecorder
 import uk.nordtek.characterchat.ui.settings.McpSettingsPort
+import uk.nordtek.characterchat.ui.settings.BackupSettingsPort
 import uk.nordtek.characterchat.ui.settings.NotionSettingsPort
 import java.time.Clock
 import java.time.Instant
@@ -398,6 +400,7 @@ class AppContainer(
         override val databaseId: Flow<String?> get() = settings.notionDatabaseId
         override val pendingCount: Flow<Int> get() = notionPendingCount
         override val failedCount: Flow<Int> get() = notionFailedCount
+        override val backupDatabaseId: Flow<String?> get() = settings.backupDatabaseId
         override suspend fun saveServer(server: McpServer) { saveMcpServer(server, null) }
         override suspend fun beginLogin(server: McpServer): Uri = beginMcpLogin(server)
         override suspend fun isLoggedIn(server: McpServer): Boolean = isMcpLoggedIn(server)
@@ -415,6 +418,28 @@ class AppContainer(
             }
         }
         override suspend fun retryFailed(): Int = retryFailedNotionRecords()
+    }
+
+    /** The backup settings screen's view of the app. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun backupSettingsPort(): BackupSettingsPort = object : BackupSettingsPort {
+        override val enabled: Flow<Boolean> get() = settings.backupEnabled
+        override val databaseId: Flow<String?> get() = settings.backupDatabaseId
+        override val memoryDatabaseId: Flow<String?> get() = notionSettingsPort().databaseId
+        override val pendingCount: Flow<Int> get() = settings.backupNotBefore.flatMapLatest { database.backupStateDao().observePendingCount(it) }
+        override val failedCount: Flow<Int> get() = database.backupStateDao().observeFailedCount()
+        override suspend fun setDatabaseId(id: String?) = settings.setBackupDatabaseId(id)
+        override suspend fun ensureDatabaseProperties(databaseId: String) = backupWriter.ensureDatabaseProperties(databaseId)
+        override suspend fun setEnabled(on: Boolean, includePast: Boolean) {
+            if (on) {
+                settings.setBackupNotBefore(if (includePast) 0L else clock.millis())
+                settings.setBackupEnabled(true)
+                backup.requestSync()
+            } else {
+                settings.setBackupEnabled(false)
+            }
+        }
+        override suspend fun retryFailed(): Int = backup.retryFailed().also { backup.requestSync() }
     }
 
     /** Dependencies for the chat screen's view model. */

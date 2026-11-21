@@ -1,0 +1,169 @@
+package uk.nordtek.characterchat.ui.settings
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import uk.nordtek.characterchat.memory.NotionWriteException
+
+private class FakeBackupPort : BackupSettingsPort {
+    val enabledFlow = MutableStateFlow(false)
+    val db = MutableStateFlow<String?>(null)
+    val memoryDb = MutableStateFlow<String?>(null)
+    val pending = MutableStateFlow(0)
+    val failed = MutableStateFlow(0)
+    override val enabled = enabledFlow
+    override val databaseId = db
+    override val memoryDatabaseId = memoryDb
+    override val pendingCount = pending
+    override val failedCount = failed
+
+    val log = mutableListOf<String>()
+    var ensureError: Exception? = null
+    var retryResult = 0
+
+    override suspend fun setDatabaseId(id: String?) { log += "db:$id"; db.value = id }
+    override suspend fun ensureDatabaseProperties(databaseId: String) {
+        log += "ensure:$databaseId"
+        ensureError?.let { throw it }
+    }
+    override suspend fun setEnabled(on: Boolean, includePast: Boolean) { log += "enabled:$on:$includePast"; enabledFlow.value = on }
+    override suspend fun retryFailed(): Int { log += "retry"; return retryResult }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class BackupSettingsViewModelTest {
+    private val port = FakeBackupPort()
+    private lateinit var vm: BackupSettingsViewModel
+    private val dbId = "0123456789abcdef0123456789abcdef"
+    private val otherId = "fedcba9876543210fedcba9876543210"
+
+    @Before fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        vm = BackupSettingsViewModel(port, UnconfinedTestDispatcher())
+    }
+
+    @After fun tearDown() = Dispatchers.resetMain()
+
+    @Test fun submitDatabase_rejectsNonNotionId() = runBlocking {
+        vm.submitDatabase("not a database")
+        assertTrue(vm.state.value.dbInputError)
+        vm.submitDatabase("https://evil.example/$dbId")
+        assertTrue(vm.state.value.dbInputError)
+        assertTrue(port.log.isEmpty())
+        vm.clearDbInputError()
+        assertFalse(vm.state.value.dbInputError)
+    }
+
+    @Test fun submitDatabase_rejectsSameIdAsMemoryDatabase() = runBlocking {
+        port.memoryDb.value = dbId
+        vm.submitDatabase("https://www.notion.so/ws/$dbId?v=1")
+        assertTrue(vm.state.value.sameAsMemoryDb)
+        assertFalse(vm.state.value.dbInputError)
+        assertTrue(port.log.isEmpty())
+        assertNull(port.db.value)
+        vm.clearDbInputError()
+        assertFalse(vm.state.value.sameAsMemoryDb)
+    }
+
+    @Test fun submitDatabase_savesNormalizedIdThenChecks() = runBlocking {
+        vm.submitDatabase("https://www.notion.so/ws/Title-$dbId?v=1")
+        assertEquals(listOf("db:$dbId", "ensure:$dbId"), port.log)
+        assertEquals(BackupDbStatus.READY, vm.state.value.status)
+        assertEquals(dbId, vm.state.value.databaseId)
+    }
+
+    @Test fun enable_requiresReadyDatabase_andShowsWhatIsSentFirst() = runBlocking {
+        vm.requestEnable() // no database yet
+        assertFalse(vm.state.value.confirmEnable)
+        vm.submitDatabase(dbId)
+        vm.requestEnable()
+        assertTrue(vm.state.value.confirmEnable)
+        assertFalse(port.log.any { it.startsWith("enabled") }) // nothing happens before the user confirms
+        vm.dismissEnable()
+        assertFalse(vm.state.value.confirmEnable)
+        assertFalse(port.log.any { it.startsWith("enabled") })
+    }
+
+    @Test fun enable_withUnreadyDatabase_checksFirstAndStaysOffOnFailure() = runBlocking {
+        port.db.value = dbId
+        port.ensureError = NotionWriteException(NotionWriteException.Kind.PERMANENT, "secret")
+        vm.requestEnable()
+        assertFalse(vm.state.value.confirmEnable)
+        assertEquals(BackupDbStatus.PERMANENT, vm.state.value.status)
+        port.ensureError = null
+        vm.requestEnable()
+        assertTrue(vm.state.value.confirmEnable)
+    }
+
+    @Test fun enable_withPastTrue_setsNotBeforeZero() = runBlocking {
+        vm.submitDatabase(dbId)
+        vm.requestEnable()
+        vm.confirmEnable(includePast = true)
+        assertEquals("enabled:true:true", port.log.last())
+        assertFalse(vm.state.value.confirmEnable)
+        assertTrue(vm.state.value.enabled)
+    }
+
+    @Test fun enable_withPastFalse_setsNotBeforeNow() = runBlocking {
+        vm.submitDatabase(dbId)
+        vm.requestEnable()
+        vm.confirmEnable(includePast = false)
+        assertEquals("enabled:true:false", port.log.last())
+    }
+
+    @Test fun confirmWithoutARequest_doesNothing() = runBlocking {
+        vm.confirmEnable(includePast = true)
+        assertTrue(port.log.isEmpty())
+    }
+
+    @Test fun disable_stopsWithoutTouchingNotion() = runBlocking {
+        port.enabledFlow.value = true
+        port.db.value = dbId
+        vm.disable()
+        assertEquals(listOf("enabled:false:false"), port.log)
+        assertFalse(vm.state.value.enabled)
+    }
+
+    @Test fun retryFailed_reportsCount() = runBlocking {
+        port.retryResult = 3
+        vm.retryFailed()
+        assertEquals(3, vm.state.value.retriedCount)
+        vm.noticeShown()
+        assertNull(vm.state.value.retriedCount)
+    }
+
+    @Test fun countsFollowTheFlows() = runBlocking {
+        port.pending.value = 2
+        port.failed.value = 1
+        assertEquals(2, vm.state.value.pending)
+        assertEquals(1, vm.state.value.failed)
+    }
+
+    @Test fun status_neverShowsExceptionText() = runBlocking {
+        port.ensureError = NotionWriteException(NotionWriteException.Kind.TRANSIENT, "TOKEN-123 leaked")
+        vm.submitDatabase(dbId)
+        assertEquals(BackupDbStatus.TRANSIENT, vm.state.value.status)
+        assertFalse(vm.state.value.toString().contains("TOKEN-123"))
+        port.ensureError = NotionWriteException(NotionWriteException.Kind.PERMANENT, "TOKEN-456")
+        vm.recheckDatabase()
+        assertEquals(BackupDbStatus.PERMANENT, vm.state.value.status)
+        port.ensureError = RuntimeException("TOKEN-789")
+        vm.recheckDatabase()
+        assertEquals(BackupDbStatus.TRANSIENT, vm.state.value.status)
+        assertFalse(vm.state.value.toString().contains("TOKEN"))
+    }
+}

@@ -126,9 +126,9 @@ private fun DatabaseCard(state: NotionSettingsState, cb: NotionSettingsCallbacks
                 value = input,
                 onValueChange = { input = it; cb.onDatabaseInputChanged() },
                 label = { Text(stringResource(R.string.notion_db_input_label)) },
-                isError = state.dbInputError,
-                supportingText = if (state.dbInputError) {
-                    { Text(stringResource(R.string.notion_db_input_error), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                isError = state.dbInputError || state.sameAsBackupDb,
+                supportingText = if (state.dbInputError || state.sameAsBackupDb) {
+                    { Text(stringResource(if (state.sameAsBackupDb) R.string.notion_db_same_as_backup else R.string.notion_db_input_error), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 } else null,
                 modifier = Modifier.fillMaxWidth(),
             )

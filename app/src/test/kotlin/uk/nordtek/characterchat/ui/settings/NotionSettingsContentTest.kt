@@ -125,4 +125,9 @@ class NotionSettingsContentTest {
         show(NotionSettingsState(pending = 1, failed = 0))
         rule.onNodeWithText("失敗した記録を再試行").assertIsNotEnabled()
     }
+
+    @Test fun sameAsBackupDatabaseShowsAFixedMessage() {
+        show(NotionSettingsState(sameAsBackupDb = true))
+        rule.onNodeWithText("このデータベースはバックアップ用に使われています。記憶用には別のデータベースを指定してください").performScrollTo().assertExists()
+    }
 }

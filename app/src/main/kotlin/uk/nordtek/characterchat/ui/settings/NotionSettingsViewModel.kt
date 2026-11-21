@@ -37,6 +37,8 @@ data class NotionSettingsState(
     /** Dashless 32-hex id of the saved database, null = none. */
     val databaseId: String? = null,
     val dbInputError: Boolean = false,
+    /** The input was the backup database (rejected, nothing saved). */
+    val sameAsBackupDb: Boolean = false,
     val dbStatus: DbStatus = DbStatus.NONE,
     val pending: Int = 0,
     val failed: Int = 0,
@@ -181,12 +183,17 @@ class NotionSettingsViewModel(
     fun submitDatabase(raw: String) {
         val id = NotionIds.normalize(raw)
         if (id == null) {
-            _state.update { it.copy(dbInputError = true) }
+            _state.update { it.copy(dbInputError = true, sameAsBackupDb = false) }
             return
         }
-        _state.update { it.copy(dbInputError = false) }
+        _state.update { it.copy(dbInputError = false, sameAsBackupDb = false) }
         checkJob?.cancel()
         checkJob = launch {
+            val backup = try { port.backupDatabaseId.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            if (backup != null && (NotionIds.normalize(backup) ?: backup.trim()) == id) {
+                _state.update { it.copy(sameAsBackupDb = true) }
+                return@launch
+            }
             setStatus(DbStatus.CHECKING)
             try {
                 port.setDatabaseId(id)
@@ -200,7 +207,7 @@ class NotionSettingsViewModel(
         }
     }
 
-    fun clearDbInputError() = _state.update { it.copy(dbInputError = false) }
+    fun clearDbInputError() = _state.update { it.copy(dbInputError = false, sameAsBackupDb = false) }
 
     /** Runs the schema check again for the saved database. */
     fun recheckDatabase() {

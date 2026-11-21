@@ -9,6 +9,8 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
     Llm(R.string.settings_item_llm),
     Notion(R.string.settings_item_notion),
 
+    Backup(R.string.settings_item_backup),
+
     Mcp(R.string.settings_item_mcp),
 
     Characters(R.string.settings_item_characters),

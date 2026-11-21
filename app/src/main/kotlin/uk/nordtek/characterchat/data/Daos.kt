@@ -295,7 +295,8 @@ interface BackupStateDao {
     )
     suspend fun dirtySessionIds(notBefore: Long): List<Long>
 
-    @Query("SELECT COUNT(*) FROM backup_state WHERE status = 'FAILED'")
+    /** FAILED sessions that still exist locally (a soft-deleted session is no longer backed up, so it is not counted). */
+    @Query("SELECT COUNT(*) FROM backup_state b JOIN sessions s ON s.id = b.sessionId WHERE s.deletedLocally = 0 AND b.status = 'FAILED'")
     fun observeFailedCount(): Flow<Int>
 
     @Query(
