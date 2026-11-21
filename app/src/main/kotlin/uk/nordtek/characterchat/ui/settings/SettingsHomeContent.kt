@@ -75,7 +75,7 @@ fun SettingsHomeContent(
                 )
             }
             HorizontalDivider()
-            SettingsRoute.entries.filter { it != SettingsRoute.Home }.forEach { r ->
+            SettingsRoute.entries.filter { it != SettingsRoute.Home && it != SettingsRoute.BackupRestore }.forEach { r ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)
                         .clickable(onClickLabel = null, onClick = { onOpen(r) })

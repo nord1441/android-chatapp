@@ -101,12 +101,16 @@ import uk.nordtek.characterchat.memory.NotionIds
 import uk.nordtek.characterchat.memory.backup.BackupConfig
 import uk.nordtek.characterchat.memory.backup.BackupFlushHolder
 import uk.nordtek.characterchat.memory.backup.BackupListPage
+import uk.nordtek.characterchat.memory.backup.BackupRestorer
+import uk.nordtek.characterchat.memory.backup.RestoreCandidate
+import uk.nordtek.characterchat.memory.backup.RestoreResult
 import uk.nordtek.characterchat.memory.backup.BackupSync
 import uk.nordtek.characterchat.memory.backup.BackupWriter
 import uk.nordtek.characterchat.memory.backup.WorkManagerBackupScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
 import uk.nordtek.characterchat.ui.TurnRecorder
 import uk.nordtek.characterchat.ui.settings.McpSettingsPort
+import uk.nordtek.characterchat.ui.settings.BackupRestorePort
 import uk.nordtek.characterchat.ui.settings.BackupSettingsPort
 import uk.nordtek.characterchat.ui.settings.NotionSettingsPort
 import java.time.Clock
@@ -440,6 +444,19 @@ class AppContainer(
             }
         }
         override suspend fun retryFailed(): Int = backup.retryFailed().also { backup.requestSync() }
+    }
+
+    /** The restore screen's view of the app; fails closed (listing throws PERMANENT) while no backup database is configured. */
+    fun backupRestorePort(): BackupRestorePort {
+        val restorer = BackupRestorer(
+            writer = backupWriter, chats = chats, characters = characters,
+            databaseId = { backupConfig.databaseId() }, onImported = backup::requestSync, clock = clock,
+        )
+        return object : BackupRestorePort {
+            override val characters: Flow<List<uk.nordtek.characterchat.character.Character>> get() = this@AppContainer.characters.observeAll()
+            override suspend fun list(cursor: String?): Pair<List<RestoreCandidate>, String?> = restorer.list(cursor)
+            override suspend fun restore(candidate: RestoreCandidate, characterId: Long?): RestoreResult = restorer.restore(candidate, characterId)
+        }
     }
 
     /** Dependencies for the chat screen's view model. */

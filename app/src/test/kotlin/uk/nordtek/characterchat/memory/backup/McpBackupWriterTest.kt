@@ -193,6 +193,7 @@ class McpBackupWriterTest {
         assertEquals("[spike] list 24", a.title)
         assertEquals(24, a.messageCount)
         assertEquals(Instant.EPOCH, a.lastUpdated) // no 最終更新 value in the row
+        val fetchesAfterFirst = world.host.named("notion-fetch").count { it.args.str("id") == NotionIds.dashed(db) }
         val q1 = world.host.named("notion-query-data-sources").single().args["data"]!!.jsonObject
         assertEquals("view", q1.str("mode"))
         assertEquals("https://app.notion.com/p/$db?v=41f7c1f8f3548021802c000c3f94d624", q1.str("view_url"))
@@ -205,8 +206,19 @@ class McpBackupWriterTest {
         assertEquals(Instant.parse("2026-11-21T01:05:00Z"), last.items[1].lastUpdated)
         assertEquals("テスト太郎", last.items[1].characterName)
         assertEquals(first.nextCursor, world.host.named("notion-query-data-sources")[1].args["data"]!!.jsonObject.str("start_cursor"))
-        // the database (view URL) is fetched only once
-        assertEquals(1, world.host.named("notion-fetch").count { it.args.str("id") == NotionIds.dashed(db) })
+        // the database (view URL) is looked up only on the first call
+        assertEquals(fetchesAfterFirst, world.host.named("notion-fetch").count { it.args.str("id") == NotionIds.dashed(db) })
+    }
+
+    @Test fun listSessions_readsTheTitleFromTheDatabasesRealTitleColumn() = runTest {
+        world.schemaOutput = fullSchema.replace("\"名前\"", "\"Name\"")
+        val base = world.override
+        world.override = { bare, args ->
+            if (bare == "notion-query-data-sources") ToolResult(
+                """{"results":[{"Name":"English title \\[x\\]","名前":"wrong","セッションID":"s1","url":"https://app.notion.com/p/$page"}],"has_more":false}""", false,
+            ) else base!!(bare, args)
+        }
+        assertEquals("English title [x]", writer().listSessions(db, null).items.single().title)
     }
 
     @Test fun listSessions_skipsRowsWithoutSessionId() = runTest {

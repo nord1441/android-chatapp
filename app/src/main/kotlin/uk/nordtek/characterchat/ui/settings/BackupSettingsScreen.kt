@@ -10,10 +10,10 @@ import uk.nordtek.characterchat.AppContainer
 
 /** Wires [BackupSettingsViewModel] to [BackupSettingsContent]. */
 @Composable
-fun BackupSettingsScreen(container: AppContainer, onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun BackupSettingsScreen(container: AppContainer, onBack: () -> Unit, onOpenRestore: () -> Unit = {}, modifier: Modifier = Modifier) {
     val vm: BackupSettingsViewModel = viewModel(factory = BackupSettingsViewModelFactory(container.backupSettingsPort()))
     val state by vm.state.collectAsStateWithLifecycle()
-    val callbacks = remember(vm, onBack) {
+    val callbacks = remember(vm, onBack, onOpenRestore) {
         BackupSettingsCallbacks(
             onBack = onBack,
             onRequestEnable = vm::requestEnable,
@@ -24,6 +24,7 @@ fun BackupSettingsScreen(container: AppContainer, onBack: () -> Unit, modifier: 
             onDatabaseInputChanged = vm::clearDbInputError,
             onRecheckDatabase = vm::recheckDatabase,
             onRetryFailed = vm::retryFailed,
+            onOpenRestore = onOpenRestore,
         )
     }
     BackupSettingsContent(state, callbacks, modifier)

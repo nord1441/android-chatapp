@@ -47,6 +47,7 @@ data class BackupSettingsCallbacks(
     val onDatabaseInputChanged: () -> Unit = {},
     val onRecheckDatabase: () -> Unit = {},
     val onRetryFailed: () -> Unit = {},
+    val onOpenRestore: () -> Unit = {},
 )
 
 /** Stateless backup settings UI. */
@@ -57,6 +58,7 @@ fun BackupSettingsContent(state: BackupSettingsState, callbacks: BackupSettingsC
             SwitchCard(state, callbacks)
             DatabaseCard(state, callbacks)
             RecordsCard(state, callbacks)
+            RestoreCard(state, callbacks)
         }
     }
     if (state.confirmEnable) EnableDialog(callbacks)
@@ -184,6 +186,19 @@ private fun RecordsCard(state: BackupSettingsState, cb: BackupSettingsCallbacks)
             state.retriedCount?.let {
                 Text(stringResource(R.string.backup_retry_done, it), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
+        }
+    }
+}
+
+@Composable
+private fun RestoreCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            OutlinedButton(
+                onClick = cb.onOpenRestore,
+                enabled = state.status == BackupDbStatus.READY && state.databaseId != null,
+                modifier = Modifier.sizeIn(minHeight = 48.dp),
+            ) { Text(stringResource(R.string.backup_restore_open)) }
         }
     }
 }

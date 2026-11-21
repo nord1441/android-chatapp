@@ -121,6 +121,7 @@ class McpBackupWriter(
 
     override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage {
         val dbId = checkDatabase(databaseId)
+        val titleProperty = info.get(dbId).titleProperty
         val data = buildJsonObject {
             put("mode", "view")
             put("view_url", "https://app.notion.com/p/$dbId?v=${viewId(dbId)}")
@@ -130,7 +131,7 @@ class McpBackupWriter(
         val out = NotionToolCall.call(rawHost, queryTool, buildJsonObject { put("data", data) }.toString(), callTimeout)
         val obj = try { Json.parseToJsonElement(out) as? JsonObject } catch (_: Exception) { null }
         val rows = obj?.get("results") as? JsonArray ?: throw NotionWriteException(Kind.PERMANENT, "一覧を解釈できません")
-        val items = rows.mapNotNull { (it as? JsonObject)?.let(::summaryOf) }
+        val items = rows.mapNotNull { (it as? JsonObject)?.let { r -> summaryOf(r, titleProperty) } }
         val more = (obj["has_more"] as? JsonPrimitive)?.contentOrNull == "true"
         val next = if (more) (obj["next_cursor"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() } else null
         return BackupListPage(items, next)
@@ -189,11 +190,11 @@ class McpBackupWriter(
         id.also { viewIds[dbId] = it }
     }
 
-    private fun summaryOf(row: JsonObject): BackupSessionSummary? {
+    private fun summaryOf(row: JsonObject, titleProperty: String): BackupSessionSummary? {
         fun str(k: String) = (row[k] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
         val syncId = str(PROP_SESSION)?.takeIf { it.isNotBlank() } ?: return null
         val pageId = str("url")?.let { NotionIds.normalize(it) } ?: return null
-        val title = (str("名前") ?: "").replace("\\[", "[").replace("\\]", "]")
+        val title = (str(titleProperty) ?: "").replace("\\[", "[").replace("\\]", "]")
         val count = (row[PROP_COUNT] as? JsonPrimitive)?.intOrNull ?: 0
         return BackupSessionSummary(pageId, syncId, title, str(PROP_CHARACTER) ?: "", parseInstant(str("date:$PROP_UPDATED:start")), count)
     }

@@ -72,4 +72,17 @@ class ChatRepositorySeqTest {
         assertTrue(repo.hasSyncId(a.syncId))
         assertFalse(repo.hasSyncId("nope"))
     }
+
+    @Test
+    fun hasSyncId_alsoCoversRestoredFromSyncId() = runBlocking {
+        assertFalse(repo.hasSyncId("src-x"))
+        val r = repo.importRestored(
+            1, "t", "src-x", t0,
+            listOf(RestoredMessage("user", "hi", null, t0.minusSeconds(60), null)),
+        )
+        assertEquals("src-x", repo.get(r.id)!!.restoredFromSyncId)
+        assertNotEquals("src-x", r.syncId)
+        assertTrue(repo.hasSyncId("src-x")) // only restoredFromSyncId matches
+        assertTrue(repo.hasSyncId(r.syncId))
+    }
 }

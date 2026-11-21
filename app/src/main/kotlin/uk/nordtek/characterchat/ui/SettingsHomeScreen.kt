@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import uk.nordtek.characterchat.AppContainer
 import uk.nordtek.characterchat.ui.settings.BackgroundSettingsScreen
+import uk.nordtek.characterchat.ui.settings.BackupRestoreScreen
 import uk.nordtek.characterchat.ui.settings.BackupSettingsScreen
 import uk.nordtek.characterchat.ui.settings.CharacterSettingsScreen
 import uk.nordtek.characterchat.ui.settings.LicensesScreen
@@ -62,7 +63,8 @@ fun SettingsHomeScreen(
         }
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
-        SettingsRoute.Backup -> BackupSettingsScreen(container, onBack = toHome, modifier = modifier)
+        SettingsRoute.Backup -> BackupSettingsScreen(container, onBack = toHome, onOpenRestore = { route = SettingsRoute.BackupRestore }, modifier = modifier)
+        SettingsRoute.BackupRestore -> BackupRestoreScreen(container, onBack = { route = SettingsRoute.Backup }, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected, startWithNew = entry == SettingsRoute.Characters && newCharacter)
         SettingsRoute.Voice -> VoiceSettingsScreen(container, onBack = toHome, modifier = modifier)

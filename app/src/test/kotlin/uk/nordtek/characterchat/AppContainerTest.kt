@@ -49,6 +49,9 @@ import uk.nordtek.characterchat.memory.FakeFlushScheduler
 import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.NotionAccess
 import uk.nordtek.characterchat.memory.NotionWriteException
+import uk.nordtek.characterchat.memory.backup.BackupSessionSummary
+import uk.nordtek.characterchat.memory.backup.RestoreCandidate
+import uk.nordtek.characterchat.memory.backup.RestoreResult
 import uk.nordtek.characterchat.memory.PendingKind
 import uk.nordtek.characterchat.memory.backup.BackupWriter
 import uk.nordtek.characterchat.memory.backup.FakeBackupWriter
@@ -793,6 +796,19 @@ class AppContainerTest {
         val before = backupScheduler.count
         assertEquals(0, port.retryFailed())
         assertEquals(before + 1, backupScheduler.count) // a retry is followed by requestSync()
+    }
+
+    @Test
+    fun backupRestorePort_failsClosedWithoutADatabase_andListsThroughTheWriterWhenSet() = runBlocking {
+        val port = c.backupRestorePort()
+        try {
+            port.list(null)
+            fail("expected NotionWriteException")
+        } catch (e: NotionWriteException) {
+            assertEquals(NotionWriteException.Kind.PERMANENT, e.kind)
+        }
+        assertEquals(RestoreResult.Failed, port.restore(RestoreCandidate(BackupSessionSummary("a".repeat(32), "s", "t", "c", Instant.EPOCH, 1), false, emptyList()), null))
+        assertTrue(port.characters.first().isEmpty())
     }
 
     // ---- Task 19C-1: characters, background, licenses -------------------------------------------------------------

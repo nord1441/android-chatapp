@@ -132,6 +132,14 @@ interface ChatDao {
         return sid
     }
 
+    /** A restored session with all its messages (seq 0.. in the given order), all or nothing. Returns the new session id. */
+    @Transaction
+    suspend fun insertRestored(session: SessionEntity, messages: List<MessageEntity>): Long {
+        val sid = insertSession(session.copy(id = 0))
+        for ((i, m) in messages.withIndex()) insertMessage(m.copy(id = 0, sessionId = sid, seq = i))
+        return sid
+    }
+
     @Transaction
     suspend fun softDelete(id: Long) {
         markDeleted(id)

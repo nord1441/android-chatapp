@@ -28,6 +28,9 @@ data class SessionRow(
     val branchedFromSessionId: Long? = null,
 )
 
+/** One message of a conversation restored from a backup (text only; [createdAt] is the original time). */
+data class RestoredMessage(val role: String, val text: String, val emotion: Emotion?, val createdAt: Instant, val llmLabel: String?)
+
 data class AttachmentRow(val id: Long, val path: String, val mimeType: String, val width: Int, val height: Int)
 
 data class NewAttachment(val path: String, val mimeType: String, val width: Int, val height: Int)
@@ -172,6 +175,24 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
             if (!inserted) copied.forEach { runCatching { files.delete(it) } }
             throw t
         }
+    }
+
+    /**
+     * Stores a conversation restored from a backup as a NEW session (new syncId, [restoredFromSyncId] = the backup's),
+     * started and last active at [now], with [messages] numbered from seq 0 in the given order; all or nothing.
+     * Never touches an existing session, and creates no backup_state row (the next sync backs it up in full).
+     */
+    suspend fun importRestored(characterId: Long, title: String, restoredFromSyncId: String, now: Instant, messages: List<RestoredMessage>): SessionRow {
+        require(messages.all { it.role == "user" || it.role == "assistant" }) { "role must be user|assistant" }
+        val e = SessionEntity(
+            characterId = characterId, startedAt = now.toEpochMilli(), lastActivityAt = now.toEpochMilli(),
+            notionPageId = null, title = title, restoredFromSyncId = restoredFromSyncId,
+        )
+        val rows = messages.map {
+            MessageEntity(sessionId = 0, role = it.role, text = it.text, emotion = it.emotion?.tag, createdAt = it.createdAt.toEpochMilli(), llmLabel = it.llmLabel)
+        }
+        val id = withContext(NonCancellable) { dao.insertRestored(e, rows) }
+        return e.copy(id = id).toRow()
     }
 
     /** Duplicates the photos of [messageId] into new files for an edit draft; empty when there are none or files are gone. */

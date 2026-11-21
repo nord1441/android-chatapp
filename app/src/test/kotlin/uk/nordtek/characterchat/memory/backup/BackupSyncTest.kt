@@ -60,7 +60,9 @@ class FakeBackupWriter : BackupWriter {
         pages.getValue(pageId).append("\n").append(markdown)
     }
 
-    override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage = error("unused")
+    /** Restore tests: what the listing returns for a cursor. */
+    var listing: suspend (String?) -> BackupListPage = { error("unused") }
+    override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage = listing(cursor)
     override suspend fun readPage(databaseId: String, pageId: String): String = pages.getValue(pageId).toString()
     override suspend fun ensureDatabaseProperties(databaseId: String) = error("unused")
 }

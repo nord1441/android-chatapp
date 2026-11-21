@@ -408,4 +408,23 @@
     <string name="backup_enable_body">会話の全文が、あなたの Notion のバックアップ用データベースに保存されます。AIはこのデータベースを読めません。</string>
     <string name="backup_enable_past">過去の会話もバックアップする</string>
     <string name="backup_enable_confirm">始める</string>
+    <string name="backup_restore_open">バックアップから復元</string>
+    <string name="restore_title">バックアップから復元</string>
+    <string name="restore_empty">復元できる会話がありません</string>
+    <string name="restore_loading">読み込み中…</string>
+    <string name="restore_load_more">さらに読み込む</string>
+    <string name="restore_retry">もう一度読み込む</string>
+    <string name="restore_entry_meta">最終更新 %1$s ・ %2$d 件</string>
+    <string name="restore_already_imported">取り込み済み</string>
+    <string name="restore_list_transient">一覧を読み込めませんでした。接続を確認して、もう一度お試しください</string>
+    <string name="restore_list_permanent">バックアップ用データベースを読み込めません。設定を確認してください</string>
+    <string name="restore_pick_title">キャラクターを選択</string>
+    <string name="restore_pick_body">この会話を紐づけるキャラクターを選んでください</string>
+    <string name="restore_pick_none">先にキャラクターを追加してください</string>
+    <string name="restore_done">取り込みました</string>
+    <string name="restore_msg_already">すでに取り込み済みです</string>
+    <string name="restore_msg_version">この形式のバックアップは、このアプリでは読み込めません</string>
+    <string name="restore_msg_corrupt">バックアップの内容が壊れているため、取り込めませんでした</string>
+    <string name="restore_msg_too_large">バックアップが大きすぎるため、取り込めませんでした</string>
+    <string name="restore_msg_failed">取り込めませんでした。接続を確認して、もう一度お試しください</string>
 </resources>

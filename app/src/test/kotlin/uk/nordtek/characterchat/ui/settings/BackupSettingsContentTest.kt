@@ -28,6 +28,7 @@ class BackupSettingsContentTest {
         onSubmitDatabase = { calls += "db:$it" },
         onRecheckDatabase = { calls += "recheck" },
         onRetryFailed = { calls += "retry" },
+        onOpenRestore = { calls += "restore" },
     )
 
     private fun show(state: BackupSettingsState) = rule.setContent { BackupSettingsContent(state, cb) }
@@ -80,5 +81,17 @@ class BackupSettingsContentTest {
         rule.onNodeWithText("保存して確認").performScrollTo().performClick()
         rule.onNodeWithText("失敗した会話を再試行").performScrollTo().assertIsEnabled().performClick()
         assertEquals(listOf("db:abc", "retry"), calls)
+    }
+
+    @Test fun restoreButtonNeedsAReadyDatabase() {
+        val id = "0123456789abcdef0123456789abcdef"
+        show(BackupSettingsState(databaseId = id, status = BackupDbStatus.READY))
+        rule.onNodeWithText("バックアップから復元").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf("restore"), calls)
+    }
+
+    @Test fun restoreButtonIsDisabledWithoutReadyStatusOrDatabase() {
+        show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", status = BackupDbStatus.TRANSIENT))
+        rule.onNodeWithText("バックアップから復元").performScrollTo().assertIsNotEnabled()
     }
 }

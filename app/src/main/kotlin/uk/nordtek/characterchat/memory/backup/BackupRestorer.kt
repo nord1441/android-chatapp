@@ -1,0 +1,87 @@
+package uk.nordtek.characterchat.memory.backup
+
+import kotlinx.coroutines.flow.first
+import uk.nordtek.characterchat.avatar.Emotion
+import uk.nordtek.characterchat.character.CharacterRepository
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.chat.RestoredMessage
+import uk.nordtek.characterchat.memory.NotionWriteException
+import java.time.Clock
+
+data class RestoreCandidate(val summary: BackupSessionSummary, val alreadyImported: Boolean, val matchingCharacterIds: List<Long>)
+
+sealed interface RestoreResult {
+    data class Imported(val sessionId: Long) : RestoreResult
+    data object AlreadyImported : RestoreResult
+    data class Rejected(val reason: BackupTranscript.Reject) : RestoreResult
+    data object CharacterRequired : RestoreResult
+
+    /** Notion could not be read (any [NotionWriteException]); the details are deliberately not carried. */
+    data object Failed : RestoreResult
+}
+
+/**
+ * Brings a backed-up conversation back as a NEW local session. The backup page is untrusted (anyone with access to the
+ * Notion database can edit it): it is decoded with the default limits and a rejected page stores nothing. Restoring never
+ * changes or deletes an existing session and creates no backup_state row, so the next sync writes the restored history
+ * (which [onImported] asks for) to a new page and leaves the original page alone.
+ */
+class BackupRestorer(
+    private val writer: BackupWriter,
+    private val chats: ChatRepository,
+    private val characters: CharacterRepository,
+    private val databaseId: () -> String?,
+    private val onImported: () -> Unit,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    /** One page of the listing. [NotionWriteException] propagates (also when no backup database is configured). */
+    suspend fun list(cursor: String?): Pair<List<RestoreCandidate>, String?> {
+        val db = requireDatabase()
+        val page = writer.listSessions(db, cursor)
+        val local = characters.observeAll().first()
+        val items = page.items.map { s ->
+            RestoreCandidate(s, chats.hasSyncId(s.syncId), local.filter { it.displayName.trim() == s.characterName.trim() }.map { it.id })
+        }
+        return items to page.nextCursor
+    }
+
+    suspend fun restore(candidate: RestoreCandidate, characterId: Long?): RestoreResult {
+        val summary = candidate.summary
+        val db = try { requireDatabase() } catch (e: NotionWriteException) { return RestoreResult.Failed }
+        if (chats.hasSyncId(summary.syncId)) return RestoreResult.AlreadyImported
+        val local = characters.observeAll().first()
+        val character = if (characterId != null) {
+            local.firstOrNull { it.id == characterId }
+        } else {
+            local.filter { it.displayName.trim() == summary.characterName.trim() }.singleOrNull()
+        } ?: return RestoreResult.CharacterRequired
+        val content = try {
+            writer.readPage(db, summary.pageId)
+        } catch (e: NotionWriteException) {
+            return RestoreResult.Failed
+        }
+        val decoded = when (val d = BackupTranscript.decode(content)) {
+            is BackupTranscript.Decoded.Rejected -> return RestoreResult.Rejected(d.reason)
+            is BackupTranscript.Decoded.Ok -> d
+        }
+        // The page header (not the listed column) is the source identity.
+        if (chats.hasSyncId(decoded.syncId)) return RestoreResult.AlreadyImported
+        val title = summary.title.trim().let { t ->
+            if (t.isEmpty()) "${character.displayName}の会話" else t.take(t.offsetByCodePoints(0, minOf(MAX_TITLE, t.codePointCount(0, t.length))))
+        }
+        val messages = decoded.lines.map {
+            RestoredMessage(it.role, it.text, it.emotion?.let(Emotion::fromTag), java.time.Instant.ofEpochMilli(it.createdAt), it.llmLabel)
+        }
+        val session = chats.importRestored(character.id, title, decoded.syncId, clock.instant(), messages)
+        onImported()
+        return RestoreResult.Imported(session.id)
+    }
+
+    private fun requireDatabase(): String =
+        databaseId()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "バックアップ先が設定されていません")
+
+    private companion object {
+        const val MAX_TITLE = 100
+    }
+}

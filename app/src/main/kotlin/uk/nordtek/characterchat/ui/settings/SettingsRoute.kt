@@ -11,6 +11,9 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
 
     Backup(R.string.settings_item_backup),
 
+    /** Reached from the backup settings only (not listed on the settings home). */
+    BackupRestore(R.string.restore_title),
+
     Mcp(R.string.settings_item_mcp),
 
     Characters(R.string.settings_item_characters),
