@@ -147,12 +147,13 @@ class BackupSchemaTest {
             close()
         }
         val migrated = helper.runMigrationsAndValidate("mig3.db", 3, true, MIGRATION_2_3)
-        migrated.query("SELECT pageId, writtenSeq, knownUpdated, rejectedUpdated FROM backup_state WHERE sessionId = 7").use {
+        migrated.query("SELECT pageId, writtenSeq, knownUpdated, rejectedUpdated, knownCount FROM backup_state WHERE sessionId = 7").use {
             assertTrue(it.moveToFirst())
             assertEquals("p", it.getString(0))
             assertEquals(4, it.getInt(1))
             assertEquals(0L, it.getLong(2))
             assertEquals(-1L, it.getLong(3))
+            assertEquals(0, it.getInt(4))
         }
     }
 
@@ -162,7 +163,8 @@ class BackupSchemaTest {
         val d = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { db = it }
         val chat = d.chatDao()
         val backup = d.backupStateDao()
-        suspend fun session() = chat.insertSession(SessionEntity(characterId = 1, startedAt = 1, lastActivityAt = 1, notionPageId = null, title = ""))
+        var at = 100L
+        suspend fun session() = chat.insertSession(SessionEntity(characterId = 1, startedAt = 1, lastActivityAt = at++, notionPageId = null, title = ""))
         val live = session()
         val gone = session()
         val noPage = session()
@@ -171,10 +173,11 @@ class BackupSchemaTest {
         backup.upsert(BackupStateEntity(noPage, null, null))
         chat.markDeleted(gone)
         assertEquals(
-            listOf(PageOwner(live, "p1", "d1", false), PageOwner(gone, "p2", null, true)),
+            listOf(PageOwner(live, "p1", "d1", false, 100), PageOwner(gone, "p2", null, true, 101)),
             backup.pageOwners().sortedBy { it.sessionId },
         )
         assertEquals(0L, backup.get(live)!!.knownUpdated)
         assertEquals(-1L, backup.get(live)!!.rejectedUpdated)
+        assertEquals(0, backup.get(live)!!.knownCount)
     }
 }

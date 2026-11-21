@@ -137,4 +137,7 @@ data class BackupStateEntity(
     /** The "最終更新" (epoch seconds) of a page version whose import was refused; -1 = none. That version is not read again. */
     @ColumnInfo(defaultValue = "-1")
     val rejectedUpdated: Long = -1,
+    /** The page's "メッセージ数" when this device last read the page; the page is read again when its count or update time differs. */
+    @ColumnInfo(defaultValue = "0")
+    val knownCount: Int = 0,
 )

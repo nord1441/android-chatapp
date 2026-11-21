@@ -156,9 +156,10 @@ interface ChatDao {
     @Query("UPDATE sessions SET lastActivityAt = MAX(lastActivityAt, :at) WHERE id = :id AND deletedLocally = 0")
     suspend fun bumpActivity(id: Long, at: Long)
 
-    /** A session taken over from a backup page: its messages (seq 0..) and its backup_state, all or nothing. */
+    /** A session taken over from a backup page: its messages (seq 0..) and its backup_state, all or nothing; null when its syncId is already here. */
     @Transaction
-    suspend fun insertSynced(session: SessionEntity, messages: List<MessageEntity>, state: BackupStateEntity): Long {
+    suspend fun insertSynced(session: SessionEntity, messages: List<MessageEntity>, state: BackupStateEntity): Long? {
+        if (hasSyncId(session.syncId)) return null // another import (catch-up or manual restore) got there first; transactions are serialized
         val sid = insertSession(session.copy(id = 0))
         for ((i, m) in messages.withIndex()) insertMessage(m.copy(id = 0, sessionId = sid, seq = i))
         upsertBackupState(state.copy(sessionId = sid))
@@ -388,8 +389,8 @@ interface BackupStateDao {
     suspend fun hasSyncId(syncId: String): Boolean
 
     /** Every session that owns a backup page (deleted ones flagged), for matching the backup listing by page id. */
-    @Query("SELECT b.sessionId AS sessionId, b.pageId AS pageId, b.databaseId AS databaseId, s.deletedLocally AS deleted FROM backup_state b JOIN sessions s ON s.id = b.sessionId WHERE b.pageId IS NOT NULL")
+    @Query("SELECT b.sessionId AS sessionId, b.pageId AS pageId, b.databaseId AS databaseId, s.deletedLocally AS deleted, s.lastActivityAt AS lastActivityAt FROM backup_state b JOIN sessions s ON s.id = b.sessionId WHERE b.pageId IS NOT NULL")
     suspend fun pageOwners(): List<PageOwner>
 }
 
-data class PageOwner(val sessionId: Long, val pageId: String, val databaseId: String?, val deleted: Boolean)
+data class PageOwner(val sessionId: Long, val pageId: String, val databaseId: String?, val deleted: Boolean, val lastActivityAt: Long)

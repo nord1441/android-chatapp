@@ -32,14 +32,15 @@ interface BackupConfig {
 
 /**
  * Brings this device up to date with the backup database before [BackupSync] writes. [confirmed] holds the sessions
- * with a page whose page was checked this pass (up to date or caught up): only those may be written to. Sessions
- * without a page are always writable. [transientFailure] makes the pass a RETRY.
+ * with a page whose page was checked this pass (up to date or caught up): only those may be written to; null = there is
+ * nothing to gate on (the listing is unusable), so everything is written as before and the hash chain protects the pages.
+ * Sessions without a page are always writable. [transientFailure] makes the pass a RETRY.
  */
 fun interface CatchUp {
     suspend fun run(db: String): CatchUpOutcome
 }
 
-data class CatchUpOutcome(val confirmed: Set<Long>, val transientFailure: Boolean)
+data class CatchUpOutcome(val confirmed: Set<Long>?, val transientFailure: Boolean)
 
 /**
  * State-based chat backup (not a queue): every pass looks at each session whose messages are ahead of its
@@ -137,7 +138,7 @@ class BackupSync(
         val dbKey = key(db)
         var st = state.get(id) ?: BackupStateEntity(id, pageId = null, databaseId = null)
         if (st.pageId != null && st.databaseId?.let(::key) != dbKey) {
-            st = st.copy(pageId = null, databaseId = null, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1) // the user switched databases: start over there
+            st = st.copy(pageId = null, databaseId = null, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1, knownCount = 0) // the user switched databases: start over there
         }
         val messages = chats.messagesOf(id)
         val todo = messages.filter { it.seq > st.writtenSeq }
@@ -154,7 +155,7 @@ class BackupSync(
             )
             val pageId = NotionIds.normalize(created)
                 ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "invalid page id")
-            st = st.copy(pageId = pageId, databaseId = dbKey, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1)
+            st = st.copy(pageId = pageId, databaseId = dbKey, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1, knownCount = 0)
             state.upsert(st)
         }
         val pageId = checkNotNull(st.pageId)
@@ -166,10 +167,10 @@ class BackupSync(
                 throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "transcript line cannot be encoded")
             }
             val last = chunk.last().seq
-            val at = clock.instant()
-            writer.appendTranscript(db, pageId, markdown, last + 1, at)
-            // the page's update time is now ours: the next listing row with this time needs no read
-            st = st.copy(writtenSeq = last, attempts = 0, status = BackupStatus.PENDING, lastError = null, knownUpdated = at.epochSecond)
+            writer.appendTranscript(db, pageId, markdown, last + 1, clock.instant())
+            // Another device may have written between our last check and this write (its lines then sit on a chain ours does
+            // not continue): the page is left unverified, so the next catch-up reads it once and finds out.
+            st = st.copy(writtenSeq = last, attempts = 0, status = BackupStatus.PENDING, lastError = null, knownUpdated = 0, knownCount = 0)
             state.upsert(st)
         }
     }

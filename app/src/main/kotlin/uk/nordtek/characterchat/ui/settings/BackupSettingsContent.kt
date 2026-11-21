@@ -115,6 +115,7 @@ private fun PullCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) {
                     else stringResource(R.string.backup_pull_last, CHECKED_TIME.format(at.atZone(java.time.ZoneId.systemDefault()))),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (state.pullFailed) Text(stringResource(R.string.backup_pull_failed), style = MaterialTheme.typography.bodyMedium)
                 if (state.importableCount > 0) {
                     Text(stringResource(R.string.backup_pull_importable, state.importableCount), style = MaterialTheme.typography.bodyMedium)
                 }

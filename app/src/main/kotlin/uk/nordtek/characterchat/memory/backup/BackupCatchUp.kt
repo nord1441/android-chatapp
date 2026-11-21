@@ -28,7 +28,7 @@ data class BackupPullConfig(
 )
 
 /** What the settings screen shows: when the last successful check was and how many conversations need the manual restore. */
-data class PullStatus(val lastCheckedAt: Instant?, val importableCount: Int)
+data class PullStatus(val lastCheckedAt: Instant?, val importableCount: Int, val failed: Boolean = false)
 
 /**
  * One catch-up cycle against the backup database (see the design: 追いつき). Runs inside [BackupSync.syncAll]'s lock.
@@ -83,7 +83,11 @@ class BackupCatchUp(
                 if (cursor == null) { complete = true; break }
             }
         } catch (e: NotionWriteException) {
-            return CatchUpOutcome(emptySet(), transientFailure = e.kind == NotionWriteException.Kind.TRANSIENT)
+            _status.value = _status.value.copy(failed = true)
+            val transient = e.kind == NotionWriteException.Kind.TRANSIENT
+            // transient: write nothing to pages we could not check, try again later. Permanent (the listing cannot be
+            // understood): checking will not start to work by itself, so do not stop the backup too (the chain protects the pages).
+            return CatchUpOutcome(if (transient) emptySet() else null, transientFailure = transient)
         }
         val byPage = HashMap<String, BackupSessionSummary>()
         for (r in rows) byPage.putIfAbsent(r.pageId, r)
@@ -91,9 +95,11 @@ class BackupCatchUp(
         val confirmed = HashSet<Long>()
         var transient = false
         val owners = state.pageOwners()
-        for (o in owners.filter { !it.deleted && it.databaseId?.let { d -> NotionIds.normalize(d) ?: d } == dbKey }.sortedBy { it.sessionId }) {
+        // most recently active first: the read budget must reach the conversation in use before old ones
+        for (o in owners.filter { !it.deleted && it.databaseId?.let { d -> NotionIds.normalize(d) ?: d } == dbKey }.sortedByDescending { it.lastActivityAt }) {
+            // not listed: gone from Notion (the writer reports that) or beyond the pages read this cycle: nothing to pull, writing is allowed
             val row = byPage[o.pageId]
-            if (row == null) { if (complete) confirmed += o.sessionId; continue } // gone from Notion: the writer reports that
+            if (row == null) { confirmed += o.sessionId; continue }
             when (pullOne(o.sessionId, db, row, budget)) {
                 Pulled.CONFIRMED -> confirmed += o.sessionId
                 Pulled.TRANSIENT -> transient = true
@@ -102,7 +108,7 @@ class BackupCatchUp(
         }
 
         val importable = importNew(db, dbKey, rows, owners.map { it.pageId }.toSet(), budget)
-        _status.value = PullStatus(clock.instant(), importable)
+        _status.value = PullStatus(clock.instant(), importable, failed = false)
         return CatchUpOutcome(confirmed, transient)
     }
 
@@ -114,27 +120,30 @@ class BackupCatchUp(
         val st = state.get(sessionId) ?: return Pulled.SKIPPED
         val local = chats.messagesOf(sessionId)
         val updated = row.lastUpdated.epochSecond
-        if (row.messageCount <= local.size && updated == st.knownUpdated) return Pulled.CONFIRMED
+        // read when the page changed since this device last read or wrote it (update time or count); a count that merely
+        // disagrees with the lines actually on the page is read once, not every cycle
+        if (updated == st.knownUpdated && row.messageCount == st.knownCount) return Pulled.CONFIRMED
         if (updated == st.rejectedUpdated) return Pulled.SKIPPED
         if (!budget.canRead()) return Pulled.SKIPPED
         budget.spendRead()
+        suspend fun refuse(): Pulled { state.upsert(st.copy(rejectedUpdated = updated)); return Pulled.SKIPPED }
         val decoded = when (val r = read(db, row.pageId)) {
             Read.FailedTransient -> return Pulled.TRANSIENT
-            Read.Failed -> return Pulled.SKIPPED
+            Read.Failed -> return refuse() // a page that cannot be read at this version is not read again until it changes
             is Read.Ok -> r.decoded
         }
-        suspend fun refuse(): Pulled { state.upsert(st.copy(rejectedUpdated = updated)); return Pulled.SKIPPED }
+        suspend fun known(): Unit = state.get(sessionId)?.let { state.upsert(it.copy(knownCount = row.messageCount)) } ?: Unit
         if (decoded !is BackupTranscript.Decoded.Ok || decoded.syncId != session.syncId) return refuse()
         return when (val plan = CatchUpPlanner.plan(local, decoded.lines)) {
             CatchUpPlan.Gap -> refuse()
             CatchUpPlan.InSync -> {
-                state.upsert(st.copy(knownUpdated = updated))
+                state.upsert(st.copy(knownUpdated = updated, knownCount = row.messageCount))
                 Pulled.CONFIRMED
             }
             is CatchUpPlan.Append ->
-                if (chats.appendPulled(sessionId, local.size, plan.lines.map(::restored), updated)) Pulled.CONFIRMED else Pulled.SKIPPED
+                if (chats.appendPulled(sessionId, local.size, plan.lines.map(::restored), updated)) { known(); Pulled.CONFIRMED } else Pulled.SKIPPED
             is CatchUpPlan.Diverge ->
-                if (chats.divergeToBranch(sessionId, plan.at, local.size, plan.pageTail.map(::restored), updated, clock.instant()) != null) Pulled.CONFIRMED else Pulled.SKIPPED
+                if (chats.divergeToBranch(sessionId, plan.at, local.size, plan.pageTail.map(::restored), updated, clock.instant()) != null) { known(); Pulled.CONFIRMED } else Pulled.SKIPPED
         }
     }
 
@@ -161,7 +170,8 @@ class BackupCatchUp(
             budget.spendRead()
             val decoded = when (val read = read(db, r.pageId)) {
                 is Read.Ok -> read.decoded
-                else -> continue
+                Read.Failed -> { refusedImports[r.pageId] = updated; continue } // unreadable at this version: not again until it changes
+                Read.FailedTransient -> continue
             }
             val ok = decoded as? BackupTranscript.Decoded.Ok
             if (ok == null || ok.syncId != r.syncId || CatchUpPlanner.plan(emptyList(), ok.lines) == CatchUpPlan.Gap) {
@@ -172,7 +182,9 @@ class BackupCatchUp(
             val title = r.title.trim().let { t ->
                 if (t.isEmpty()) "${character.displayName}の会話" else t.take(t.offsetByCodePoints(0, minOf(MAX_TITLE, t.codePointCount(0, t.length))))
             }
-            chats.importSynced(character.id, title, ok.syncId, clock.instant(), ok.lines.map(::restored), r.pageId, dbKey, updated)
+            val created = chats.importSynced(character.id, title, ok.syncId, clock.instant(), ok.lines.map(::restored), r.pageId, dbKey, updated)
+                ?: continue // a manual restore got there first
+            state.get(created.id)?.let { state.upsert(it.copy(knownCount = r.messageCount)) }
         }
         return manual
     }

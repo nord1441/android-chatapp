@@ -228,8 +228,34 @@ class BackupRestorerTest {
     }
 
     @Test
+    fun restore_pageWithASeqGapOrAnotherHeaderIdentity_isRejected_andStoresNothing() = runBlocking {
+        val mikuId = character("Miku")
+        val gap = BackupTranscript.header("src-1") + "\n" + BackupTranscript.encode(listOf(line(0, "user", "a"), line(1, "assistant", "b"), line(5, "user", "c")))
+        assertEquals(RestoreResult.Rejected(BackupTranscript.Reject.CORRUPT), restorer.restore(candidate(page(body = gap)), mikuId))
+        // the listing says "listed", the page header says another conversation: that is not what the user picked
+        val other = page(syncId = "listed", pageId = "b".repeat(32), body = BackupTranscript.header("someone-else") + "\n" + BackupTranscript.encode(threeLines))
+        assertEquals(RestoreResult.Rejected(BackupTranscript.Reject.CORRUPT), restorer.restore(candidate(other), mikuId))
+        assertTrue(allSessions().isEmpty())
+        assertTrue(db.backupStateDao().pageOwners().isEmpty())
+    }
+
+    @Test
+    fun restore_ofAConversationThatAppearedMeanwhile_isAlreadyImported_notADuplicate() = runBlocking {
+        val mikuId = character("Miku")
+        val s = page()
+        // the catch-up imported it between the listing and the insert
+        chats.importSynced(mikuId, "t", "src-1", t0, listOf(uk.nordtek.characterchat.chat.RestoredMessage("user", "x", null, t0, null)), s.pageId, DB, 1)
+        val racing = object : BackupWriter by writer {
+            override suspend fun readPage(databaseId: String, pageId: String): String = writer.readPage(databaseId, pageId)
+        }
+        val r = BackupRestorer(racing, chats, characters, { databaseId }, { imported++ }, clock)
+        assertEquals(RestoreResult.AlreadyImported, r.restore(RestoreCandidate(s, false, listOf(mikuId)), mikuId))
+        assertEquals(1, allSessions().size)
+    }
+
+    @Test
     fun restore_sameSeqWrittenTwice_restoresOnce_firstWins() = runBlocking {
-        val body = BackupTranscript.header("x") + "\n" + BackupTranscript.encode(listOf(line(0, "user", "first"), line(1, "assistant", "r"))) +
+        val body = BackupTranscript.header("src-1") + "\n" + BackupTranscript.encode(listOf(line(0, "user", "first"), line(1, "assistant", "r"))) +
             "\n" + BackupTranscript.encode(listOf(line(0, "user", "second")))
         val id = (restorer.restore(candidate(page(body = body)), character("Miku")) as RestoreResult.Imported).sessionId
         assertEquals(listOf("first", "r"), chats.messagesOf(id).map { it.text })

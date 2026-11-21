@@ -38,6 +38,8 @@ data class BackupSettingsState(
     val lastCheckedAt: java.time.Instant? = null,
     /** Conversations on other devices that only the manual restore can bring in. */
     val importableCount: Int = 0,
+    /** The last check of the other devices' pages failed (shown as a fixed message; details are never shown). */
+    val pullFailed: Boolean = false,
 )
 
 class BackupSettingsViewModel(
@@ -71,7 +73,7 @@ class BackupSettingsViewModel(
             }
         }
         launch { port.pullEnabled.collect { on -> _state.update { it.copy(pullEnabled = on) } } }
-        launch { port.pullStatus.collect { s -> _state.update { it.copy(lastCheckedAt = s.lastCheckedAt, importableCount = s.importableCount) } } }
+        launch { port.pullStatus.collect { s -> _state.update { it.copy(lastCheckedAt = s.lastCheckedAt, importableCount = s.importableCount, pullFailed = s.failed) } } }
         launch { port.pendingCount.collect { n -> _state.update { it.copy(pending = n) } } }
         launch { port.failedCount.collect { n -> _state.update { it.copy(failed = n) } } }
     }

@@ -203,12 +203,13 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
      * Takes a conversation over from its backup page under the SAME [syncId] (unlike [importRestored]), with
      * [messages] numbered from seq 0, and records the page in backup_state with writtenSeq = the last seq so that
      * nothing is written back. One transaction; photos are never attached. [IllegalArgumentException] for a role
-     * other than user / assistant (nothing is stored).
+     * other than user / assistant (nothing is stored). Null, storing nothing, when a session with [syncId] exists
+     * already (deleted ones and older restored copies included): two imports of the same conversation cannot both win.
      */
     suspend fun importSynced(
         characterId: Long, title: String, syncId: String, startedAt: Instant, messages: List<RestoredMessage>,
         pageId: String, databaseId: String, knownUpdated: Long,
-    ): SessionRow {
+    ): SessionRow? {
         require(messages.all { it.role == "user" || it.role == "assistant" }) { "role must be user|assistant" }
         val last = messages.maxOfOrNull { it.createdAt } ?: startedAt
         val e = SessionEntity(
@@ -216,7 +217,7 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
             notionPageId = null, title = title, syncId = syncId,
         )
         val state = BackupStateEntity(sessionId = 0, pageId = pageId, databaseId = databaseId, writtenSeq = messages.size - 1, knownUpdated = knownUpdated)
-        val id = withContext(NonCancellable) { dao.insertSynced(e, messages.map { it.toEntity() }, state) }
+        val id = withContext(NonCancellable) { dao.insertSynced(e, messages.map { it.toEntity() }, state) } ?: return null
         return e.copy(id = id).toRow()
     }
 

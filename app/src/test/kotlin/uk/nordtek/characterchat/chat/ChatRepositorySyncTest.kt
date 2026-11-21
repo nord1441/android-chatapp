@@ -47,7 +47,7 @@ class ChatRepositorySyncTest {
         RestoredMessage(role, text, emotion, t0.plusSeconds(i.toLong()), label)
 
     private suspend fun imported(n: Int, sync: String = "sync-1", knownUpdated: Long = 10) =
-        repo.importSynced(3, "題", sync, t0, (0 until n).map { msg(it) }, "p".repeat(32), "d".repeat(32), knownUpdated)
+        repo.importSynced(3, "題", sync, t0, (0 until n).map { msg(it) }, "p".repeat(32), "d".repeat(32), knownUpdated)!!
 
     private fun photo(name: String, content: String): NewAttachment {
         File(dir, name).writeText(content)
@@ -60,7 +60,7 @@ class ChatRepositorySyncTest {
             3, "題", "sync-1", t0,
             listOf(msg(0, emotion = Emotion.JOY, label = "P:m"), msg(1), msg(2)),
             "a".repeat(32), "b".repeat(32), 1234,
-        )
+        )!!
         assertEquals("sync-1", s.syncId)
         assertNull(s.restoredFromSyncId)
         assertEquals(t0.plusSeconds(2), s.lastActivityAt)

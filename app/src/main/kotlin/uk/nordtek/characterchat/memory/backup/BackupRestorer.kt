@@ -76,6 +76,11 @@ class BackupRestorer(
         decoded as BackupTranscript.Decoded.Ok
         // The page header (not the listed column) is the source identity.
         if (chats.hasSyncId(decoded.syncId)) return RestoreResult.AlreadyImported
+        // the same checks as the catch-up's import: the page must be the conversation that was listed, and have no holes
+        // (a page with holes would be renumbered here and then refused by every later catch-up)
+        if (decoded.syncId != summary.syncId || CatchUpPlanner.plan(emptyList(), decoded.lines) == CatchUpPlan.Gap) {
+            return RestoreResult.Rejected(BackupTranscript.Reject.CORRUPT)
+        }
         val title = summary.title.trim().let { t ->
             if (t.isEmpty()) "${character.displayName}の会話" else t.take(t.offsetByCodePoints(0, minOf(MAX_TITLE, t.codePointCount(0, t.length))))
         }
@@ -85,7 +90,7 @@ class BackupRestorer(
         val session = chats.importSynced(
             character.id, title, decoded.syncId, clock.instant(), messages,
             pageId = summary.pageId, databaseId = NotionIds.normalize(db) ?: db, knownUpdated = summary.lastUpdated.epochSecond,
-        )
+        ) ?: return RestoreResult.AlreadyImported
         onImported()
         return RestoreResult.Imported(session.id)
     }

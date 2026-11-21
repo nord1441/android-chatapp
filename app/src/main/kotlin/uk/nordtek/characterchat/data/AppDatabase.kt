@@ -55,10 +55,11 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-/** Adds backup_state.knownUpdated / rejectedUpdated (catch-up sync bookkeeping). */
+/** Adds backup_state.knownUpdated / rejectedUpdated / knownCount (catch-up sync bookkeeping). */
 val MIGRATION_2_3 = object : Migration(2, 3) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE backup_state ADD COLUMN knownUpdated INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE backup_state ADD COLUMN rejectedUpdated INTEGER NOT NULL DEFAULT -1")
+        db.execSQL("ALTER TABLE backup_state ADD COLUMN knownCount INTEGER NOT NULL DEFAULT 0")
     }
 }

@@ -538,11 +538,24 @@ class BackupSyncTest {
     }
 
     @Test
-    fun sync_recordsTheWrittenUpdateTimeAsKnownUpdated() = runBlocking {
+    fun sync_aWriteLeavesThePageUnverified_soTheNextCatchUpReadsItOnce() = runBlocking {
         val s = session()
         say(s, "a", "b")
         sync().syncAll()
-        assertEquals(t0.epochSecond, db.backupStateDao().get(s.id)!!.knownUpdated)
+        // another device may have written between our check and our write: only a read can tell
+        assertEquals(0L, db.backupStateDao().get(s.id)!!.knownUpdated)
+        assertEquals(0, db.backupStateDao().get(s.id)!!.knownCount)
+    }
+
+    @Test
+    fun pull_on_aCatchUpThatCannotCheckAtAllLetsEveryWriteThrough() = runBlocking {
+        val a = session()
+        say(a, "a1")
+        sync().syncAll()
+        chats.append(a.id, "user", "a2", null, t0)
+        pull = true
+        assertEquals(FlushResult.DONE, syncWith(FakeCatchUp(CatchUpOutcome(null, false))).syncAll())
+        assertEquals(1, db.backupStateDao().get(a.id)!!.writtenSeq) // null = no gate (the chain protects the page)
     }
 
     @Test
@@ -553,7 +566,7 @@ class BackupSyncTest {
         sync().syncAll()
         val st = db.backupStateDao().get(s.id)!!
         assertEquals(DB, st.databaseId)
-        assertEquals(t0.epochSecond, st.knownUpdated)
+        assertEquals(0L, st.knownUpdated)
         assertEquals(-1L, st.rejectedUpdated)
     }
 

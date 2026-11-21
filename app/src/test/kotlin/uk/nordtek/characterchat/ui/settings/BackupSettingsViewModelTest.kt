@@ -256,6 +256,9 @@ class BackupSettingsViewModelTest {
         assertEquals(3, vm.state.value.importableCount)
         port.pullFlow.value = false
         assertFalse(vm.state.value.pullEnabled)
+        assertFalse(vm.state.value.pullFailed)
+        port.statusFlow.value = uk.nordtek.characterchat.memory.backup.PullStatus(at, 3, failed = true)
+        assertTrue(vm.state.value.pullFailed)
     }
 
     @Test fun togglingThePullSwitchCallsThePort_andAFailureIsSwallowed() {

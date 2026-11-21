@@ -115,6 +115,11 @@ class BackupSettingsContentTest {
         rule.onNodeWithText("取り込める会話", substring = true).assertDoesNotExist()
     }
 
+    @Test fun pullFailureIsShownAsAFixedMessage() {
+        show(BackupSettingsState(enabled = true, databaseId = dbId, pullFailed = true))
+        rule.onNodeWithText("他の端末の確認に失敗しました。次の確認でやり直します", substring = true).performScrollTo().assertExists()
+    }
+
     @Test fun pullStatusWithTimeAndImportableCount() {
         show(BackupSettingsState(enabled = true, databaseId = dbId, lastCheckedAt = java.time.Instant.parse("2026-03-01T12:00:00Z"), importableCount = 2))
         rule.onNodeWithText("最後に確認: ", substring = true).performScrollTo().assertExists()

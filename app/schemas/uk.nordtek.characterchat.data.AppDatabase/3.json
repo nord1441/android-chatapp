@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "6ed251fedec6c3132ba15cf3e7d60f94",
+    "identityHash": "d96a7f6fcf75498fde773ce4a80133b8",
     "entities": [
       {
         "tableName": "characters",
@@ -483,7 +483,7 @@
       },
       {
         "tableName": "backup_state",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` INTEGER NOT NULL, `pageId` TEXT, `databaseId` TEXT, `writtenSeq` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `status` TEXT NOT NULL, `lastError` TEXT, `knownUpdated` INTEGER NOT NULL DEFAULT 0, `rejectedUpdated` INTEGER NOT NULL DEFAULT -1, PRIMARY KEY(`sessionId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` INTEGER NOT NULL, `pageId` TEXT, `databaseId` TEXT, `writtenSeq` INTEGER NOT NULL, `attempts` INTEGER NOT NULL, `status` TEXT NOT NULL, `lastError` TEXT, `knownUpdated` INTEGER NOT NULL DEFAULT 0, `rejectedUpdated` INTEGER NOT NULL DEFAULT -1, `knownCount` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`sessionId`))",
         "fields": [
           {
             "fieldPath": "sessionId",
@@ -540,6 +540,13 @@
             "affinity": "INTEGER",
             "notNull": true,
             "defaultValue": "-1"
+          },
+          {
+            "fieldPath": "knownCount",
+            "columnName": "knownCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -555,7 +562,7 @@
     "views": [],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6ed251fedec6c3132ba15cf3e7d60f94')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd96a7f6fcf75498fde773ce4a80133b8')"
     ]
   }
 }
