@@ -48,6 +48,7 @@ import uk.nordtek.characterchat.memory.DatabaseInfoStore
 import uk.nordtek.characterchat.memory.FakeFlushScheduler
 import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.NotionAccess
+import uk.nordtek.characterchat.memory.NotionIds
 import uk.nordtek.characterchat.memory.NotionWriteException
 import uk.nordtek.characterchat.memory.backup.BackupSessionSummary
 import uk.nordtek.characterchat.memory.backup.RestoreCandidate
@@ -375,6 +376,22 @@ class AppContainerTest {
         assertTrue(c.notionSettingsPort().sharesDataWithBackup(dbMemory, dbBackup))
         access.overlap = false
         assertFalse(c.notionSettingsPort().sharesDataWithBackup(dbMemory, dbBackup))
+    }
+
+    @Test
+    fun backupPendingCountCountsSyncedSessionsAgainAfterADatabaseSwitch() = runBlocking {
+        c.start()
+        c.settings.setBackupNotBefore(0L)
+        c.settings.setBackupDatabaseId(dbBackup)
+        val s = c.chats.startSession(1, Instant.EPOCH)
+        c.chats.append(s.id, "user", "q", null, Instant.EPOCH)
+        c.database.backupStateDao().upsert(uk.nordtek.characterchat.data.BackupStateEntity(s.id, "p", dbBackup, writtenSeq = 0))
+        val pending = c.backupSettingsPort().pendingCount
+        eventually { pending.first() == 0 }
+        c.settings.setBackupDatabaseId(NotionIds.dashed("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) // any spelling of a new database
+        eventually { pending.first() == 1 }
+        c.settings.setBackupDatabaseId(NotionIds.dashed(dbBackup)) // the same database in another spelling
+        eventually { pending.first() == 0 }
     }
 
     @Test

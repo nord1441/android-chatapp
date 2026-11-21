@@ -131,7 +131,7 @@ class BackupSyncTest {
         assertEquals(writer.pages.keys.single(), st.pageId)
         assertEquals(DB, st.databaseId)
         assertEquals(listOf("こんにちは", "やあ", "元気?"), decoded(st.pageId!!).map { it.text })
-        assertTrue(db.backupStateDao().dirtySessionIds(0).isEmpty())
+        assertTrue(db.backupStateDao().dirtySessionIds(0, DB).isEmpty())
     }
 
     @Test
@@ -453,7 +453,46 @@ class BackupSyncTest {
             assertEquals("t", line.text)
             assertTrue(line.llmLabel!!.isNotEmpty())
         }
-        assertTrue(db.backupStateDao().dirtySessionIds(0).isEmpty())
+        assertTrue(db.backupStateDao().dirtySessionIds(0, DB).isEmpty())
+    }
+
+    // ---- I4 / T5: re-enable without past sessions, and a backup database switch -------------------------------------
+
+    @Test
+    fun sync_reEnabledWithoutPastSessions_keepsSyncingASessionThatAlreadyHasAPage() = runBlocking {
+        val s = session(t0)
+        say(s, "1")
+        sync().syncAll()
+        notBefore = t0.toEpochMilli() + 60_000 // switched off and on again without "include past"
+        chats.append(s.id, "assistant", "2", null, t0)
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(1, creates().size)
+        assertEquals(2, appends().size)
+        assertEquals(listOf("1", "2"), decoded(writer.pages.keys.single()).map { it.text })
+        val old = session(t0) // no page yet and older than notBefore: still not backed up
+        say(old, "x")
+        sync().syncAll()
+        assertEquals(null, db.backupStateDao().get(old.id))
+    }
+
+    @Test
+    fun sync_backupDatabaseSwitched_copiesFullySyncedSessions_andLeavesTheOldPageAlone() = runBlocking {
+        val s = session()
+        say(s, "1", "2")
+        sync().syncAll()
+        val oldPage = writer.pages.keys.single()
+        val oldBody = writer.pages.getValue(oldPage).toString()
+        databaseId = DB2 // nothing new was said
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(2, creates().size)
+        assertEquals(DB2, creates().last().databaseId)
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(DB2, st.databaseId)
+        assertEquals(listOf("1", "2"), decoded(st.pageId!!).map { it.text })
+        assertEquals(oldBody, writer.pages.getValue(oldPage).toString())
+        assertTrue(appends().none { it.pageId == oldPage && it.databaseId == DB2 })
+        sync().syncAll()
+        assertEquals(2, creates().size) // done: not copied again
     }
 
     @Test

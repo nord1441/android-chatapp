@@ -74,10 +74,10 @@ class BackupSchemaTest {
         backup.upsert(BackupStateEntity(partial, "p", "d", writtenSeq = 0))
         backup.upsert(BackupStateEntity(written, "p", "d", writtenSeq = 1))
         backup.upsert(BackupStateEntity(failed, "p", "d", status = BackupStatus.FAILED))
-        assertEquals(listOf(fresh, noState, partial), backup.dirtySessionIds(500))
+        assertEquals(listOf(fresh, noState, partial), backup.dirtySessionIds(500, "d"))
         assertEquals(1, backup.retryFailed())
-        assertEquals(listOf(fresh, noState, partial, failed), backup.dirtySessionIds(500))
-        assertTrue(old !in backup.dirtySessionIds(500))
+        assertEquals(listOf(fresh, noState, partial, failed), backup.dirtySessionIds(500, "d"))
+        assertTrue(old !in backup.dirtySessionIds(500, "d"))
     }
 
     @Test
@@ -100,7 +100,43 @@ class BackupSchemaTest {
         chat.markDeleted(goneFailed)
         chat.markDeleted(gonePending)
         assertEquals(1, backup.observeFailedCount().first())
-        assertEquals(1, backup.observePendingCount(0).first())
-        assertTrue(live in backup.dirtySessionIds(0))
+        assertEquals(1, backup.observePendingCount(0, "d").first())
+        assertTrue(live in backup.dirtySessionIds(0, "d"))
+    }
+
+    @Test
+    fun dirty_keepsSessionsWithAPage_andCopiesThoseInAnotherDatabase() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val d = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { db = it }
+        val chat = d.chatDao()
+        val backup = d.backupStateDao()
+        suspend fun session(startedAt: Long, messages: Int = 2): Long {
+            val id = chat.insertSession(SessionEntity(characterId = 1, startedAt = startedAt, lastActivityAt = startedAt, notionPageId = null, title = ""))
+            repeat(messages) { chat.appendAndTouch(MessageEntity(sessionId = id, role = "user", text = "x$it", emotion = null, createdAt = startedAt + it)) }
+            return id
+        }
+        val oldBehind = session(10) // has a page, older than notBefore, new message after the page (scenario A)
+        val oldSynced = session(10) // has a page in "d", fully synced
+        val oldNoPage = session(10)
+        val newSynced = session(1000)
+        val failedOther = session(1000)
+        val goneOther = session(1000)
+        val empty = session(1000, messages = 0)
+        backup.upsert(BackupStateEntity(oldBehind, "p1", "d", writtenSeq = 0))
+        backup.upsert(BackupStateEntity(oldSynced, "p2", "d", writtenSeq = 1))
+        backup.upsert(BackupStateEntity(newSynced, "p3", "d", writtenSeq = 1))
+        backup.upsert(BackupStateEntity(failedOther, "p4", "d", writtenSeq = 1, status = BackupStatus.FAILED))
+        backup.upsert(BackupStateEntity(goneOther, "p5", "d", writtenSeq = 1))
+        backup.upsert(BackupStateEntity(empty, "p6", "d"))
+        chat.markDeleted(goneOther)
+
+        assertEquals(listOf(oldBehind), backup.dirtySessionIds(500, "d"))
+        assertEquals(1, backup.observePendingCount(500, "d").first())
+        // the backup database changed (scenario B): every session with a page elsewhere needs a full copy
+        assertEquals(listOf(oldBehind, oldSynced, newSynced), backup.dirtySessionIds(500, "e"))
+        assertEquals(3, backup.observePendingCount(500, "e").first())
+        assertTrue(oldNoPage !in backup.dirtySessionIds(500, "e"))
+        // no backup database configured: the switch reason does not apply
+        assertEquals(listOf(oldBehind), backup.dirtySessionIds(500, ""))
     }
 }

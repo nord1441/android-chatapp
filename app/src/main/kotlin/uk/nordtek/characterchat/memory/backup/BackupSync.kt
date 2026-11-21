@@ -29,7 +29,7 @@ interface BackupConfig {
 
 /**
  * State-based chat backup (not a queue): every pass looks at each session whose messages are ahead of its
- * `backup_state.writtenSeq`, creates the Notion page if it has none, and appends the missing messages in chunks of at
+ * `backup_state.writtenSeq` or whose page is in another database (see [BackupStateDao.dirtySessionIds]), creates the Notion page if it has none, and appends the missing messages in chunks of at
  * most [CHUNK] per call. `writtenSeq` advances only after a chunk was accepted, so a crash in between resends lines;
  * [BackupTranscript.decode] drops the duplicates by seq. A transient failure keeps the session PENDING (other
  * sessions continue, result RETRY); a permanent one or [MAX_ATTEMPTS] makes it FAILED until [retryFailed].
@@ -52,7 +52,7 @@ class BackupSync(
         if (!config.enabled()) return FlushResult.DONE
         val db = config.databaseId()?.trim()?.takeIf { it.isNotEmpty() } ?: return FlushResult.DONE
         var retry = false
-        for (id in state.dirtySessionIds(config.notBefore())) if (!syncOne(id, db)) retry = true
+        for (id in state.dirtySessionIds(config.notBefore(), key(db))) if (!syncOne(id, db)) retry = true
         if (retry) FlushResult.RETRY else FlushResult.DONE
     }
 

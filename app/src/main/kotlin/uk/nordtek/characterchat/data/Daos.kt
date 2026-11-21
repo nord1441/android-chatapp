@@ -286,6 +286,15 @@ interface PendingOpDao {
     }
 }
 
+/** FROM / WHERE shared by [BackupStateDao.dirtySessionIds] and [BackupStateDao.observePendingCount]. */
+private const val BACKUP_MAX_SEQ = "(SELECT COALESCE(MAX(m.seq), -1) FROM messages m WHERE m.sessionId = s.id)"
+private const val BACKUP_DIRTY =
+    "FROM sessions s LEFT JOIN backup_state b ON b.sessionId = s.id " +
+        "WHERE s.deletedLocally = 0 AND COALESCE(b.status, 'PENDING') <> 'FAILED' " +
+        "AND (s.startedAt >= :notBefore OR b.pageId IS NOT NULL) " +
+        "AND ($BACKUP_MAX_SEQ > COALESCE(b.writtenSeq, -1) " +
+        "OR (:currentDb <> '' AND b.pageId IS NOT NULL AND COALESCE(b.databaseId, '') <> :currentDb AND $BACKUP_MAX_SEQ >= 0))"
+
 @Dao
 interface BackupStateDao {
     @Query("SELECT * FROM backup_state WHERE sessionId = :sessionId")
@@ -294,25 +303,22 @@ interface BackupStateDao {
     @Upsert
     suspend fun upsert(e: BackupStateEntity)
 
-    /** Live sessions started at/after [notBefore] with messages beyond writtenSeq and not FAILED, oldest id first. */
-    @Query(
-        "SELECT s.id FROM sessions s LEFT JOIN backup_state b ON b.sessionId = s.id " +
-            "WHERE s.deletedLocally = 0 AND s.startedAt >= :notBefore AND COALESCE(b.status, 'PENDING') <> 'FAILED' " +
-            "AND (SELECT COALESCE(MAX(m.seq), -1) FROM messages m WHERE m.sessionId = s.id) > COALESCE(b.writtenSeq, -1) " +
-            "ORDER BY s.id",
-    )
-    suspend fun dirtySessionIds(notBefore: Long): List<Long>
+    /**
+     * Live, not FAILED sessions that need a pass, oldest id first: eligible when started at/after [notBefore] OR
+     * already holding a page (re-enabling without past sessions must not orphan them), and dirty when they have
+     * messages beyond writtenSeq OR (with messages) their page is in another database than [currentDb] (the
+     * normalized current backup database; '' = none) so they need a full copy there.
+     */
+    @Query("SELECT s.id $BACKUP_DIRTY ORDER BY s.id")
+    suspend fun dirtySessionIds(notBefore: Long, currentDb: String): List<Long>
 
     /** FAILED sessions that still exist locally (a soft-deleted session is no longer backed up, so it is not counted). */
     @Query("SELECT COUNT(*) FROM backup_state b JOIN sessions s ON s.id = b.sessionId WHERE s.deletedLocally = 0 AND b.status = 'FAILED'")
     fun observeFailedCount(): Flow<Int>
 
-    @Query(
-        "SELECT COUNT(*) FROM sessions s LEFT JOIN backup_state b ON b.sessionId = s.id " +
-            "WHERE s.deletedLocally = 0 AND s.startedAt >= :notBefore AND COALESCE(b.status, 'PENDING') <> 'FAILED' " +
-            "AND (SELECT COALESCE(MAX(m.seq), -1) FROM messages m WHERE m.sessionId = s.id) > COALESCE(b.writtenSeq, -1)",
-    )
-    fun observePendingCount(notBefore: Long): Flow<Int>
+    /** How many sessions [dirtySessionIds] would return. */
+    @Query("SELECT COUNT(*) $BACKUP_DIRTY")
+    fun observePendingCount(notBefore: Long, currentDb: String): Flow<Int>
 
     @Query("UPDATE backup_state SET status = 'PENDING', attempts = 0 WHERE status = 'FAILED'")
     suspend fun retryFailed(): Int

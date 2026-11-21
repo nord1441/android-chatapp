@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -440,7 +441,10 @@ class AppContainer(
         override val enabled: Flow<Boolean> get() = settings.backupEnabled
         override val databaseId: Flow<String?> get() = settings.backupDatabaseId
         override val memoryDatabaseId: Flow<String?> get() = notionSettingsPort().databaseId
-        override val pendingCount: Flow<Int> get() = settings.backupNotBefore.flatMapLatest { database.backupStateDao().observePendingCount(it) }
+        override val pendingCount: Flow<Int> get() = combine(settings.backupNotBefore, settings.backupDatabaseId) { notBefore, db ->
+            // the same key BackupSync compares with ('' = no backup database)
+            notBefore to (db?.trim()?.takeIf { it.isNotEmpty() }?.let { NotionIds.normalize(it) ?: it } ?: "")
+        }.distinctUntilChanged().flatMapLatest { (notBefore, db) -> database.backupStateDao().observePendingCount(notBefore, db) }
         override val failedCount: Flow<Int> get() = database.backupStateDao().observeFailedCount()
         override suspend fun sharesDataWithMemory(databaseId: String, memoryDatabaseId: String): Boolean =
             databasesOverlap(memoryId = memoryDatabaseId, backupId = databaseId)
