@@ -99,6 +99,8 @@ data class ChatDeps(
     /** How long the character takes to answer when delayed replies are on (milliseconds, 0..[MAX_REPLY_DELAY_MS]). */
     val replyDelayMillis: () -> Long = { kotlin.random.Random.nextLong(0, MAX_REPLY_DELAY_MS + 1) },
     val engineFactory: (client: () -> LlmClient?, tools: ToolHost, notionDatabaseId: () -> String?) -> ChatTurnSource = DEFAULT_ENGINE,
+    /** Which conversations have a reply on the way (shared with the backup catch-up, which must not touch them). */
+    val turns: uk.nordtek.characterchat.chat.TurnRegistry = uk.nordtek.characterchat.chat.TurnRegistry(),
 ) {
     companion object {
         const val HISTORY_TURNS = 20
@@ -569,7 +571,7 @@ class ChatViewModel(
      * The character is away for [delayMs], then reads all [texts] (and [photos]) and answers them in one turn,
      * online. [base] carries the session, the character and the history from before the first message.
      */
-    private suspend fun waitThenRun(base: Turn, texts: List<String>, photos: List<NewAttachment>, sel: LlmSelection, delayMs: Long) = tracked {
+    private suspend fun waitThenRun(base: Turn, texts: List<String>, photos: List<NewAttachment>, sel: LlmSelection, delayMs: Long) = tracked(base.sessionId) {
         val w = Waiting(base, texts.toMutableList(), photos.toMutableList())
         waiting = w
         onlineJob?.cancel()
@@ -589,12 +591,14 @@ class ChatViewModel(
 
     /** Counts the waits and turns in flight (also detached ones) so [ChatUiState.working] keeps the process alive. */
     private var inFlight = 0
-    private suspend fun <T> tracked(block: suspend () -> T): T {
+    private suspend fun <T> tracked(sessionId: Long, block: suspend () -> T): T {
         inFlight++
+        deps.turns.begin(sessionId)
         _state.update { it.copy(working = true) }
         try {
             return block()
         } finally {
+            deps.turns.end(sessionId)
             inFlight--
             if (inFlight == 0) _state.update { it.copy(working = false) }
         }
@@ -667,7 +671,7 @@ class ChatViewModel(
     }
 
     /** [detached]: the conversation was left during the wait, so the screen is not followed. */
-    private suspend fun runTurn(turn: Turn, sel: LlmSelection, detached: Boolean = false) = tracked { runTurnTracked(turn, sel, detached) }
+    private suspend fun runTurn(turn: Turn, sel: LlmSelection, detached: Boolean = false) = tracked(turn.sessionId) { runTurnTracked(turn, sel, detached) }
 
     private suspend fun runTurnTracked(turn: Turn, sel: LlmSelection, detached: Boolean) {
         val engine = deps.engineFactory({ deps.clientFor(sel) }, deps.tools, deps.notionDatabaseId)

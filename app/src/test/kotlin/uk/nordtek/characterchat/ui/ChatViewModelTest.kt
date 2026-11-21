@@ -123,6 +123,7 @@ class ChatViewModelTest {
     private val clock = MutableClock(t0)
     private val appScope = CoroutineScope(SupervisorJob() + dispatcher)
     private val turns = ScriptedTurns()
+    private val turnRegistry = uk.nordtek.characterchat.chat.TurnRegistry()
     private val recorded: MutableList<RecordedTurn> = Collections.synchronizedList(mutableListOf())
     private var recorderGate: CompletableDeferred<Unit>? = null
     @Volatile private var recorderFinished = false
@@ -211,6 +212,7 @@ class ChatViewModelTest {
         sessionPolicy = policy,
         photos = photos,
         replyDelayMillis = { replyDelay },
+        turns = turnRegistry,
     )
 
     private fun newVm(attach: Boolean = true, policy: SessionPolicy = SessionPolicy(), saved: SavedStateHandle? = null): ChatViewModel {
@@ -1681,6 +1683,48 @@ class ChatViewModelTest {
         assertFalse(vm.uiState.value.typing)
         assertNull(vm.uiState.value.sessionId)
         assertTrue(runBlocking { settings.pendingReplies() }.isEmpty())
+    }
+
+    @Test
+    fun turnRegistry_marksTheSessionWhileAReplyIsInFlight() {
+        saveCharacters(miku)
+        val gate = CompletableDeferred<Unit>()
+        turns.script = { kotlinx.coroutines.flow.flow { gate.await(); emit(ChatEvent.Text("はい")); emit(ChatEvent.TurnComplete("はい", Emotion.JOY)) } }
+        val vm = newVm()
+        vm.send("hi")
+        awaitUntil { turns.requests.size == 1 }
+        val s = vm.uiState.value.sessionId!!
+        assertTrue(turnRegistry.isBusy(s))
+        gate.complete(Unit)
+        awaitUntil { !vm.uiState.value.working }
+        assertFalse(turnRegistry.isBusy(s))
+    }
+
+    @Test
+    fun turnRegistry_isClearedWhenTheTurnFails() {
+        saveCharacters(miku)
+        turns.script = { kotlinx.coroutines.flow.flow { throw IllegalStateException("engine down") } }
+        val vm = newVm()
+        vm.send("hi")
+        awaitUntil { turns.requests.size == 1 && !vm.uiState.value.working }
+        assertFalse(turnRegistry.isBusy(vm.uiState.value.sessionId!!))
+    }
+
+    @Test
+    fun turnRegistry_coversTheWaitAndALeftBehindConversation() {
+        saveCharacters(miku, rin)
+        enableDelay(60_000)
+        val vm = newVm()
+        vm.send("hi")
+        awaitUntil { vm.uiState.value.waiting }
+        val first = vm.uiState.value.sessionId!!
+        assertTrue(turnRegistry.isBusy(first)) // waiting for the delayed reply
+        vm.newConversation()
+        settle()
+        assertTrue(turnRegistry.isBusy(first)) // left behind but still answering
+        scheduler.advanceTimeBy(60_001)
+        awaitUntil { turns.requests.size == 1 && !vm.uiState.value.working }
+        assertFalse(turnRegistry.isBusy(first))
     }
 
     @Test
