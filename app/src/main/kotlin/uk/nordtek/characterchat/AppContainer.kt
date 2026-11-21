@@ -21,7 +21,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
@@ -93,6 +95,13 @@ import uk.nordtek.characterchat.memory.SettingsDatabaseInfoStore
 import uk.nordtek.characterchat.memory.Summarizer
 import uk.nordtek.characterchat.memory.SwitchingToolHost
 import uk.nordtek.characterchat.memory.WorkManagerFlushScheduler
+import uk.nordtek.characterchat.memory.NotionIds
+import uk.nordtek.characterchat.memory.backup.BackupConfig
+import uk.nordtek.characterchat.memory.backup.BackupFlushHolder
+import uk.nordtek.characterchat.memory.backup.BackupListPage
+import uk.nordtek.characterchat.memory.backup.BackupSync
+import uk.nordtek.characterchat.memory.backup.BackupWriter
+import uk.nordtek.characterchat.memory.backup.WorkManagerBackupScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
 import uk.nordtek.characterchat.ui.TurnRecorder
 import uk.nordtek.characterchat.ui.settings.McpSettingsPort
@@ -111,7 +120,8 @@ data class AppDispatchers(
 /** Builds the [NotionAccess] for one Notion server (a seam for wiring tests). */
 fun interface NotionAccessFactory {
     fun create(
-        rawHub: ToolHost, serverId: String, databaseId: () -> String?, chats: ChatRepository, infoStore: DatabaseInfoStore, clock: Clock,
+        rawHub: ToolHost, serverId: String, databaseId: () -> String?, backupDatabaseId: () -> String?,
+        chats: ChatRepository, infoStore: DatabaseInfoStore, clock: Clock,
     ): NotionAccess
 }
 
@@ -133,6 +143,7 @@ class AppContainer(
     private val inMemoryDatabase: Boolean = false,
     settingsFactory: (Context) -> SettingsStore = { SettingsStore(it) },
     flushSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerFlushScheduler(it) },
+    backupSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerBackupScheduler(it) },
     mcpClientFactory: ((McpServer) -> McpClient)? = null,
     notionAccessFactory: NotionAccessFactory? = null,
     oauthCompleter: (suspend (Uri) -> String)? = null,
@@ -180,10 +191,11 @@ class AppContainer(
     private val oauth: McpOAuth by lazy { McpOAuth(baseHttp, TokenStore(secrets), clock) }
     val mcpAuth: McpAuthProvider by lazy { McpAuthRouter(BearerAuthProvider(secrets)) { oauth } }
     val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
+    private val backupScheduler: FlushScheduler by lazy { backupSchedulerFactory(appContext) }
 
     private val clientFactory: (McpServer) -> McpClient = mcpClientFactory ?: { s -> McpClient(s, http, mcpAuth) }
     private val notionFactory: NotionAccessFactory = notionAccessFactory
-        ?: NotionAccessFactory { raw, id, db, chats, info, clk -> NotionAccess(raw, id, db, chats, info, clk) }
+        ?: NotionAccessFactory { raw, id, db, backupDb, chats, info, clk -> NotionAccess(raw, id, db, chats, info, clk, backupDatabaseId = backupDb) }
     private val completeAuthorization: suspend (Uri) -> String = oauthCompleter ?: { oauth.completeAuthorization(it) }
 
     // ---- live state (filled by start()) -------------------------------------------------------------------------
@@ -204,6 +216,14 @@ class AppContainer(
     private val _notionAccess = MutableStateFlow<NotionAccess?>(null)
     /** Access for the current Notion server (UI: schema status via [NotionAccess.infoProvider]). */
     val notionAccess: StateFlow<NotionAccess?> = _notionAccess.asStateFlow()
+
+    // Fail-closed mirrors of the backup settings (R20 style): null / false until loaded and whenever the stream breaks.
+    private val _backupEnabled = MutableStateFlow(false)
+    private val _backupDatabaseId = MutableStateFlow<String?>(null)
+    private val _backupNotBefore = MutableStateFlow(0L)
+    private val backupEnabledLoaded = CompletableDeferred<Unit>()
+    private val backupDatabaseIdLoaded = CompletableDeferred<Unit>()
+    private val backupNotBeforeLoaded = CompletableDeferred<Unit>()
 
     private val databaseIdLoaded = CompletableDeferred<Unit>()
     private val serversLoaded = CompletableDeferred<Unit>()
@@ -245,7 +265,7 @@ class AppContainer(
             servers.map { list -> list.filter { it.id == serverId && NotionAccess.isNotionMcpUrl(it.url) } },
             clientFactory,
         )
-        return notionFactory.create(notionHub, serverId, { _notionDatabaseId.value }, chats, databaseInfoStore, clock)
+        return notionFactory.create(notionHub, serverId, { _notionDatabaseId.value }, { backupConfig.databaseId() }, chats, databaseInfoStore, clock)
     }
 
     /** The current Notion access, resolved from the server list right now (null = no Notion server). */
@@ -288,6 +308,46 @@ class AppContainer(
 
     val recorder: MemoryRecorder by lazy {
         MemoryRecorder(notionWriter, summarizer, chats, pendingOps, ::memoryDatabaseId, flushScheduler, clock)
+    }
+
+    /** Resolves the current backup writer at call time; no Notion server = TRANSIENT (the session stays pending). */
+    val backupWriter: BackupWriter = object : BackupWriter {
+        private suspend fun current(): BackupWriter {
+            awaitLoaded()
+            return currentNotionAccess()?.backupWriter
+                ?: throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "Notionが未接続です")
+        }
+
+        override suspend fun createSessionPage(
+            databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant, header: String,
+        ): String = current().createSessionPage(databaseId, title, characterName, llmLabel, startedAt, header)
+
+        override suspend fun appendTranscript(databaseId: String, pageId: String, markdown: String, messageCount: Int, at: Instant) =
+            current().appendTranscript(databaseId, pageId, markdown, messageCount, at)
+
+        override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage = current().listSessions(databaseId, cursor)
+
+        override suspend fun readPage(databaseId: String, pageId: String): String = current().readPage(databaseId, pageId)
+
+        override suspend fun ensureDatabaseProperties(databaseId: String) = current().ensureDatabaseProperties(databaseId)
+    }
+
+    /** Backup is on only with a Notion server, and never into the memory database (McpBackupWriter rejects that too). */
+    val backupConfig: BackupConfig = object : BackupConfig {
+        override fun enabled(): Boolean = _backupEnabled.value && _notionServerId.value != null
+
+        override fun databaseId(): String? {
+            val id = _backupDatabaseId.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val memory = _notionDatabaseId.value?.trim()?.takeIf { it.isNotEmpty() }
+            if (memory != null && (NotionIds.normalize(memory) ?: memory) == (NotionIds.normalize(id) ?: id)) return null
+            return id
+        }
+
+        override fun notBefore(): Long = _backupNotBefore.value
+    }
+
+    val backup: BackupSync by lazy {
+        BackupSync(chats, database.backupStateDao(), backupWriter, { characters.get(it)?.displayName }, backupConfig, backupScheduler, clock)
     }
 
     // ---- settings support (Task 19A) ----------------------------------------------------------------------------
@@ -364,7 +424,19 @@ class AppContainer(
         clientFor = { registry.client(it) },
         tools = llmToolHost,
         notionDatabaseId = ::memoryDatabaseId,
-        recorder = TurnRecorder { s, name, label, user, reply, now -> recorder.onTurnComplete(s, name, label, user, reply, now) },
+        recorder = TurnRecorder { s, name, label, user, reply, now ->
+            // The backup is state based and has its own job: it neither waits for nor is affected by the memory summarizer.
+            appScope.launch {
+                try {
+                    backup.syncAll()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                } catch (_: Throwable) {
+                    // best effort: the worker / the next turn retries
+                }
+            }
+            recorder.onTurnComplete(s, name, label, user, reply, now)
+        },
         appScope = appScope,
         photos = PhotoImporter(appContext.contentResolver, attachmentFiles),
         ioDispatcher = dispatchers.io,
@@ -380,10 +452,20 @@ class AppContainer(
     fun start() {
         if (!started.compareAndSet(false, true)) return
         MemoryFlushHolder.runner = { awaitLoaded(); recorder.flush() }
+        BackupFlushHolder.runner = { awaitLoaded(); awaitBackupLoaded(); backup.syncAll() }
         appScope.launch {
             quietly { settings.llmSelection.collect { _llmSelection.value = it } }
         }
         appScope.launch { collectDatabaseId() }
+        appScope.launch {
+            collectFailClosed(settings.backupEnabled, backupEnabledLoaded, { _backupEnabled.value = false }) { on ->
+                val was = _backupEnabled.value
+                _backupEnabled.value = on
+                if (on && !was) backup.requestSync() // app start with backup on, or just switched on
+            }
+        }
+        appScope.launch { collectFailClosed(settings.backupDatabaseId, backupDatabaseIdLoaded, { _backupDatabaseId.value = null }) { _backupDatabaseId.value = it } }
+        appScope.launch { collectFailClosed(settings.backupNotBefore, backupNotBeforeLoaded, { _backupNotBefore.value = 0L }) { _backupNotBefore.value = it } }
         appScope.launch {
             try { quietly {
                 servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->
@@ -431,6 +513,30 @@ class AppContainer(
             if (++attempt > DB_ID_MAX_RETRIES) return
             delay(dbIdRetryDelayMs * attempt)
         }
+    }
+
+    /** R20 for the backup settings: like [collectDatabaseId], a failed or ended stream resets the mirror via [reset]. */
+    private suspend fun <T> collectFailClosed(flow: Flow<T>, loaded: CompletableDeferred<Unit>, reset: () -> Unit, apply: (T) -> Unit) {
+        var attempt = 0
+        while (true) {
+            try {
+                flow.collect { apply(it); loaded.complete(Unit) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "backup settings stream failed: ${e.javaClass.simpleName}")
+            }
+            reset()
+            loaded.complete(Unit) // a failed load must not block the worker forever
+            if (++attempt > DB_ID_MAX_RETRIES) return
+            delay(dbIdRetryDelayMs * attempt)
+        }
+    }
+
+    private suspend fun awaitBackupLoaded() {
+        backupEnabledLoaded.await()
+        backupDatabaseIdLoaded.await()
+        backupNotBeforeLoaded.await()
     }
 
     private suspend fun awaitLoaded() {

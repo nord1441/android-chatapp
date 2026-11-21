@@ -66,6 +66,22 @@ class SettingsStoreTest {
         assertNull(store.notionDatabaseId.first())
     }
 
+    @Test fun backupSettingsDefaultsAndRoundTrip() = runBlocking {
+        assertFalse(store.backupEnabled.first()); assertNull(store.backupDatabaseId.first()); assertEquals(0L, store.backupNotBefore.first())
+        store.setBackupEnabled(true); store.setBackupDatabaseId("db1"); store.setBackupNotBefore(1234L)
+        assertTrue(store.backupEnabled.first()); assertEquals("db1", store.backupDatabaseId.first()); assertEquals(1234L, store.backupNotBefore.first())
+        store.setBackupDatabaseId(null); store.setBackupEnabled(false)
+        assertNull(store.backupDatabaseId.first()); assertFalse(store.backupEnabled.first())
+    }
+
+    @Test fun wronglyTypedBackupValuesFallBackToDefaults() = runBlocking {
+        ds.edit {
+            it[stringPreferencesKey("backup.enabled")] = "yes"
+            it[stringPreferencesKey("backup.notBefore")] = "x"
+        }
+        assertFalse(store.backupEnabled.first()); assertEquals(0L, store.backupNotBefore.first())
+    }
+
     @Test fun backgroundRoundTripAndClear() = runBlocking {
         store.setBackground(BackgroundSetting("content://x/y", BackgroundType.VIDEO))
         assertEquals(BackgroundSetting("content://x/y", BackgroundType.VIDEO), store.background.first())

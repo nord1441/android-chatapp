@@ -50,6 +50,8 @@ import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.NotionAccess
 import uk.nordtek.characterchat.memory.NotionWriteException
 import uk.nordtek.characterchat.memory.PendingKind
+import uk.nordtek.characterchat.memory.backup.BackupWriter
+import uk.nordtek.characterchat.memory.backup.FakeBackupWriter
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -69,6 +71,7 @@ private class FakeMcpClient(
     private val tools: List<String>,
     private val calls: MutableList<String>,
     private val failure: Exception? = null,
+    private val memoryGate: () -> CompletableDeferred<Unit>? = { null },
 ) : McpClient(server, OkHttpClient(), NoAuth) {
     override suspend fun listTools(): List<ToolDef> = tools.map { ToolDef(it, "d", """{"type":"object"}""") }
     override suspend fun listToolsOrThrow(): List<ToolDef> {
@@ -78,13 +81,17 @@ private class FakeMcpClient(
     }
     override suspend fun callTool(name: String, argsJson: String): ToolResult {
         calls += name
+        memoryGate()?.await()
         return ToolResult("ok:$name", false)
     }
 }
 
 class SpyNotionAccess(
     rawHub: ToolHost, serverId: String, databaseId: () -> String?, chats: ChatRepository, info: DatabaseInfoStore, clock: Clock,
-) : NotionAccess(rawHub, serverId, databaseId, chats, info, clock) {
+    backupDatabaseId: () -> String?, private val fakeBackup: BackupWriter? = null,
+) : NotionAccess(rawHub, serverId, databaseId, chats, info, clock, backupDatabaseId = backupDatabaseId) {
+    val backupDbId = backupDatabaseId
+    override val backupWriter: BackupWriter get() = fakeBackup ?: super.backupWriter
     val invalidations = AtomicInteger()
     override fun invalidateCaches() {
         invalidations.incrementAndGet()
@@ -101,6 +108,9 @@ class AppContainerTest {
     private val calls = ConcurrentHashMap<String, MutableList<String>>()
     private val accesses = Collections.synchronizedList(mutableListOf<SpyNotionAccess>())
     private val scheduler = FakeFlushScheduler()
+    private val backupScheduler = FakeFlushScheduler()
+    private val backupWriter = FakeBackupWriter()
+    private val memoryGate = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     private var oauthGate: CompletableDeferred<String>? = null
     private val listFailures = ConcurrentHashMap<String, Exception>()
     private lateinit var dsScope: CoroutineScope
@@ -124,11 +134,12 @@ class AppContainerTest {
             flushSchedulerFactory = { scheduler },
             mcpClientFactory = { s ->
                 val tools = if (NotionAccess.isNotionMcpUrl(s.url) || "notion" in s.url) notionTools else listOf("echo")
-                FakeMcpClient(s, tools, callsTo(s.id), listFailures[s.id])
+                FakeMcpClient(s, tools, callsTo(s.id), listFailures[s.id]) { if (s.id == "notion") memoryGate.get() else null }
             },
-            notionAccessFactory = { raw, id, db, chats, info, clock ->
-                SpyNotionAccess(raw, id, db, chats, info, clock).also { accesses += it }
+            notionAccessFactory = { raw, id, db, backupDb, chats, info, clock ->
+                SpyNotionAccess(raw, id, db, chats, info, clock, backupDb, backupWriter).also { accesses += it }
             },
+            backupSchedulerFactory = { backupScheduler },
             oauthCompleter = { _ -> oauthGate?.await() ?: "notion" },
         )
     }
@@ -301,6 +312,90 @@ class AppContainerTest {
         } catch (e: NotionWriteException) {
             assertEquals(NotionWriteException.Kind.TRANSIENT, e.kind)
             assertEquals("Notionが未接続です", e.message)
+        }
+    }
+
+    // (f2) backup wiring
+
+    private val dbMemory = "0123456789abcdef0123456789abcdef"
+    private val dbBackup = "fedcba9876543210fedcba9876543210"
+
+    @Test
+    fun backupConfigIsOffUnlessNotionServerConfigured_andNeverSharesTheMemoryDatabase() = runBlocking {
+        c.start()
+        c.settings.setBackupEnabled(true)
+        c.settings.setBackupDatabaseId(dbBackup)
+        delay(100)
+        assertFalse(c.backupConfig.enabled())
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { c.backupConfig.enabled() }
+        assertEquals(dbBackup, c.backupConfig.databaseId())
+        c.settings.setNotionDatabaseId(dbBackup) // memory database == backup database
+        eventually { c.backupConfig.databaseId() == null }
+        c.settings.setNotionDatabaseId(dbMemory)
+        c.settings.setBackupNotBefore(77L)
+        eventually { c.backupConfig.databaseId() == dbBackup && c.backupConfig.notBefore() == 77L }
+        c.settings.setBackupEnabled(false)
+        eventually { !c.backupConfig.enabled() }
+    }
+
+    @Test
+    fun backupDatabaseIdReachesTheNotionAccess() = runBlocking {
+        c.start()
+        c.settings.setBackupDatabaseId(dbBackup)
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        eventually { accesses.isNotEmpty() && accesses.last().backupDbId() == dbBackup }
+    }
+
+    @Test
+    fun backupWriterWithoutNotionIsTransient() = runBlocking {
+        c.start()
+        try {
+            c.backupWriter.appendTranscript(dbBackup, dbMemory, "x", 1, Instant.EPOCH)
+            fail("expected NotionWriteException")
+        } catch (e: NotionWriteException) {
+            assertEquals(NotionWriteException.Kind.TRANSIENT, e.kind)
+            assertEquals("Notionが未接続です", e.message)
+        }
+    }
+
+    @Test
+    fun startRequestsASyncWhenBackupIsEnabled_andWhenItIsSwitchedOn() = runBlocking {
+        c.start()
+        delay(200)
+        assertEquals(0, backupScheduler.count)
+        c.settings.setBackupEnabled(true)
+        eventually { backupScheduler.count == 1 }
+    }
+
+    @Test
+    fun startRequestsASyncWhenBackupWasAlreadyEnabled() = runBlocking {
+        c.settings.setBackupEnabled(true)
+        c.start()
+        eventually { backupScheduler.count == 1 }
+        assertNotNull(uk.nordtek.characterchat.memory.backup.BackupFlushHolder.runner)
+    }
+
+    @Test
+    fun appContainer_turnCompletionTriggersBackupSyncIndependentlyOfMemoryRecorder() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp"))
+        c.settings.setNotionDatabaseId(dbMemory)
+        c.settings.setBackupDatabaseId(dbBackup)
+        c.settings.setBackupEnabled(true)
+        eventually { c.backupConfig.enabled() && c.backupConfig.databaseId() == dbBackup && c.memoryDatabaseId() == dbMemory }
+        val s = c.chats.startSession(1, Instant.EPOCH)
+        c.chats.append(s.id, "user", "こんにちは", null, Instant.EPOCH)
+        c.chats.append(s.id, "assistant", "やあ", null, Instant.EPOCH, llmLabel = "X:y")
+        memoryGate.set(CompletableDeferred()) // the memory side hangs inside its Notion call
+        val turn = launch(Dispatchers.Default) { c.chatDeps().recorder.onTurnComplete(s, "Miku", "X:y", "こんにちは", "やあ", Instant.EPOCH) }
+        try {
+            eventually { backupWriter.done.any { it is FakeBackupWriter.Call.Append } }
+            eventually { callsTo("notion").isNotEmpty() } // the memory side is now inside its (held) Notion call
+            assertTrue(turn.isActive) // memory is still stuck while the backup is already written
+        } finally {
+            memoryGate.get()!!.complete(Unit)
+            turn.cancel()
         }
     }
 
@@ -511,8 +606,8 @@ class AppContainerTest {
             dbIdRetryDelayMs = 10,
         )
         c.start()
-        // one subscription is the LLM-selection collector (same DataStore); the database id: 1 + retries
-        val expected = 2 + AppContainer.DB_ID_MAX_RETRIES
+        // same DataStore: the LLM-selection collector (1), the database id (1 + retries) and the three backup settings (1 + retries each)
+        val expected = 1 + 4 * (1 + AppContainer.DB_ID_MAX_RETRIES)
         eventually { subscriptions.get() == expected && c.notionDatabaseId.value == null }
         delay(200)
         assertEquals(expected, subscriptions.get())

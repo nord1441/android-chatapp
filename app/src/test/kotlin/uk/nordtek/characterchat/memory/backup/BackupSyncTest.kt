@@ -1,0 +1,358 @@
+package uk.nordtek.characterchat.memory.backup
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import uk.nordtek.characterchat.chat.ChatRepository
+import uk.nordtek.characterchat.chat.DirAttachmentFiles
+import uk.nordtek.characterchat.chat.SessionRow
+import uk.nordtek.characterchat.data.AppDatabase
+import uk.nordtek.characterchat.data.BackupStateEntity
+import uk.nordtek.characterchat.data.BackupStatus
+import uk.nordtek.characterchat.memory.FakeFlushScheduler
+import uk.nordtek.characterchat.memory.FlushResult
+import uk.nordtek.characterchat.memory.NotionWriteException
+import uk.nordtek.characterchat.memory.permanent
+import uk.nordtek.characterchat.memory.transient
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/** Records every call, can fail a call, and keeps the page bodies so tests can decode them. */
+class FakeBackupWriter : BackupWriter {
+    sealed interface Call {
+        data class Create(val databaseId: String, val title: String, val characterName: String, val llmLabel: String, val startedAt: Instant, val header: String) : Call
+        data class Append(val databaseId: String, val pageId: String, val markdown: String, val messageCount: Int, val at: Instant) : Call
+    }
+
+    val attempts = mutableListOf<Call>()
+    val done = mutableListOf<Call>()
+    val pages = LinkedHashMap<String, StringBuilder>()
+    /** Runs before a call succeeds; throw to fail it. */
+    var script: suspend (Call) -> Unit = {}
+    private var next = 1
+
+    override suspend fun createSessionPage(databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant, header: String): String {
+        val c = Call.Create(databaseId, title, characterName, llmLabel, startedAt, header)
+        attempts += c
+        script(c)
+        done += c
+        val id = "%032x".format(next++)
+        pages[id] = StringBuilder(header)
+        return id
+    }
+
+    override suspend fun appendTranscript(databaseId: String, pageId: String, markdown: String, messageCount: Int, at: Instant) {
+        val c = Call.Append(databaseId, pageId, markdown, messageCount, at)
+        attempts += c
+        script(c)
+        done += c
+        pages.getValue(pageId).append("\n").append(markdown)
+    }
+
+    override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage = error("unused")
+    override suspend fun readPage(databaseId: String, pageId: String): String = pages.getValue(pageId).toString()
+    override suspend fun ensureDatabaseProperties(databaseId: String) = error("unused")
+}
+
+@RunWith(RobolectricTestRunner::class)
+class BackupSyncTest {
+    private lateinit var db: AppDatabase
+    private lateinit var chats: ChatRepository
+    private val writer = FakeBackupWriter()
+    private val scheduler = FakeFlushScheduler()
+    private val t0 = Instant.parse("2026-01-01T12:00:00Z")
+    private val clock = Clock.fixed(t0, ZoneOffset.UTC)
+    private var enabled = true
+    private var databaseId: String? = DB
+    private var notBefore = 0L
+    private val config = object : BackupConfig {
+        override fun enabled() = enabled
+        override fun databaseId() = databaseId
+        override fun notBefore() = notBefore
+    }
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        chats = ChatRepository(db.chatDao(), DirAttachmentFiles(java.nio.file.Files.createTempDirectory("att").toFile()))
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private fun sync() = BackupSync(chats, db.backupStateDao(), writer, { "Miku" }, config, scheduler, clock, ZoneOffset.ofHours(9))
+
+    private suspend fun session(at: Instant = t0): SessionRow = chats.startSession(1, at)
+
+    private suspend fun say(s: SessionRow, vararg texts: String) = texts.forEachIndexed { i, t ->
+        chats.append(s.id, if (i % 2 == 0) "user" else "assistant", t, null, t0.plusSeconds(i.toLong()), llmLabel = if (i % 2 == 1) "ANTHROPIC:claude" else null)
+    }
+
+    private fun decoded(pageId: String) =
+        (BackupTranscript.decode(writer.pages.getValue(pageId).toString()) as BackupTranscript.Decoded.Ok).lines
+
+    private fun appends() = writer.done.filterIsInstance<FakeBackupWriter.Call.Append>()
+    private fun creates() = writer.done.filterIsInstance<FakeBackupWriter.Call.Create>()
+
+    @Test
+    fun sync_createsPageThenAppendsAllMessages_andAdvancesWrittenSeq() = runBlocking {
+        val s = session()
+        say(s, "こんにちは", "やあ", "元気?")
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        val c = creates().single()
+        assertEquals(DB, c.databaseId)
+        assertEquals(BackupTranscript.header(s.syncId), c.header)
+        assertEquals("Miku 2026-01-01 21:00", c.title)
+        assertEquals("Miku", c.characterName)
+        assertEquals("ANTHROPIC:claude", c.llmLabel)
+        val a = appends().single()
+        assertEquals(3, a.messageCount)
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(2, st.writtenSeq)
+        assertEquals(writer.pages.keys.single(), st.pageId)
+        assertEquals(DB, st.databaseId)
+        assertEquals(listOf("こんにちは", "やあ", "元気?"), decoded(st.pageId!!).map { it.text })
+        assertTrue(db.backupStateDao().dirtySessionIds(0).isEmpty())
+    }
+
+    @Test
+    fun sync_usesSessionTitleWhenPresent() = runBlocking {
+        val s = session()
+        chats.setTitle(s.id, "あいさつ")
+        say(s, "a")
+        sync().syncAll()
+        assertEquals("あいさつ", creates().single().title)
+    }
+
+    @Test
+    fun sync_cutsLongTitleAndLabelsByCodePoints() = runBlocking {
+        val s = session()
+        chats.setTitle(s.id, "😀".repeat(150))
+        chats.append(s.id, "user", "q", null, t0)
+        chats.append(s.id, "assistant", "a", null, t0, llmLabel = "😀".repeat(300))
+        sync().syncAll()
+        val c = creates().single()
+        assertEquals(100, c.title.codePointCount(0, c.title.length))
+        assertEquals(256, c.llmLabel.codePointCount(0, c.llmLabel.length))
+    }
+
+    @Test
+    fun sync_secondRun_appendsOnlyNewMessages() = runBlocking {
+        val s = session()
+        say(s, "1", "2")
+        val sy = sync()
+        sy.syncAll()
+        chats.append(s.id, "user", "3", null, t0)
+        assertEquals(FlushResult.DONE, sy.syncAll())
+        assertEquals(1, creates().size)
+        assertEquals(2, appends().size)
+        assertEquals(3, appends().last().messageCount)
+        assertEquals(listOf("1", "2", "3"), decoded(writer.pages.keys.single()).map { it.text })
+    }
+
+    @Test
+    fun sync_chunksAtMostFiftyMessagesPerAppend() = runBlocking {
+        val s = session()
+        say(s, *Array(120) { "m$it" })
+        sync().syncAll()
+        assertEquals(listOf(50, 100, 120), appends().map { it.messageCount })
+        assertEquals(119, db.backupStateDao().get(s.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun sync_chunkFailureKeepsEarlierProgress() = runBlocking {
+        val s = session()
+        say(s, *Array(120) { "m$it" })
+        var n = 0
+        writer.script = { if (it is FakeBackupWriter.Call.Append && ++n == 2) throw transient() }
+        assertEquals(FlushResult.RETRY, sync().syncAll())
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(49, st.writtenSeq)
+        assertEquals(1, st.attempts)
+        assertEquals(BackupStatus.PENDING, st.status)
+    }
+
+    @Test
+    fun sync_whenDisabledOrNoDatabase_doesNothing() = runBlocking {
+        val s = session()
+        say(s, "a")
+        enabled = false
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        enabled = true
+        databaseId = null
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        databaseId = "  "
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertTrue(writer.attempts.isEmpty())
+    }
+
+    @Test
+    fun sync_transientFailure_keepsOtherSessionsGoing() = runBlocking {
+        val a = session()
+        val b = session()
+        say(a, "a1")
+        say(b, "b1")
+        writer.script = { if (it is FakeBackupWriter.Call.Create && writer.attempts.size == 1) throw transient() }
+        assertEquals(FlushResult.RETRY, sync().syncAll())
+        val sa = db.backupStateDao().get(a.id)!!
+        assertEquals(1, sa.attempts)
+        assertEquals(BackupStatus.PENDING, sa.status)
+        assertEquals(1, creates().size)
+        assertEquals(0, db.backupStateDao().get(b.id)!!.writtenSeq)
+        writer.script = {}
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(0, db.backupStateDao().get(a.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun sync_transientFailureBecomesFailedAtMaxAttempts() = runBlocking {
+        val s = session()
+        say(s, "a")
+        writer.script = { throw transient() }
+        val sy = sync()
+        repeat(BackupSync.MAX_ATTEMPTS - 1) { assertEquals(FlushResult.RETRY, sy.syncAll()) }
+        assertEquals(BackupStatus.PENDING, db.backupStateDao().get(s.id)!!.status)
+        assertEquals(FlushResult.DONE, sy.syncAll())
+        assertEquals(BackupStatus.FAILED, db.backupStateDao().get(s.id)!!.status)
+    }
+
+    @Test
+    fun sync_permanentFailure_marksFailedAndSkipsUntilRetry() = runBlocking {
+        val s = session()
+        say(s, "a")
+        writer.script = { throw permanent("nope") }
+        val sy = sync()
+        assertEquals(FlushResult.DONE, sy.syncAll())
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(BackupStatus.FAILED, st.status)
+        assertNotNull(st.lastError)
+        val before = writer.attempts.size
+        sy.syncAll()
+        assertEquals(before, writer.attempts.size) // skipped
+        writer.script = {}
+        assertEquals(1, sy.retryFailed())
+        assertEquals(FlushResult.DONE, sy.syncAll())
+        assertEquals(BackupStatus.PENDING, db.backupStateDao().get(s.id)!!.status)
+        assertEquals(0, db.backupStateDao().get(s.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun sync_crashAfterAppendBeforeStateUpdate_resendsAndDecoderDedups() = runBlocking {
+        val s = session()
+        say(s, "1", "2", "3")
+        val sy = sync()
+        sy.syncAll()
+        val st = db.backupStateDao().get(s.id)!!
+        db.backupStateDao().upsert(st.copy(writtenSeq = 0)) // the update after the append was lost
+        sy.syncAll()
+        val page = writer.pages.getValue(st.pageId!!).toString()
+        assertEquals(2, Regex("\"seq\":1,").findAll(page).count()) // sent twice
+        assertEquals(listOf(0, 1, 2), decoded(st.pageId!!).map { it.seq })
+        assertEquals(listOf("1", "2", "3"), decoded(st.pageId!!).map { it.text })
+    }
+
+    @Test
+    fun sync_sessionDeletedLocallyMidway_isSkippedWithoutError() = runBlocking {
+        val a = session()
+        val b = session()
+        say(a, "a1")
+        say(b, "b1")
+        writer.script = { if (it is FakeBackupWriter.Call.Create && writer.attempts.size == 1) chats.deleteLocal(a.id) }
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertTrue(appends().none { it.pageId == writer.pages.keys.first() })
+        assertEquals(1, appends().size) // only b
+        assertTrue(db.backupStateDao().get(a.id)?.status != BackupStatus.FAILED)
+    }
+
+    @Test
+    fun sync_sessionWithoutMessages_isSkipped() = runBlocking {
+        session()
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertTrue(writer.attempts.isEmpty())
+    }
+
+    @Test
+    fun sync_notionNotConnected_isTransientAndDoesNotThrow() = runBlocking {
+        val s = session()
+        say(s, "a")
+        writer.script = { throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "Notionが未接続です") }
+        assertEquals(FlushResult.RETRY, sync().syncAll())
+        assertEquals(BackupStatus.PENDING, db.backupStateDao().get(s.id)!!.status)
+    }
+
+    @Test
+    fun sync_respectsNotBefore() = runBlocking {
+        val old = session(t0.minusSeconds(100))
+        val new = session(t0)
+        say(old, "o")
+        say(new, "n")
+        notBefore = t0.toEpochMilli()
+        sync().syncAll()
+        assertEquals(1, creates().size)
+        assertEquals(null, db.backupStateDao().get(old.id))
+    }
+
+    @Test
+    fun sync_databaseSwitched_createsANewPageAndResendsEverything() = runBlocking {
+        val s = session()
+        say(s, "1", "2")
+        val sy = sync()
+        sy.syncAll()
+        databaseId = DB2
+        chats.append(s.id, "user", "3", null, t0)
+        assertEquals(FlushResult.DONE, sy.syncAll())
+        assertEquals(2, creates().size)
+        assertEquals(DB2, creates().last().databaseId)
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(DB2, st.databaseId)
+        assertEquals(writer.pages.keys.last(), st.pageId)
+        assertEquals(listOf("1", "2", "3"), decoded(st.pageId!!).map { it.text })
+    }
+
+    @Test
+    fun sync_unencodableMessage_failsOnlyThatSession() = runBlocking {
+        val bad = session()
+        val good = session()
+        chats.append(bad.id, "user", "x".repeat(20_001), null, t0)
+        say(good, "ok")
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        val st = db.backupStateDao().get(bad.id)!!
+        assertEquals(BackupStatus.FAILED, st.status)
+        assertTrue(st.lastError!!.all { it.code < 128 })
+        assertFalse(st.lastError!!.contains("xxxx"))
+        assertEquals(0, db.backupStateDao().get(good.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun sync_longEmotionAndLabelAreTruncatedBeforeEncoding() = runBlocking {
+        val s = session()
+        chats.append(s.id, "user", "q", null, t0)
+        chats.append(s.id, "assistant", "a", null, t0, llmLabel = "L".repeat(300))
+        sync().syncAll()
+        assertEquals(256, decoded(writer.pages.keys.single()).last().llmLabel!!.length)
+    }
+
+    @Test
+    fun requestSync_onlyWakesTheScheduler() {
+        sync().requestSync()
+        assertEquals(1, scheduler.count)
+        assertTrue(writer.attempts.isEmpty())
+    }
+
+    companion object {
+        const val DB = "0123456789abcdef0123456789abcdef"
+        const val DB2 = "fedcba9876543210fedcba9876543210"
+    }
+}

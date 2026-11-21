@@ -78,6 +78,27 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { if (id == null) it.remove(NOTION_DB) else it[NOTION_DB] = id }
     }
 
+    /** Notion chat backup on/off. Missing, corrupt or wrongly typed = false. */
+    val backupEnabled: Flow<Boolean> = data.map { p -> try { p[BACKUP_ENABLED] ?: false } catch (_: ClassCastException) { false } }
+
+    suspend fun setBackupEnabled(on: Boolean) {
+        ds.edit { it[BACKUP_ENABLED] = on }
+    }
+
+    /** The backup database (never the memory database); null = none chosen. */
+    val backupDatabaseId: Flow<String?> = data.map { p -> try { p[BACKUP_DB] } catch (_: ClassCastException) { null } }
+
+    suspend fun setBackupDatabaseId(id: String?) {
+        ds.edit { if (id == null) it.remove(BACKUP_DB) else it[BACKUP_DB] = id }
+    }
+
+    /** Only sessions started at/after this epoch millis are backed up (0 = everything, also the past). */
+    val backupNotBefore: Flow<Long> = data.map { p -> try { p[BACKUP_NOT_BEFORE] ?: 0L } catch (_: ClassCastException) { 0L } }
+
+    suspend fun setBackupNotBefore(epochMillis: Long) {
+        ds.edit { it[BACKUP_NOT_BEFORE] = epochMillis }
+    }
+
     /** Cached schema of the dedicated Notion database (JSON owned by memory.SettingsDatabaseInfoStore). */
     suspend fun notionDatabaseInfoJson(): String? = data.first()[NOTION_DB_INFO]
 
@@ -190,6 +211,9 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val PROVIDER = stringPreferencesKey("llm.provider")
         val MODEL = stringPreferencesKey("llm.model")
         val NOTION_DB = stringPreferencesKey("notion.databaseId")
+        val BACKUP_ENABLED = booleanPreferencesKey("backup.enabled")
+        val BACKUP_DB = stringPreferencesKey("backup.databaseId")
+        val BACKUP_NOT_BEFORE = longPreferencesKey("backup.notBefore")
         val NOTION_DB_INFO = stringPreferencesKey("notion.databaseInfo")
         val BG_PATH = stringPreferencesKey("background.path")
         val BG_TYPE = stringPreferencesKey("background.type")

@@ -18,7 +18,7 @@ import java.time.ZoneId
  * - [databaseId] is read on every call (the user can change or clear it): blank/unset denies every Notion call.
  *   Call [invalidateCaches] when it changes and on logout (B3).
  *
- * Open only so the app container's wiring tests can observe [invalidateCaches]; nothing else overrides it.
+ * Open only so the app container's wiring tests can observe [invalidateCaches] and replace [backupWriter]; nothing else overrides it.
  */
 open class NotionAccess(
     rawHub: ToolHost,
@@ -51,7 +51,7 @@ open class NotionAccess(
     )
 
     /** Backup writes use the raw hub on purpose (no LLM policy); McpBackupWriter enforces its own scope. */
-    val backupWriter: BackupWriter by lazy {
+    open val backupWriter: BackupWriter by lazy {
         McpBackupWriter(
             rawHub, serverId, parentResolver,
             NotionDatabaseInfoProvider(rawHub, serverId, MemoryInfoStore(), clock = clock, currentDatabaseId = backupDatabaseId),
