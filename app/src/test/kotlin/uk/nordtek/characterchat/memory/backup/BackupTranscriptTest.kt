@@ -318,4 +318,45 @@ class BackupTranscriptTest {
         }
         throw AssertionError("expected IllegalArgumentException")
     }
+
+    // ---- I1 / T3: generous limits, and helpers that make every stored value encodable ----------------------------
+
+    @Test
+    fun defaultLimits_areTheDocumentedOnes() {
+        assertEquals(Limits(maxMessages = 20_000, maxMessageChars = 200_000, maxTotalChars = 8_000_000), Limits())
+    }
+
+    @Test
+    fun fitText_cutsOverLongTextToTheLimitWithTheMarker() {
+        val max = Limits().maxMessageChars
+        val long = "a".repeat(250_000)
+        val fitted = BackupTranscript.fitText(long)
+        assertEquals(max, fitted.length)
+        assertTrue(fitted.endsWith(BackupTranscript.TRUNCATION_MARKER))
+        assertEquals("a".repeat(max - BackupTranscript.TRUNCATION_MARKER.length), fitted.removeSuffix(BackupTranscript.TRUNCATION_MARKER))
+        val exact = "b".repeat(max)
+        assertTrue(exact === BackupTranscript.fitText(exact))
+        // never splits a surrogate pair at the cut
+        val cut = max - BackupTranscript.TRUNCATION_MARKER.length
+        val pairs = "a".repeat(cut - 1) + "😀".repeat(10)
+        val f = BackupTranscript.fitText(pairs + "x".repeat(max))
+        assertEquals("a".repeat(cut - 1) + BackupTranscript.TRUNCATION_MARKER, f)
+        assertEquals(long.take(cut) + BackupTranscript.TRUNCATION_MARKER, decodeOk(pageOf(BackupTranscript.encode(listOf(line(0, fitted))))).lines.single().text)
+    }
+
+    @Test
+    fun fitLabels_makeAnyEmotionAndLlmEncodable() {
+        for (c in listOf("`", "<", "&", "\u0000", "\"", "😀")) {
+            val (e, l) = BackupTranscript.fitLabels(c.repeat(64), c.repeat(256))
+            val out = BackupTranscript.encode(listOf(line(Int.MAX_VALUE / 8, "t", role = "assistant", emotion = e, at = Long.MIN_VALUE, llm = l)))
+            val back = decodeOk(pageOf(out), Limits(maxMessages = Int.MAX_VALUE / 8)).lines.single()
+            assertEquals(e, back.emotion)
+            assertEquals(l, back.llmLabel)
+            assertTrue(c, l!!.isNotEmpty() && c.repeat(256).startsWith(l))
+            assertFalse(l.last().isHighSurrogate())
+        }
+        assertEquals("joy" to "ANTHROPIC:claude", BackupTranscript.fitLabels("joy", "ANTHROPIC:claude"))
+        assertEquals(null to null, BackupTranscript.fitLabels(null, null))
+        assertEquals("e".repeat(64) to "l".repeat(256), BackupTranscript.fitLabels("e".repeat(70), "l".repeat(300)))
+    }
 }

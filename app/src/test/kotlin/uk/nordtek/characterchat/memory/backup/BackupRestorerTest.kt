@@ -174,7 +174,7 @@ class BackupRestorerTest {
             "bad role" to BackupTranscript.header("x") + "\n```txt\n" +
                 "{\"seq\":0,\"p\":0,\"n\":1,\"role\":\"system\",\"text\":\"t\",\"emotion\":null,\"at\":1,\"llm\":null}\n```",
             "no header" to "just text",
-            "too many" to BackupTranscript.header("x") + "\n" + BackupTranscript.encode((0 until 5001).map { line(it, "user", "m") }),
+            "too many" to BackupTranscript.header("x") + "\n" + BackupTranscript.encode((0..BackupTranscript.Limits().maxMessages).map { line(it, "user", "m") }),
         )
         for ((name, body) in bad) {
             val r = restorer.restore(candidate(page(body = body)), mikuId)

@@ -135,10 +135,11 @@ class BackupSync(
 
     private fun key(id: String): String = NotionIds.normalize(id) ?: id
 
-    private fun line(m: MessageRow) = BackupTranscript.Line(
-        m.seq, m.role, m.text, m.emotion?.let { cutUnits(it, BackupTranscript.MAX_EMOTION_CHARS) }, m.createdAt.toEpochMilli(),
-        m.llmLabel?.let { cutUnits(it, BackupTranscript.MAX_LLM_CHARS) },
-    )
+    /** Over-long text is cut with a marker and labels are fitted, so any stored message encodes (I1 / T3). */
+    private fun line(m: MessageRow): BackupTranscript.Line {
+        val (emotion, llm) = BackupTranscript.fitLabels(m.emotion, m.llmLabel)
+        return BackupTranscript.Line(m.seq, m.role, BackupTranscript.fitText(m.text), emotion, m.createdAt.toEpochMilli(), llm)
+    }
 
     /** Records a failed attempt; false when the session stays PENDING (transient), true when it is now FAILED. */
     private suspend fun failed(id: Long, e: Exception): Boolean {
@@ -163,13 +164,6 @@ class BackupSync(
         private fun errorText(e: Exception): String = when (e) {
             is NotionWriteException -> NotionText.title("${e.kind}: ${e.message.orEmpty()}").take(ERROR_MAX)
             else -> e.javaClass.simpleName.ifEmpty { "Exception" }.take(ERROR_MAX)
-        }
-
-        /** At most [max] UTF-16 units (the encoder's limit), never splitting a surrogate pair. */
-        private fun cutUnits(s: String, max: Int): String {
-            if (s.length <= max) return s
-            val end = if (s[max - 1].isHighSurrogate() && s[max].isLowSurrogate()) max - 1 else max
-            return s.substring(0, end)
         }
 
         /** Plain truncation to [max] code points (property labels, not transcript content). */

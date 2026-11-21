@@ -34,9 +34,55 @@ object BackupTranscript {
     private const val LANG = "txt"
     private const val SEQ_FACTOR = 4
 
+    /** Appended to a message that was cut to [Limits.maxMessageChars] by [fitText]. */
+    const val TRUNCATION_MARKER = "…（長すぎるため省略）"
+
+    /**
+     * [text] unchanged when it is within [Limits.maxMessageChars] (default limits), otherwise cut (never splitting a
+     * surrogate pair) and ended with [TRUNCATION_MARKER] so that the result is still within the limit.
+     */
+    fun fitText(text: String): String {
+        val max = Limits().maxMessageChars
+        if (text.length <= max) return text
+        return cutUnits(text, max - TRUNCATION_MARKER.length) + TRUNCATION_MARKER
+    }
+
+    /**
+     * Cuts [emotion] to [MAX_EMOTION_CHARS] and [llm] to [MAX_LLM_CHARS] UTF-16 units, then [llm] by its ESCAPED width
+     * so that [encode] accepts the pair for any seq / createdAt (never splitting a surrogate pair).
+     */
+    fun fitLabels(emotion: String?, llm: String?): Pair<String?, String?> {
+        val e = emotion?.let { cutUnits(it, MAX_EMOTION_CHARS) }
+        val l = llm?.let { cutUnits(it, MAX_LLM_CHARS) } ?: return e to null
+        val fixed = lineJson(Int.MAX_VALUE, WORST_INT, WORST_INT, "assistant", "\"\"", e, Long.MIN_VALUE, null).length - "null".length
+        val room = MAX_LINE_CHARS - MIN_TEXT_BUDGET - fixed - 2 // the llm's quotes
+        return e to cutEscaped(l, maxOf(room, 0))
+    }
+
+    /** At most [max] UTF-16 units, never splitting a surrogate pair. */
+    internal fun cutUnits(s: String, max: Int): String {
+        if (s.length <= max) return s
+        val end = if (max > 0 && s[max - 1].isHighSurrogate() && s[max].isLowSurrogate()) max - 1 else max
+        return s.substring(0, end)
+    }
+
+    /** The longest prefix of [s] whose escaped width (as [quote] writes it, quotes excluded) is at most [max]. */
+    private fun cutEscaped(s: String, max: Int): String {
+        var size = 0
+        var i = 0
+        while (i < s.length) {
+            val pair = s[i].isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()
+            val w = if (pair) 2 else escapedWidth(s[i])
+            if (size + w > max) break
+            size += w
+            i += if (pair) 2 else 1
+        }
+        return s.substring(0, i)
+    }
+
     data class Line(val seq: Int, val role: String, val text: String, val emotion: String?, val createdAt: Long, val llmLabel: String?)
 
-    data class Limits(val maxMessages: Int = 5000, val maxMessageChars: Int = 20_000, val maxTotalChars: Int = 2_000_000)
+    data class Limits(val maxMessages: Int = 20_000, val maxMessageChars: Int = 200_000, val maxTotalChars: Int = 8_000_000)
 
     enum class Reject { UNKNOWN_VERSION, CORRUPT, TOO_LARGE }
 
@@ -61,17 +107,21 @@ object BackupTranscript {
             require(l.text.length <= limits.maxMessageChars) { "text too long" }
             require((l.emotion?.length ?: 0) <= MAX_EMOTION_CHARS) { "emotion too long" }
             require((l.llmLabel?.length ?: 0) <= MAX_LLM_CHARS) { "llm label too long" }
-            fun format(p: String, n: String, text: String) =
-                "{\"seq\":${l.seq},\"p\":$p,\"n\":$n,\"role\":${quote(l.role)},\"text\":$text," +
-                    "\"emotion\":${quoteOrNull(l.emotion)},\"at\":${l.createdAt},\"llm\":${quoteOrNull(l.llmLabel)}}"
+            fun format(p: String, n: String, text: String) = lineJson(l.seq, p, n, l.role, text, l.emotion, l.createdAt, l.llmLabel)
             // worst-case digits for p / n so the budget holds for any part count
-            val budget = MAX_LINE_CHARS - format("2147483647", "2147483647", "\"\"").length
+            val budget = MAX_LINE_CHARS - format(WORST_INT, WORST_INT, "\"\"").length
             require(budget >= MIN_TEXT_BUDGET) { "emotion / llm label leave no room in the line" }
             val parts = split(l.text, budget)
             parts.forEachIndexed { p, t -> out += format(p.toString(), parts.size.toString(), quote(t)) }
         }
         return if (out.isEmpty()) "" else block(out)
     }
+
+    private const val WORST_INT = "2147483647"
+
+    private fun lineJson(seq: Int, p: String, n: String, role: String, textJson: String, emotion: String?, at: Long, llm: String?) =
+        "{\"seq\":$seq,\"p\":$p,\"n\":$n,\"role\":${quote(role)},\"text\":$textJson," +
+            "\"emotion\":${quoteOrNull(emotion)},\"at\":$at,\"llm\":${quoteOrNull(llm)}}"
 
     fun decode(pageContent: String, limits: Limits = Limits()): Decoded =
         try {

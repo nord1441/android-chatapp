@@ -327,7 +327,11 @@ class BackupSyncTest {
     fun sync_unencodableMessage_failsOnlyThatSession() = runBlocking {
         val bad = session()
         val good = session()
-        chats.append(bad.id, "user", "x".repeat(20_001), null, t0)
+        // a role the encoder rejects (over-long text no longer fails: it is truncated, see I1)
+        db.chatDao().appendWithAttachments(
+            uk.nordtek.characterchat.data.MessageEntity(sessionId = bad.id, role = "system", text = "x".repeat(20_001), emotion = null, createdAt = t0.toEpochMilli()),
+            emptyList(),
+        )
         say(good, "ok")
         assertEquals(FlushResult.DONE, sync().syncAll())
         val st = db.backupStateDao().get(bad.id)!!
@@ -398,6 +402,53 @@ class BackupSyncTest {
         val r = BackupSync(chats, flaky, writer, { "Miku" }, config, scheduler, clock).syncAll()
         assertEquals(FlushResult.RETRY, r)
         assertEquals(0, real.get(b.id)!!.writtenSeq)
+    }
+
+    // ---- I1 / T3 ------------------------------------------------------------------------------------------------
+
+    @Test
+    fun sync_overLongMessageIsBackedUpTruncated_andLaterMessagesStillSync() = runBlocking {
+        val s = session()
+        chats.append(s.id, "user", "a".repeat(250_000), null, t0)
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(BackupStatus.PENDING, db.backupStateDao().get(s.id)!!.status)
+        chats.append(s.id, "assistant", "later", null, t0)
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(BackupStatus.PENDING, st.status)
+        assertEquals(1, st.writtenSeq)
+        val max = BackupTranscript.Limits().maxMessageChars
+        val lines = decoded(st.pageId!!)
+        assertEquals("a".repeat(max - BackupTranscript.TRUNCATION_MARKER.length) + BackupTranscript.TRUNCATION_MARKER, lines[0].text)
+        assertEquals("later", lines[1].text)
+    }
+
+    @Test
+    fun sync_messageExactlyAtTheLimitIsUnchanged() = runBlocking {
+        val s = session()
+        val text = "b".repeat(BackupTranscript.Limits().maxMessageChars)
+        chats.append(s.id, "user", text, null, t0)
+        sync().syncAll()
+        assertEquals(text, decoded(writer.pages.keys.single()).single().text)
+    }
+
+    @Test
+    fun sync_labelsFullOfEscapedCharactersStillSync() = runBlocking {
+        for ((emotion, llm) in listOf("`".repeat(64) to "`".repeat(256), "<".repeat(64) to "&".repeat(256), "&".repeat(64) to "<".repeat(256))) {
+            val s = session()
+            db.chatDao().appendWithAttachments(
+                uk.nordtek.characterchat.data.MessageEntity(sessionId = s.id, role = "assistant", text = "t", emotion = emotion,
+                    createdAt = t0.toEpochMilli(), llmLabel = llm), emptyList(),
+            )
+        }
+        assertEquals(FlushResult.DONE, sync().syncAll())
+        assertEquals(3, writer.pages.size)
+        for (page in writer.pages.keys) {
+            val line = decoded(page).single()
+            assertEquals("t", line.text)
+            assertTrue(line.llmLabel!!.isNotEmpty())
+        }
+        assertTrue(db.backupStateDao().dirtySessionIds(0).isEmpty())
     }
 
     @Test
