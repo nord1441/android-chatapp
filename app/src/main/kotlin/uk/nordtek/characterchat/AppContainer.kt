@@ -106,7 +106,10 @@ import uk.nordtek.characterchat.memory.backup.BackupListPage
 import uk.nordtek.characterchat.memory.backup.BackupRestorer
 import uk.nordtek.characterchat.memory.backup.RestoreCandidate
 import uk.nordtek.characterchat.memory.backup.RestoreResult
+import uk.nordtek.characterchat.memory.backup.BackupPoller
 import uk.nordtek.characterchat.memory.backup.BackupSync
+import uk.nordtek.characterchat.memory.backup.PullScheduler
+import uk.nordtek.characterchat.memory.backup.WorkManagerPullScheduler
 import uk.nordtek.characterchat.chat.TurnRegistry
 import uk.nordtek.characterchat.memory.backup.BackupWriter
 import uk.nordtek.characterchat.memory.backup.WorkManagerBackupScheduler
@@ -154,6 +157,9 @@ class AppContainer(
     settingsFactory: (Context) -> SettingsStore = { SettingsStore(it) },
     flushSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerFlushScheduler(it) },
     backupSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerBackupScheduler(it) },
+    pullSchedulerFactory: (Context) -> PullScheduler = { WorkManagerPullScheduler(it) },
+    /** True while the app is in the foreground (tests inject their own); default: the process lifecycle. */
+    foregroundFlow: Flow<Boolean>? = null,
     mcpClientFactory: ((McpServer) -> McpClient)? = null,
     notionAccessFactory: NotionAccessFactory? = null,
     oauthCompleter: (suspend (Uri) -> String)? = null,
@@ -202,6 +208,12 @@ class AppContainer(
     val mcpAuth: McpAuthProvider by lazy { McpAuthRouter(BearerAuthProvider(secrets)) { oauth } }
     val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
     private val backupScheduler: FlushScheduler by lazy { backupSchedulerFactory(appContext) }
+    private val pullScheduler: PullScheduler by lazy { pullSchedulerFactory(appContext) }
+    private val foreground: Flow<Boolean> by lazy {
+        foregroundFlow ?: androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+            .map { it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }.distinctUntilChanged()
+    }
+    private var backupPoller: BackupPoller? = null
 
     private val clientFactory: (McpServer) -> McpClient = mcpClientFactory ?: { s -> McpClient(s, http, mcpAuth) }
     private val notionFactory: NotionAccessFactory = notionAccessFactory
@@ -543,6 +555,15 @@ class AppContainer(
         appScope.launch { collectFailClosed(settings.backupDatabaseId, backupDatabaseIdLoaded, { _backupDatabaseId.value = null }) { _backupDatabaseId.value = it } }
         appScope.launch { collectFailClosed(settings.backupNotBefore, backupNotBeforeLoaded, { _backupNotBefore.value = Long.MAX_VALUE }) { _backupNotBefore.value = it } }
         appScope.launch { collectFailClosed(settings.backupPullEnabled, backupPullEnabledLoaded, { _backupPullEnabled.value = false }) { _backupPullEnabled.value = it } }
+        // Catching up with the other devices: while the app is in front about every 20 s, in the background every ~15 min.
+        // Both need the backup on, a Notion server and the auto-import switch on; every mirror is fail closed.
+        val pullActive = combine(_backupEnabled, _backupPullEnabled, _notionServerId) { on, pull, server -> on && pull && server != null }
+            .distinctUntilChanged()
+        backupPoller = BackupPoller(appScope, foreground, pullActive, { awaitLoaded(); awaitBackupLoaded(); backup.syncAll() })
+        appScope.launch {
+            awaitLoaded(); awaitBackupLoaded() // never touch the periodic work on a guess made before the settings are known
+            pullActive.collect { on -> quietly { if (on) pullScheduler.enable() else pullScheduler.disable() } }
+        }
         appScope.launch {
             try { quietly {
                 servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->

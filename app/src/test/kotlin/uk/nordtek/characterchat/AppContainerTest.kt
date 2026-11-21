@@ -109,6 +109,13 @@ class SpyNotionAccess(
     }
 }
 
+/** Records what the app asked of the background check (the real one is WorkManager). */
+private class FakePullScheduler : uk.nordtek.characterchat.memory.backup.PullScheduler {
+    val log: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    override fun enable() { log += "enable" }
+    override fun disable() { log += "disable" }
+}
+
 @RunWith(RobolectricTestRunner::class)
 class AppContainerTest {
     private val notionTools = listOf(
@@ -120,6 +127,9 @@ class AppContainerTest {
     private val scheduler = FakeFlushScheduler()
     private val backupScheduler = FakeFlushScheduler()
     private val backupWriter = FakeBackupWriter()
+    private val pullScheduler = FakePullScheduler()
+    private val foreground = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val listCalls = java.util.concurrent.atomic.AtomicInteger()
     private val memoryGate = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     private var oauthGate: CompletableDeferred<String>? = null
     private val listFailures = ConcurrentHashMap<String, Exception>()
@@ -151,6 +161,8 @@ class AppContainerTest {
                 SpyNotionAccess(raw, id, db, chats, info, clock, backupDb, backupWriter).also { accesses += it }
             },
             backupSchedulerFactory = { backupScheduler },
+            pullSchedulerFactory = { pullScheduler },
+            foregroundFlow = foreground,
             oauthCompleter = { _ -> oauthGate?.await() ?: "notion" },
         )
     }
@@ -433,7 +445,7 @@ class AppContainerTest {
     }
 
     private suspend fun connectedBackup() {
-        backupWriter.listing = { BackupListPage(emptyList(), null) } // auto import is on by default: the catch-up lists the (empty) database
+        backupWriter.listing = { listCalls.incrementAndGet(); BackupListPage(emptyList(), null) } // auto import is on by default: the catch-up lists the (empty) database
         c.start()
         save(server("notion", "https://mcp.notion.com/mcp"))
         c.settings.setNotionDatabaseId(dbMemory)
@@ -460,6 +472,47 @@ class AppContainerTest {
         eventually { backupWriter.done.any { it is FakeBackupWriter.Call.Append } }
         delay(300)
         assertEquals(2, backupScheduler.count)
+    }
+
+    @Test
+    fun pullScheduler_followsBackupAndAutoImport_andStaysQuietUntilTheSettingsAreKnown() = runBlocking {
+        assertEquals(emptyList<String>(), pullScheduler.log) // nothing before start
+        c.start()
+        eventually { pullScheduler.log == listOf("disable") } // loaded: backup is off
+        connectedBackup()
+        eventually { pullScheduler.log == listOf("disable", "enable") }
+        c.settings.setBackupPullEnabled(false)
+        eventually { pullScheduler.log == listOf("disable", "enable", "disable") }
+        c.settings.setBackupPullEnabled(true)
+        eventually { pullScheduler.log == listOf("disable", "enable", "disable", "enable") }
+        c.settings.setBackupEnabled(false)
+        eventually { pullScheduler.log.last() == "disable" && pullScheduler.log.size == 5 }
+    }
+
+    @Test
+    fun poller_checksTheBackupOnlyInTheForeground_withBackupAndAutoImportOn() = runBlocking {
+        connectedBackup()
+        delay(400)
+        assertEquals(0, listCalls.get()) // not in the foreground
+        foreground.value = true
+        eventually { listCalls.get() >= 1 } // right away
+        foreground.value = false
+        delay(200)
+        val n = listCalls.get()
+        c.settings.setBackupPullEnabled(false)
+        foreground.value = true
+        delay(500)
+        assertEquals(n, listCalls.get()) // auto import is off: no checking
+    }
+
+    @Test
+    fun pullOff_writesAreStillSentWithoutAnyListing() = runBlocking {
+        c.settings.setBackupPullEnabled(false)
+        connectedBackup()
+        eventually { !c.backupConfig.pullEnabled() }
+        oneTurn()
+        eventually { backupWriter.done.any { it is FakeBackupWriter.Call.Append } }
+        assertEquals(0, listCalls.get())
     }
 
     @Test
