@@ -23,4 +23,8 @@ enum class SettingsRoute(@StringRes val titleRes: Int?) {
     Background(R.string.settings_item_background),
 
     Licenses(R.string.settings_item_licenses),
+    ;
+
+    /** Where Back goes from here (one level up). */
+    val parent: SettingsRoute get() = if (this == BackupRestore) Backup else Home
 }

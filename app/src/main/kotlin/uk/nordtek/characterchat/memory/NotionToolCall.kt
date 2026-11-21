@@ -48,8 +48,10 @@ internal object NotionToolCall {
             throw NotionWriteException(NotionWriteException.Kind.TRANSIENT, "通信に失敗しました（${e::class.simpleName}）")
         }
         if (result.isError) {
-            logFailure("$name failed: ${result.content.take(300)}")
-            throw failureOf(result.content, result.denial)
+            val failure = failureOf(result.content, result.denial)
+            // never the content: Notion may echo the request (transcript text) in validation errors
+            logFailure("$name failed (${failure.kind}), ${result.content.length} chars")
+            throw failure
         }
         return result.content
     }

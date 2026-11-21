@@ -31,9 +31,9 @@ import java.time.format.DateTimeFormatter
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-/** In-memory [DatabaseInfoStore] for the backup database's schema cache (nothing is persisted). */
+/** In-memory [DatabaseInfoStore] for the backup database's schema cache (nothing is persisted). Thread-safe. */
 class MemoryInfoStore : DatabaseInfoStore {
-    private var saved: DatabaseInfo? = null
+    @Volatile private var saved: DatabaseInfo? = null
     override suspend fun load(databaseId: String): DatabaseInfo? = saved?.takeIf { it.databaseId == databaseId }
     override suspend fun save(info: DatabaseInfo) { saved = info }
     override suspend fun clear() { saved = null }
@@ -66,7 +66,8 @@ class McpBackupWriter(
     private val fetchTool = "${serverId}__notion-fetch"
     private val queryTool = "${serverId}__notion-query-data-sources"
     private val ddlTool = "${serverId}__notion-update-data-source"
-    private val viewIds = HashMap<String, String>()
+    /** Restore and sync may run concurrently (M4). */
+    private val viewIds = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     override suspend fun createSessionPage(databaseId: String, title: String, characterName: String, llmLabel: String, startedAt: Instant, header: String): String {
         val db = checkDatabase(databaseId)
@@ -208,8 +209,7 @@ class McpBackupWriter(
 
     private suspend fun viewId(dbId: String): String = viewIds[dbId] ?: run {
         val out = NotionToolCall.call(rawHost, fetchTool, buildJsonObject { put("id", NotionIds.dashed(dbId)) }.toString(), callTimeout)
-        val id = VIEW.find(out)?.groupValues?.get(1)?.let { NotionIds.normalize(it) }
-            ?: throw NotionWriteException(Kind.PERMANENT, "ビューを特定できません")
+        val id = viewIdOf(out) ?: throw NotionWriteException(Kind.PERMANENT, "ビューを特定できません")
         id.also { viewIds[dbId] = it }
     }
 
@@ -239,12 +239,25 @@ class McpBackupWriter(
         return if (t.codePointCount(0, t.length) <= MAX_PROP) t else t.substring(0, t.offsetByCodePoints(0, MAX_PROP))
     }
 
-    /** The text between `<content>` and `</content>` of a `notion-fetch` page result (JSON envelope or plain). */
-    private fun contentOf(output: String): String? {
-        val text = if (output.trimStart().startsWith("{")) {
+    /** The `text` of a `notion-fetch` JSON envelope, or the plain output itself. */
+    private fun textOf(output: String): String? =
+        if (output.trimStart().startsWith("{")) {
             try { ((Json.parseToJsonElement(output) as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull } catch (_: Exception) { null }
         } else output
-        text ?: return null
+
+    /**
+     * The first `<view url="{{view://…}}">` element of the database's views section. Only the LAST `<views>` block is
+     * read: the description (user text, earlier in the output) may contain anything, including a forged section (M3).
+     */
+    private fun viewIdOf(output: String): String? {
+        val text = textOf(output) ?: return null
+        val start = text.lastIndexOf("\n<views>\n").takeIf { it >= 0 } ?: return null
+        return VIEW.find(text, start)?.groupValues?.get(1)?.let { NotionIds.normalize(it) }
+    }
+
+    /** The text between `<content>` and `</content>` of a `notion-fetch` page result (JSON envelope or plain). */
+    private fun contentOf(output: String): String? {
+        val text = textOf(output) ?: return null
         val open = text.indexOf("\n<content>\n").takeIf { it >= 0 }?.plus("\n<content>\n".length) ?: return null
         val close = text.lastIndexOf("\n</content>")
         return if (close >= open) text.substring(open, close) else if (close == open - 1) "" else null
@@ -271,7 +284,7 @@ class McpBackupWriter(
             PROP_SESSION to "RICH_TEXT", PROP_COUNT to "NUMBER", PROP_UPDATED to "DATE",
         )
         private val ISO_OFFSET = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx")
-        private val VIEW = Regex("view://([0-9a-fA-F-]{32,36})")
+        private val VIEW = Regex("(?m)^<view url=\"\\{\\{view://([0-9a-fA-F-]{32,36})\\}\\}\">$")
         private val ADD = COLUMNS.joinToString("|") { (n, t) -> "ADD COLUMN \"$n\" $t" }
         private val SAFE_STATEMENT = Regex("^($ADD)(; ($ADD))*$")
 

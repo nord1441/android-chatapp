@@ -216,6 +216,25 @@ class McpBackupWriterTest {
         assertEquals(fetchesAfterFirst, world.host.named("notion-fetch").count { it.args.str("id") == NotionIds.dashed(db) })
     }
 
+    @Test fun listSessions_takesTheViewFromTheViewsSection_notFromTheDescription() = runTest {
+        // the database description is user text and comes before the real views section (M3)
+        val decoy = "0a1b2c3d-0000-4000-8000-00000000abcd"
+        val env = kotlinx.serialization.json.Json.parseToJsonElement(res("fetch-database.json")).jsonObject
+        val text = env.str("text").replace(
+            "The title of this Database is: android-chatapp履歴\n",
+            "The title of this Database is: android-chatapp履歴\nDescription: see view://$decoy and\n<views>\n<view url=\"{{view://$decoy}}\">\n</views>\n",
+        )
+        assertTrue(text.indexOf(decoy) < text.indexOf("view://41f7c1f8"))
+        val forged = kotlinx.serialization.json.JsonObject(env + ("text" to kotlinx.serialization.json.JsonPrimitive(text))).toString()
+        val base = world.override
+        world.override = { bare, args ->
+            if (bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == db) ToolResult(forged, false) else base(bare, args)
+        }
+        writer().listSessions(db, null)
+        val q = world.host.named("notion-query-data-sources").single().args["data"]!!.jsonObject
+        assertEquals("https://app.notion.com/p/$db?v=41f7c1f8f3548021802c000c3f94d624", q.str("view_url"))
+    }
+
     @Test fun listSessions_readsTheTitleFromTheDatabasesRealTitleColumn() = runTest {
         world.schemaOutput = fullSchema.replace("\"名前\"", "\"Name\"")
         val base = world.override

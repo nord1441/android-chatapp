@@ -45,7 +45,7 @@ fun SettingsHomeScreen(
 ) {
     var route by rememberSaveable { mutableStateOf(entry ?: SettingsRoute.Home) }
     val toHome = { if (entry != null) onBack() else route = SettingsRoute.Home }
-    BackHandler(enabled = route != SettingsRoute.Home) { toHome() }
+    BackHandler(enabled = route != SettingsRoute.Home) { route.parent.let { if (it == SettingsRoute.Home) toHome() else route = it } }
     when (route) {
         SettingsRoute.Home -> {
             val voiceMode by container.settings.voiceModeEnabled.collectAsStateWithLifecycle(initialValue = false)
@@ -64,7 +64,7 @@ fun SettingsHomeScreen(
         SettingsRoute.Llm -> LlmSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Notion -> NotionSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Backup -> BackupSettingsScreen(container, onBack = toHome, onOpenRestore = { route = SettingsRoute.BackupRestore }, modifier = modifier)
-        SettingsRoute.BackupRestore -> BackupRestoreScreen(container, onBack = { route = SettingsRoute.Backup }, modifier = modifier)
+        SettingsRoute.BackupRestore -> BackupRestoreScreen(container, onBack = { route = SettingsRoute.BackupRestore.parent }, modifier = modifier)
         SettingsRoute.Mcp -> McpSettingsScreen(container, onBack = toHome, modifier = modifier)
         SettingsRoute.Characters -> CharacterSettingsScreen(container, onBack = toHome, modifier = modifier, onCharacterSelected = onCharacterSelected, startWithNew = entry == SettingsRoute.Characters && newCharacter)
         SettingsRoute.Voice -> VoiceSettingsScreen(container, onBack = toHome, modifier = modifier)
