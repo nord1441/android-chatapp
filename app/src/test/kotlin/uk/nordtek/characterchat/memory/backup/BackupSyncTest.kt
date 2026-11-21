@@ -502,6 +502,117 @@ class BackupSyncTest {
         assertTrue(writer.attempts.isEmpty())
     }
 
+    // ---- hash chain, knownUpdated, catch-up gate ----
+
+    private class FakeCatchUp(var outcome: CatchUpOutcome = CatchUpOutcome(emptySet(), false), var error: Throwable? = null) : CatchUp {
+        var calls = 0
+        override suspend fun run(db: String): CatchUpOutcome {
+            calls++
+            error?.let { throw it }
+            return outcome
+        }
+    }
+
+    private var pull = false
+    private val pullConfig = object : BackupConfig {
+        override fun enabled() = enabled
+        override fun databaseId() = databaseId
+        override fun notBefore() = notBefore
+        override fun pullEnabled() = pull
+    }
+
+    private fun syncWith(c: CatchUp?) = BackupSync(chats, db.backupStateDao(), writer, { "Miku" }, pullConfig, scheduler, clock, ZoneOffset.ofHours(9), c)
+
+    @Test
+    fun sync_writesAChainAcrossChunksAndAcrossRuns() = runBlocking {
+        val s = session()
+        say(s, *Array(120) { "m$it" })
+        val sy = sync()
+        sy.syncAll()
+        chats.append(s.id, "user", "late", null, t0.plusSeconds(500))
+        sy.syncAll()
+        val lines = decoded(writer.pages.keys.single()) // decode drops a line whose chain does not fit, so a wrong h would be missing
+        assertEquals(121, lines.size)
+        assertEquals("", lines[0].prevHash)
+        for (i in 1 until lines.size) assertEquals("seq $i", BackupTranscript.chainHash(lines[i - 1]), lines[i].prevHash)
+    }
+
+    @Test
+    fun sync_recordsTheWrittenUpdateTimeAsKnownUpdated() = runBlocking {
+        val s = session()
+        say(s, "a", "b")
+        sync().syncAll()
+        assertEquals(t0.epochSecond, db.backupStateDao().get(s.id)!!.knownUpdated)
+    }
+
+    @Test
+    fun sync_dbSwitchResetsThePullBookkeeping() = runBlocking {
+        val s = session()
+        say(s, "a")
+        db.backupStateDao().upsert(BackupStateEntity(s.id, "p".repeat(32), DB2, writtenSeq = 0, knownUpdated = 5, rejectedUpdated = 7))
+        sync().syncAll()
+        val st = db.backupStateDao().get(s.id)!!
+        assertEquals(DB, st.databaseId)
+        assertEquals(t0.epochSecond, st.knownUpdated)
+        assertEquals(-1L, st.rejectedUpdated)
+    }
+
+    @Test
+    fun pull_off_neverCallsCatchUp() = runBlocking {
+        val s = session()
+        say(s, "a")
+        val c = FakeCatchUp()
+        pull = false
+        assertEquals(FlushResult.DONE, syncWith(c).syncAll())
+        assertEquals(0, c.calls)
+        assertEquals(1, appends().size)
+    }
+
+    @Test
+    fun pull_on_writesAPagedSessionOnlyWhenCatchUpConfirmedIt() = runBlocking {
+        val a = session()
+        say(a, "a1")
+        sync().syncAll() // page exists now
+        chats.append(a.id, "user", "a2", null, t0)
+        val b = session()
+        say(b, "b1") // no page yet: always writable
+        val c = FakeCatchUp(CatchUpOutcome(emptySet(), false))
+        pull = true
+        assertEquals(FlushResult.DONE, syncWith(c).syncAll()) // unconfirmed is not a retry
+        assertEquals(1, c.calls)
+        assertEquals(0, db.backupStateDao().get(a.id)!!.writtenSeq)
+        assertEquals(0, db.backupStateDao().get(b.id)!!.writtenSeq)
+        c.outcome = CatchUpOutcome(setOf(a.id), false)
+        assertEquals(FlushResult.DONE, syncWith(c).syncAll())
+        assertEquals(1, db.backupStateDao().get(a.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun pull_on_catchUpFailureWritesNoPagedSessionAndRetries() = runBlocking {
+        val a = session()
+        say(a, "a1")
+        sync().syncAll()
+        chats.append(a.id, "user", "a2", null, t0)
+        val b = session()
+        say(b, "b1")
+        pull = true
+        assertEquals(FlushResult.RETRY, syncWith(FakeCatchUp(error = IllegalStateException("boom"))).syncAll())
+        assertEquals(0, db.backupStateDao().get(a.id)!!.writtenSeq)
+        assertEquals(0, db.backupStateDao().get(b.id)!!.writtenSeq) // the page-less one was written
+        assertEquals(FlushResult.RETRY, syncWith(FakeCatchUp(CatchUpOutcome(setOf(a.id), true))).syncAll())
+        assertEquals(1, db.backupStateDao().get(a.id)!!.writtenSeq)
+    }
+
+    @Test
+    fun pull_on_aSessionWhosePageIsInAnotherDatabaseNeedsNoConfirmation() = runBlocking {
+        val s = session()
+        say(s, "a")
+        db.backupStateDao().upsert(BackupStateEntity(s.id, "p".repeat(32), DB2, writtenSeq = 0))
+        pull = true
+        assertEquals(FlushResult.DONE, syncWith(FakeCatchUp()).syncAll())
+        assertEquals(1, creates().size) // a full copy into the new database
+    }
+
     companion object {
         const val DB = "0123456789abcdef0123456789abcdef"
         const val DB2 = "fedcba9876543210fedcba9876543210"

@@ -25,7 +25,21 @@ interface BackupConfig {
     fun databaseId(): String?
     /** Only sessions started at/after this epoch millis are backed up (0 = everything). */
     fun notBefore(): Long
+
+    /** Catch up with the other devices' pages (and write only what was confirmed) before writing; off = write blindly as before. */
+    fun pullEnabled(): Boolean = false
 }
+
+/**
+ * Brings this device up to date with the backup database before [BackupSync] writes. [confirmed] holds the sessions
+ * with a page whose page was checked this pass (up to date or caught up): only those may be written to. Sessions
+ * without a page are always writable. [transientFailure] makes the pass a RETRY.
+ */
+fun interface CatchUp {
+    suspend fun run(db: String): CatchUpOutcome
+}
+
+data class CatchUpOutcome(val confirmed: Set<Long>, val transientFailure: Boolean)
 
 /**
  * State-based chat backup (not a queue): every pass looks at each session whose messages are ahead of its
@@ -44,6 +58,7 @@ class BackupSync(
     private val scheduler: FlushScheduler,
     private val clock: Clock = Clock.systemUTC(),
     private val zone: ZoneId = ZoneId.systemDefault(),
+    private val catchUp: CatchUp? = null,
 ) {
     private val mutex = Mutex()
 
@@ -52,8 +67,31 @@ class BackupSync(
         if (!config.enabled()) return FlushResult.DONE
         val db = config.databaseId()?.trim()?.takeIf { it.isNotEmpty() } ?: return FlushResult.DONE
         var retry = false
-        for (id in state.dirtySessionIds(config.notBefore(), key(db))) if (!syncOne(id, db)) retry = true
+        // catching up comes first (same lock): a session with a page is only written after its page was checked
+        var confirmed: Set<Long>? = null
+        if (config.pullEnabled() && catchUp != null) {
+            try {
+                val outcome = catchUp.run(db)
+                confirmed = outcome.confirmed
+                if (outcome.transientFailure) retry = true
+            } catch (e: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
+                confirmed = emptySet(); retry = true
+            } catch (_: Exception) {
+                confirmed = emptySet(); retry = true
+            }
+        }
+        for (id in state.dirtySessionIds(config.notBefore(), key(db))) {
+            if (confirmed != null && id !in confirmed && hasPageIn(id, db)) continue
+            if (!syncOne(id, db)) retry = true
+        }
         if (retry) FlushResult.RETRY else FlushResult.DONE
+    }
+
+    /** True when the session's page is in [db] (a session whose page is in another database gets a fresh page there). */
+    private suspend fun hasPageIn(id: Long, db: String): Boolean {
+        val st = state.get(id) ?: return false
+        return st.pageId != null && st.databaseId?.let(::key) == key(db)
     }
 
     /** Wakes the background worker only. */
@@ -99,11 +137,12 @@ class BackupSync(
         val dbKey = key(db)
         var st = state.get(id) ?: BackupStateEntity(id, pageId = null, databaseId = null)
         if (st.pageId != null && st.databaseId?.let(::key) != dbKey) {
-            st = st.copy(pageId = null, databaseId = null, writtenSeq = -1) // the user switched databases: start over there
+            st = st.copy(pageId = null, databaseId = null, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1) // the user switched databases: start over there
         }
         val messages = chats.messagesOf(id)
         val todo = messages.filter { it.seq > st.writtenSeq }
         if (todo.isEmpty()) return
+        val bySeq = messages.associateBy { it.seq }
 
         if (st.pageId == null) {
             val name = characterName(session.characterId) ?: UNKNOWN_CHARACTER
@@ -115,20 +154,22 @@ class BackupSync(
             )
             val pageId = NotionIds.normalize(created)
                 ?: throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "invalid page id")
-            st = st.copy(pageId = pageId, databaseId = dbKey, writtenSeq = -1)
+            st = st.copy(pageId = pageId, databaseId = dbKey, writtenSeq = -1, knownUpdated = 0, rejectedUpdated = -1)
             state.upsert(st)
         }
         val pageId = checkNotNull(st.pageId)
         for (chunk in todo.chunked(CHUNK)) {
             if (chats.liveSession(id) == null) return // deleted meanwhile: nothing more to do
             val markdown = try {
-                BackupTranscript.encode(chunk.map(::line))
+                BackupTranscript.encode(chunk.map { line(it, bySeq[it.seq - 1]) })
             } catch (e: IllegalArgumentException) {
                 throw NotionWriteException(NotionWriteException.Kind.PERMANENT, "transcript line cannot be encoded")
             }
             val last = chunk.last().seq
-            writer.appendTranscript(db, pageId, markdown, last + 1, clock.instant())
-            st = st.copy(writtenSeq = last, attempts = 0, status = BackupStatus.PENDING, lastError = null)
+            val at = clock.instant()
+            writer.appendTranscript(db, pageId, markdown, last + 1, at)
+            // the page's update time is now ours: the next listing row with this time needs no read
+            st = st.copy(writtenSeq = last, attempts = 0, status = BackupStatus.PENDING, lastError = null, knownUpdated = at.epochSecond)
             state.upsert(st)
         }
     }
@@ -136,9 +177,11 @@ class BackupSync(
     private fun key(id: String): String = NotionIds.normalize(id) ?: id
 
     /** Over-long text is cut with a marker and labels are fitted, so any stored message encodes (I1 / T3). */
-    private fun line(m: MessageRow): BackupTranscript.Line {
+    private fun line(m: MessageRow, prev: MessageRow? = null): BackupTranscript.Line {
         val (emotion, llm) = BackupTranscript.fitLabels(m.emotion, m.llmLabel)
-        return BackupTranscript.Line(m.seq, m.role, BackupTranscript.fitText(m.text), emotion, m.createdAt.toEpochMilli(), llm)
+        // the chain: "" for the first message, else the hash of the previous one as it is written (omitted when it is unknown)
+        val prevHash = if (m.seq == 0) "" else prev?.let { BackupTranscript.chainHash(line(it)) }
+        return BackupTranscript.Line(m.seq, m.role, BackupTranscript.fitText(m.text), emotion, m.createdAt.toEpochMilli(), llm, prevHash)
     }
 
     /** Records a failed attempt; false when the session stays PENDING (transient), true when it is now FAILED. */
