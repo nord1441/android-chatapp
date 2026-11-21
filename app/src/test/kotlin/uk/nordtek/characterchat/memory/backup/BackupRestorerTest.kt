@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.memory.backup
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -162,6 +163,29 @@ class BackupRestorerTest {
         assertEquals(RestoreResult.CharacterRequired, restorer.restore(candidate(s), 9999L)) // unknown id
         assertTrue(allSessions().isEmpty())
         assertTrue(chats.get((restorer.restore(candidate(s), a) as RestoreResult.Imported).sessionId) != null)
+    }
+
+    @Test
+    fun restore_readsAndDecodesOnTheInjectedDispatcher() = runBlocking {
+        val mikuId = character("Miku")
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "restore-decode") }
+        try {
+            val r = BackupRestorer(writer, chats, characters, { databaseId }, { imported++ }, clock, pool.asCoroutineDispatcher())
+            assertTrue(r.restore(candidate(page()), mikuId) is RestoreResult.Imported)
+            assertEquals(listOf("restore-decode"), writer.readThreads.map { it.substringBefore(" @") })
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    @Test
+    fun restore_byDefaultDoesNotDecodeOnTheCallersThread() = runBlocking {
+        val mikuId = character("Miku")
+        val caller = Thread.currentThread().name
+        assertTrue(restorer.restore(candidate(page()), mikuId) is RestoreResult.Imported)
+        val t = writer.readThreads.single()
+        assertNotEquals(caller, t)
+        assertTrue(t, t.startsWith("DefaultDispatcher-worker"))
     }
 
     @Test

@@ -1,6 +1,9 @@
 package uk.nordtek.characterchat.memory.backup
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.avatar.Emotion
 import uk.nordtek.characterchat.character.CharacterRepository
 import uk.nordtek.characterchat.chat.ChatRepository
@@ -33,6 +36,8 @@ class BackupRestorer(
     private val databaseId: () -> String?,
     private val onImported: () -> Unit,
     private val clock: Clock = Clock.systemUTC(),
+    /** Reading and decoding the (possibly huge, untrusted) page runs here, never on the caller's (main) thread. */
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     /** One page of the listing. [NotionWriteException] propagates (also when no backup database is configured). */
     suspend fun list(cursor: String?): Pair<List<RestoreCandidate>, String?> {
@@ -55,15 +60,17 @@ class BackupRestorer(
         } else {
             local.filter { it.displayName.trim() == summary.characterName.trim() }.singleOrNull()
         } ?: return RestoreResult.CharacterRequired
-        val content = try {
-            writer.readPage(db, summary.pageId)
-        } catch (e: NotionWriteException) {
-            return RestoreResult.Failed
-        }
-        val decoded = when (val d = BackupTranscript.decode(content)) {
-            is BackupTranscript.Decoded.Rejected -> return RestoreResult.Rejected(d.reason)
-            is BackupTranscript.Decoded.Ok -> d
-        }
+        // the fetch result is parsed (readPage) and decoded off the caller's thread: it can be megabytes (I2)
+        val decoded = withContext(dispatcher) {
+            val content = try {
+                writer.readPage(db, summary.pageId)
+            } catch (e: NotionWriteException) {
+                return@withContext null
+            }
+            BackupTranscript.decode(content)
+        } ?: return RestoreResult.Failed
+        if (decoded is BackupTranscript.Decoded.Rejected) return RestoreResult.Rejected(decoded.reason)
+        decoded as BackupTranscript.Decoded.Ok
         // The page header (not the listed column) is the source identity.
         if (chats.hasSyncId(decoded.syncId)) return RestoreResult.AlreadyImported
         val title = summary.title.trim().let { t ->

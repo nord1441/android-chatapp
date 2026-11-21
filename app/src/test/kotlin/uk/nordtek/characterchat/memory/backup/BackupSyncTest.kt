@@ -63,7 +63,12 @@ class FakeBackupWriter : BackupWriter {
     /** Restore tests: what the listing returns for a cursor. */
     var listing: suspend (String?) -> BackupListPage = { error("unused") }
     override suspend fun listSessions(databaseId: String, cursor: String?): BackupListPage = listing(cursor)
-    override suspend fun readPage(databaseId: String, pageId: String): String = pages.getValue(pageId).toString()
+    /** Thread names readPage ran on (restore must not read / decode on the caller's thread). */
+    val readThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+    override suspend fun readPage(databaseId: String, pageId: String): String {
+        readThreads += Thread.currentThread().name
+        return pages.getValue(pageId).toString()
+    }
     override suspend fun ensureDatabaseProperties(databaseId: String) = error("unused")
 }
 
