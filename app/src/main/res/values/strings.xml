@@ -409,6 +409,12 @@
     <string name="backup_enable_past">過去の会話もバックアップする</string>
     <string name="backup_enable_confirm">始める</string>
     <string name="backup_restore_open">バックアップから復元</string>
+    <string name="backup_pull_title">他の端末の会話を自動で取り込む</string>
+    <string name="backup_pull_info">他の端末で進んだ会話を、アプリを開いている間は約20秒おき、閉じている間は約15分おきに確認して取り込みます。</string>
+    <string name="backup_pull_off_hint">バックアップをオンにすると使えます</string>
+    <string name="backup_pull_never">まだ確認していません</string>
+    <string name="backup_pull_last">最後に確認: %1$s</string>
+    <string name="backup_pull_importable">取り込める会話: %1$d 件（「バックアップから復元」から取り込めます）</string>
     <string name="restore_title">バックアップから復元</string>
     <string name="restore_empty">復元できる会話がありません</string>
     <string name="restore_loading">読み込み中…</string>

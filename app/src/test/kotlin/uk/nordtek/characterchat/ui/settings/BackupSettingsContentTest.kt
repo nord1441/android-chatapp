@@ -29,6 +29,7 @@ class BackupSettingsContentTest {
         onRecheckDatabase = { calls += "recheck" },
         onRetryFailed = { calls += "retry" },
         onOpenRestore = { calls += "restore" },
+        onPullEnabledChange = { calls += "pull:$it" },
     )
 
     private fun show(state: BackupSettingsState) = rule.setContent { BackupSettingsContent(state, cb) }
@@ -93,5 +94,30 @@ class BackupSettingsContentTest {
     @Test fun restoreButtonIsDisabledWithoutReadyStatusOrDatabase() {
         show(BackupSettingsState(databaseId = "0123456789abcdef0123456789abcdef", status = BackupDbStatus.TRANSIENT))
         rule.onNodeWithText("バックアップから復元").performScrollTo().assertIsNotEnabled()
+    }
+
+    private val dbId = "0123456789abcdef0123456789abcdef"
+
+    @Test fun pullSwitchIsDisabledWhileBackupIsOff() {
+        show(BackupSettingsState(enabled = false, databaseId = dbId, pullEnabled = true))
+        rule.onNodeWithText("他の端末の会話を自動で取り込む").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun pullSwitchReportsTheNewValue() {
+        show(BackupSettingsState(enabled = true, databaseId = dbId, pullEnabled = true))
+        rule.onNodeWithText("他の端末の会話を自動で取り込む").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf("pull:false"), calls)
+    }
+
+    @Test fun pullStatusShowsNeverCheckedOrTheTime_andTheManualCount() {
+        show(BackupSettingsState(enabled = true, databaseId = dbId))
+        rule.onNodeWithText("まだ確認していません").performScrollTo().assertExists()
+        rule.onNodeWithText("取り込める会話", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun pullStatusWithTimeAndImportableCount() {
+        show(BackupSettingsState(enabled = true, databaseId = dbId, lastCheckedAt = java.time.Instant.parse("2026-03-01T12:00:00Z"), importableCount = 2))
+        rule.onNodeWithText("最後に確認: ", substring = true).performScrollTo().assertExists()
+        rule.onNodeWithText("取り込める会話: 2 件", substring = true).performScrollTo().assertExists()
     }
 }

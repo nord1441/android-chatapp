@@ -74,6 +74,16 @@ class SettingsStoreTest {
         assertNull(store.backupDatabaseId.first()); assertFalse(store.backupEnabled.first())
     }
 
+    @Test fun backupPullEnabledDefaultsToOn_roundTrips_andSurvivesAWrongType() = runBlocking {
+        assertTrue(store.backupPullEnabled.first())
+        store.setBackupPullEnabled(false)
+        assertFalse(store.backupPullEnabled.first())
+        store.setBackupPullEnabled(true)
+        assertTrue(store.backupPullEnabled.first())
+        ds.edit { it[stringPreferencesKey("backup.pullEnabled")] = "no" }
+        assertTrue(store.backupPullEnabled.first())
+    }
+
     @Test fun wronglyTypedBackupValuesFallBackToDefaults() = runBlocking {
         ds.edit {
             it[stringPreferencesKey("backup.enabled")] = "yes"

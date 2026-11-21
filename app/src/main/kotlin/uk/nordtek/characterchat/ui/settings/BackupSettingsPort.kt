@@ -9,6 +9,11 @@ interface BackupSettingsPort {
 
     /** The memory database id (a backup must never go into it). */
     val memoryDatabaseId: Flow<String?>
+    /** Auto-import of other devices' conversations (only runs while [enabled] too). */
+    val pullEnabled: Flow<Boolean>
+
+    /** When the other devices' pages were last checked, and how many conversations only the manual restore can bring in. */
+    val pullStatus: Flow<uk.nordtek.characterchat.memory.backup.PullStatus>
     val pendingCount: Flow<Int>
     val failedCount: Flow<Int>
 
@@ -27,6 +32,8 @@ interface BackupSettingsPort {
 
     /** Turning on sets notBefore to 0 ([includePast]) or to now and wakes the sync; turning off only switches it off. */
     suspend fun setEnabled(on: Boolean, includePast: Boolean)
+
+    suspend fun setPullEnabled(on: Boolean)
 
     /** Re-queues failed sessions and wakes the sync; returns how many. */
     suspend fun retryFailed(): Int

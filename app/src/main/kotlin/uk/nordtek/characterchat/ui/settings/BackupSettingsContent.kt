@@ -48,6 +48,7 @@ data class BackupSettingsCallbacks(
     val onRecheckDatabase: () -> Unit = {},
     val onRetryFailed: () -> Unit = {},
     val onOpenRestore: () -> Unit = {},
+    val onPullEnabledChange: (Boolean) -> Unit = {},
 )
 
 /** Stateless backup settings UI. */
@@ -56,6 +57,7 @@ fun BackupSettingsContent(state: BackupSettingsState, callbacks: BackupSettingsC
     SettingsScaffold(stringResource(R.string.backup_title), callbacks.onBack, modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SwitchCard(state, callbacks)
+            PullCard(state, callbacks)
             DatabaseCard(state, callbacks)
             RecordsCard(state, callbacks)
             RestoreCard(state, callbacks)
@@ -85,6 +87,38 @@ private fun SwitchCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) 
                 Switch(checked = state.enabled, onCheckedChange = null, enabled = canEnable)
             }
             if (!canEnable) Text(stringResource(R.string.backup_switch_off_hint), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+private val CHECKED_TIME: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+@Composable
+private fun PullCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .toggleable(value = state.pullEnabled, enabled = state.enabled, role = Role.Switch, onValueChange = cb.onPullEnabledChange),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.backup_pull_title), Modifier.weight(1f))
+                Switch(checked = state.pullEnabled, onCheckedChange = null, enabled = state.enabled)
+            }
+            Text(stringResource(R.string.backup_pull_info), style = MaterialTheme.typography.bodySmall)
+            if (!state.enabled) {
+                Text(stringResource(R.string.backup_pull_off_hint), style = MaterialTheme.typography.bodySmall)
+            } else if (state.pullEnabled) {
+                val at = state.lastCheckedAt
+                Text(
+                    if (at == null) stringResource(R.string.backup_pull_never)
+                    else stringResource(R.string.backup_pull_last, CHECKED_TIME.format(at.atZone(java.time.ZoneId.systemDefault()))),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (state.importableCount > 0) {
+                    Text(stringResource(R.string.backup_pull_importable, state.importableCount), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
     }
 }

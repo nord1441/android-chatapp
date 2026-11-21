@@ -26,6 +26,12 @@ private class FakeBackupPort : BackupSettingsPort {
     val memoryDb = MutableStateFlow<String?>(null)
     val pending = MutableStateFlow(0)
     val failed = MutableStateFlow(0)
+    val pullFlow = MutableStateFlow(true)
+    val statusFlow = MutableStateFlow(uk.nordtek.characterchat.memory.backup.PullStatus(null, 0))
+    override val pullEnabled = pullFlow
+    override val pullStatus = statusFlow
+    var pullError: Exception? = null
+    override suspend fun setPullEnabled(on: Boolean) { pullError?.let { throw it }; log += "pull:$on"; pullFlow.value = on }
     override val enabled = enabledFlow
     override val databaseId = db
     var memoryGate: CompletableDeferred<Unit>? = null
@@ -239,5 +245,24 @@ class BackupSettingsViewModelTest {
         assertEquals(BackupDbStatus.PERMANENT, vm.state.value.status)
         vm.confirmEnable(includePast = true)
         assertFalse(port.log.any { it.startsWith("enabled") })
+    }
+
+    @Test fun pullSwitchAndStatusFollowThePort() {
+        assertTrue(vm.state.value.pullEnabled)
+        assertNull(vm.state.value.lastCheckedAt)
+        val at = java.time.Instant.parse("2026-03-01T12:00:00Z")
+        port.statusFlow.value = uk.nordtek.characterchat.memory.backup.PullStatus(at, 3)
+        assertEquals(at, vm.state.value.lastCheckedAt)
+        assertEquals(3, vm.state.value.importableCount)
+        port.pullFlow.value = false
+        assertFalse(vm.state.value.pullEnabled)
+    }
+
+    @Test fun togglingThePullSwitchCallsThePort_andAFailureIsSwallowed() {
+        vm.setPullEnabled(false)
+        assertEquals(listOf("pull:false"), port.log)
+        port.pullError = IllegalStateException("datastore broke")
+        vm.setPullEnabled(true) // must not crash
+        assertEquals(listOf("pull:false"), port.log)
     }
 }

@@ -99,6 +99,7 @@ import uk.nordtek.characterchat.memory.Summarizer
 import uk.nordtek.characterchat.memory.SwitchingToolHost
 import uk.nordtek.characterchat.memory.WorkManagerFlushScheduler
 import uk.nordtek.characterchat.memory.NotionIds
+import uk.nordtek.characterchat.memory.backup.BackupCatchUp
 import uk.nordtek.characterchat.memory.backup.BackupConfig
 import uk.nordtek.characterchat.memory.backup.BackupFlushHolder
 import uk.nordtek.characterchat.memory.backup.BackupListPage
@@ -106,6 +107,7 @@ import uk.nordtek.characterchat.memory.backup.BackupRestorer
 import uk.nordtek.characterchat.memory.backup.RestoreCandidate
 import uk.nordtek.characterchat.memory.backup.RestoreResult
 import uk.nordtek.characterchat.memory.backup.BackupSync
+import uk.nordtek.characterchat.chat.TurnRegistry
 import uk.nordtek.characterchat.memory.backup.BackupWriter
 import uk.nordtek.characterchat.memory.backup.WorkManagerBackupScheduler
 import uk.nordtek.characterchat.ui.ChatDeps
@@ -232,6 +234,8 @@ class AppContainer(
     private val backupEnabledLoaded = CompletableDeferred<Unit>()
     private val backupDatabaseIdLoaded = CompletableDeferred<Unit>()
     private val backupNotBeforeLoaded = CompletableDeferred<Unit>()
+    private val _backupPullEnabled = MutableStateFlow(false) // closed until the real value is known
+    private val backupPullEnabledLoaded = CompletableDeferred<Unit>()
 
     private val databaseIdLoaded = CompletableDeferred<Unit>()
     private val serversLoaded = CompletableDeferred<Unit>()
@@ -354,10 +358,19 @@ class AppContainer(
         }
 
         override fun notBefore(): Long = _backupNotBefore.value
+
+        override fun pullEnabled(): Boolean = _backupPullEnabled.value
+    }
+
+    /** Which conversations have a reply on the way; shared with the chat screen so the catch-up leaves them alone. */
+    val turnRegistry = TurnRegistry()
+
+    val backupCatchUp: BackupCatchUp by lazy {
+        BackupCatchUp(backupWriter, chats, database.backupStateDao(), characters, turnRegistry::isBusy, clock = clock)
     }
 
     val backup: BackupSync by lazy {
-        BackupSync(chats, database.backupStateDao(), backupWriter, { characters.get(it)?.displayName }, backupConfig, backupScheduler, clock)
+        BackupSync(chats, database.backupStateDao(), backupWriter, { characters.get(it)?.displayName }, backupConfig, backupScheduler, clock, catchUp = backupCatchUp)
     }
 
     // ---- settings support (Task 19A) ----------------------------------------------------------------------------
@@ -446,6 +459,9 @@ class AppContainer(
             notBefore to (db?.trim()?.takeIf { it.isNotEmpty() }?.let { NotionIds.normalize(it) ?: it } ?: "")
         }.distinctUntilChanged().flatMapLatest { (notBefore, db) -> database.backupStateDao().observePendingCount(notBefore, db) }
         override val failedCount: Flow<Int> get() = database.backupStateDao().observeFailedCount()
+        override val pullEnabled: Flow<Boolean> get() = settings.backupPullEnabled
+        override val pullStatus: Flow<uk.nordtek.characterchat.memory.backup.PullStatus> get() = backupCatchUp.status
+        override suspend fun setPullEnabled(on: Boolean) = settings.setBackupPullEnabled(on)
         override suspend fun sharesDataWithMemory(databaseId: String, memoryDatabaseId: String): Boolean =
             databasesOverlap(memoryId = memoryDatabaseId, backupId = databaseId)
         override suspend fun setDatabaseId(id: String?) = settings.setBackupDatabaseId(id)
@@ -499,6 +515,7 @@ class AppContainer(
         appScope = appScope,
         photos = PhotoImporter(appContext.contentResolver, attachmentFiles),
         ioDispatcher = dispatchers.io,
+        turns = turnRegistry,
     )
 
     // ---- lifecycle ----------------------------------------------------------------------------------------------
@@ -525,6 +542,7 @@ class AppContainer(
         }
         appScope.launch { collectFailClosed(settings.backupDatabaseId, backupDatabaseIdLoaded, { _backupDatabaseId.value = null }) { _backupDatabaseId.value = it } }
         appScope.launch { collectFailClosed(settings.backupNotBefore, backupNotBeforeLoaded, { _backupNotBefore.value = Long.MAX_VALUE }) { _backupNotBefore.value = it } }
+        appScope.launch { collectFailClosed(settings.backupPullEnabled, backupPullEnabledLoaded, { _backupPullEnabled.value = false }) { _backupPullEnabled.value = it } }
         appScope.launch {
             try { quietly {
                 servers.map { NotionServers.chooseNotionServer(it)?.id }.distinctUntilChanged().collect { id ->
@@ -596,6 +614,7 @@ class AppContainer(
         backupEnabledLoaded.await()
         backupDatabaseIdLoaded.await()
         backupNotBeforeLoaded.await()
+        backupPullEnabledLoaded.await()
     }
 
     private suspend fun awaitLoaded() {

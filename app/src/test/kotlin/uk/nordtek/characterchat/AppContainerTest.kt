@@ -50,6 +50,7 @@ import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.NotionAccess
 import uk.nordtek.characterchat.memory.NotionIds
 import uk.nordtek.characterchat.memory.NotionWriteException
+import uk.nordtek.characterchat.memory.backup.BackupListPage
 import uk.nordtek.characterchat.memory.backup.BackupSessionSummary
 import uk.nordtek.characterchat.memory.backup.RestoreCandidate
 import uk.nordtek.characterchat.memory.backup.RestoreResult
@@ -432,6 +433,7 @@ class AppContainerTest {
     }
 
     private suspend fun connectedBackup() {
+        backupWriter.listing = { BackupListPage(emptyList(), null) } // auto import is on by default: the catch-up lists the (empty) database
         c.start()
         save(server("notion", "https://mcp.notion.com/mcp"))
         c.settings.setNotionDatabaseId(dbMemory)
@@ -722,8 +724,8 @@ class AppContainerTest {
             dbIdRetryDelayMs = 10,
         )
         c.start()
-        // same DataStore: the LLM-selection collector (1), the database id (1 + retries) and the three backup settings (1 + retries each)
-        val expected = 1 + 4 * (1 + AppContainer.DB_ID_MAX_RETRIES)
+        // same DataStore: the LLM-selection collector (1), the database id (1 + retries) and the four backup settings (1 + retries each)
+        val expected = 1 + 5 * (1 + AppContainer.DB_ID_MAX_RETRIES)
         eventually { subscriptions.get() == expected && c.notionDatabaseId.value == null }
         delay(200)
         assertEquals(expected, subscriptions.get())

@@ -85,6 +85,13 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { it[BACKUP_ENABLED] = on }
     }
 
+    /** Auto-import of other devices' conversations (needs the backup on). Missing, corrupt or wrongly typed = true. */
+    val backupPullEnabled: Flow<Boolean> = data.map { p -> try { p[BACKUP_PULL_ENABLED] ?: true } catch (_: ClassCastException) { true } }
+
+    suspend fun setBackupPullEnabled(on: Boolean) {
+        ds.edit { it[BACKUP_PULL_ENABLED] = on }
+    }
+
     /** The backup database (never the memory database); null = none chosen. */
     val backupDatabaseId: Flow<String?> = data.map { p -> try { p[BACKUP_DB] } catch (_: ClassCastException) { null } }
 
@@ -212,6 +219,7 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val MODEL = stringPreferencesKey("llm.model")
         val NOTION_DB = stringPreferencesKey("notion.databaseId")
         val BACKUP_ENABLED = booleanPreferencesKey("backup.enabled")
+        val BACKUP_PULL_ENABLED = booleanPreferencesKey("backup.pullEnabled")
         val BACKUP_DB = stringPreferencesKey("backup.databaseId")
         val BACKUP_NOT_BEFORE = longPreferencesKey("backup.notBefore")
         val NOTION_DB_INFO = stringPreferencesKey("notion.databaseInfo")

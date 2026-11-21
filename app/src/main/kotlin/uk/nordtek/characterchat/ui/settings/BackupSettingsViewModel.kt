@@ -33,6 +33,11 @@ data class BackupSettingsState(
     val confirmEnable: Boolean = false,
     /** Count from the last retry (shown once). */
     val retriedCount: Int? = null,
+    /** Auto-import of other devices' conversations (it only runs while [enabled] is on too). */
+    val pullEnabled: Boolean = true,
+    val lastCheckedAt: java.time.Instant? = null,
+    /** Conversations on other devices that only the manual restore can bring in. */
+    val importableCount: Int = 0,
 )
 
 class BackupSettingsViewModel(
@@ -65,6 +70,8 @@ class BackupSettingsViewModel(
                 }
             }
         }
+        launch { port.pullEnabled.collect { on -> _state.update { it.copy(pullEnabled = on) } } }
+        launch { port.pullStatus.collect { s -> _state.update { it.copy(lastCheckedAt = s.lastCheckedAt, importableCount = s.importableCount) } } }
         launch { port.pendingCount.collect { n -> _state.update { it.copy(pending = n) } } }
         launch { port.failedCount.collect { n -> _state.update { it.copy(failed = n) } } }
     }
@@ -179,6 +186,10 @@ class BackupSettingsViewModel(
         launch {
             if (isReady()) safely { port.setEnabled(true, includePast) } // re-checked right before the write
         }
+    }
+
+    fun setPullEnabled(on: Boolean) {
+        launch { safely { port.setPullEnabled(on) } }
     }
 
     /** Switching off is immediate and leaves Notion untouched. */
