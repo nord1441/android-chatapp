@@ -1,0 +1,81 @@
+package uk.nordtek.characterchat.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.testing.MigrationTestHelper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class BackupSchemaTest {
+    @get:Rule
+    val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), AppDatabase::class.java)
+    private var db: AppDatabase? = null
+
+    @After
+    fun tearDown() { db?.close() }
+
+    @Test
+    fun migration1to2_keepsRowsAndFillsSyncIdAndSeq() {
+        helper.createDatabase("mig.db", 1).apply {
+            execSQL("INSERT INTO sessions (id, characterId, startedAt, lastActivityAt, notionPageId, title, deletedLocally, notionDatabaseId, branchedFromSessionId, branchedFromMessageId) VALUES (1, 1, 100, 100, NULL, 't1', 0, NULL, NULL, NULL)")
+            execSQL("INSERT INTO sessions (id, characterId, startedAt, lastActivityAt, notionPageId, title, deletedLocally, notionDatabaseId, branchedFromSessionId, branchedFromMessageId) VALUES (2, 1, 100, 100, NULL, 't2', 0, NULL, NULL, NULL)")
+            // ids deliberately out of createdAt order, plus a createdAt tie broken by id.
+            execSQL("INSERT INTO messages (id, sessionId, role, text, emotion, createdAt, llmLabel) VALUES (10, 1, 'user', 'c', NULL, 300, NULL)")
+            execSQL("INSERT INTO messages (id, sessionId, role, text, emotion, createdAt, llmLabel) VALUES (11, 1, 'user', 'a', NULL, 100, NULL)")
+            execSQL("INSERT INTO messages (id, sessionId, role, text, emotion, createdAt, llmLabel) VALUES (12, 1, 'user', 'b2', NULL, 200, NULL)")
+            execSQL("INSERT INTO messages (id, sessionId, role, text, emotion, createdAt, llmLabel) VALUES (9, 1, 'user', 'b1', NULL, 200, NULL)")
+            execSQL("INSERT INTO messages (id, sessionId, role, text, emotion, createdAt, llmLabel) VALUES (13, 2, 'user', 'x', NULL, 50, NULL)")
+            close()
+        }
+        val migrated = helper.runMigrationsAndValidate("mig.db", 2, true, MIGRATION_1_2)
+        val ids = mutableListOf<String>()
+        migrated.query("SELECT syncId FROM sessions").use { while (it.moveToNext()) ids += it.getString(0) }
+        assertEquals(2, ids.size)
+        assertTrue(ids.all { it.length == 36 })
+        assertEquals(2, ids.toSet().size)
+        val order = mutableListOf<Pair<String, Int>>()
+        migrated.query("SELECT text, seq FROM messages WHERE sessionId = 1 ORDER BY seq").use { while (it.moveToNext()) order += it.getString(0) to it.getInt(1) }
+        assertEquals(listOf("a" to 0, "b1" to 1, "b2" to 2, "c" to 3), order)
+        migrated.query("SELECT seq FROM messages WHERE sessionId = 2").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
+    }
+
+    @Test
+    fun dirtySessionIds_excludesDeletedFailedAndWritten() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val d = Room.inMemoryDatabaseBuilder(ctx, AppDatabase::class.java).allowMainThreadQueries().build().also { db = it }
+        val chat = d.chatDao()
+        val backup = d.backupStateDao()
+        suspend fun session(startedAt: Long, deleted: Boolean = false): Long {
+            val id = chat.insertSession(SessionEntity(characterId = 1, startedAt = startedAt, lastActivityAt = startedAt, notionPageId = null, title = "", deletedLocally = deleted))
+            chat.appendAndTouch(MessageEntity(sessionId = id, role = "user", text = "x", emotion = null, createdAt = startedAt))
+            chat.appendAndTouch(MessageEntity(sessionId = id, role = "user", text = "y", emotion = null, createdAt = startedAt + 1))
+            return id
+        }
+        val fresh = session(1000)
+        val noState = session(1000)
+        val partial = session(1000)
+        val written = session(1000)
+        val failed = session(1000)
+        val old = session(10)
+        val gone = session(1000)
+        chat.markDeleted(gone)
+        // appendAndTouch ignores deleted sessions, so the deleted one is checked via a flag set afterwards.
+        backup.upsert(BackupStateEntity(fresh, null, null))
+        backup.upsert(BackupStateEntity(partial, "p", "d", writtenSeq = 0))
+        backup.upsert(BackupStateEntity(written, "p", "d", writtenSeq = 1))
+        backup.upsert(BackupStateEntity(failed, "p", "d", status = BackupStatus.FAILED))
+        assertEquals(listOf(fresh, noState, partial), backup.dirtySessionIds(500))
+        assertEquals(1, backup.retryFailed())
+        assertEquals(listOf(fresh, noState, partial, failed), backup.dirtySessionIds(500))
+        assertTrue(old !in backup.dirtySessionIds(500))
+    }
+}

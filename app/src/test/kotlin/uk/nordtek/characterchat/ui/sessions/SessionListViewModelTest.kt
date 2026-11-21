@@ -26,7 +26,7 @@ import java.util.Locale
 private fun ch(id: Long, name: String) = Character(id, name, "/m.pmx", "p", emptyList(), emptyMap(), Transform(0f, 0f, 1f, 0f))
 
 private fun row(id: Long, characterId: Long, last: String, title: String = "t$id", notion: String? = null) =
-    SessionRow(id, characterId, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse(last), notion, title)
+    SessionRow(id, characterId, Instant.parse("2026-01-01T00:00:00Z"), Instant.parse(last), notion, title, "sync-$id")
 
 private class FakeSessionPort : SessionListPort {
     val rows = MutableStateFlow<List<SessionRow>>(emptyList())

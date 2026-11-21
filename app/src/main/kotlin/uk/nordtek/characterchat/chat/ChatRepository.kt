@@ -23,6 +23,8 @@ data class SessionRow(
     val lastActivityAt: Instant,
     val notionPageId: String?,
     val title: String,
+    val syncId: String,
+    val restoredFromSyncId: String? = null,
     val branchedFromSessionId: Long? = null,
 )
 
@@ -37,6 +39,7 @@ data class MessageRow(
     val text: String,
     val emotion: String?,
     val createdAt: Instant,
+    val seq: Int,
     /** "PROVIDER:model" that produced this assistant reply; null for user messages and rows written before it existed. */
     val llmLabel: String? = null,
     val attachments: List<AttachmentRow> = emptyList(),
@@ -103,6 +106,13 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
 
     /** Most recently active first; locally deleted sessions are hidden. */
     fun observeSessions(): Flow<List<SessionRow>> = dao.observeSessions().map { l -> l.map { it.toRow() } }
+
+    /** All messages of the session in seq order (empty for an unknown session). */
+    suspend fun messagesOf(sessionId: Long): List<MessageRow> =
+        dao.getMessages(sessionId).sortedBy { it.message.seq }.map { it.toRow() }
+
+    /** True when a session carries [syncId] as its own or its restored-from id (deleted ones included). */
+    suspend fun hasSyncId(syncId: String): Boolean = dao.hasSyncId(syncId)
 
     /** Chronological (createdAt, then id). */
     fun observeMessages(sessionId: Long): Flow<List<MessageRow>> =
@@ -242,11 +252,11 @@ class ChatRepository(private val dao: ChatDao, private val files: AttachmentFile
 }
 
 private fun SessionEntity.toRow() = SessionRow(
-    id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title, branchedFromSessionId,
+    id, characterId, Instant.ofEpochMilli(startedAt), Instant.ofEpochMilli(lastActivityAt), notionPageId, title, syncId, restoredFromSyncId, branchedFromSessionId,
 )
 
 private fun MessageWithAttachments.toRow() = MessageRow(
-    message.id, message.sessionId, message.role, message.text, message.emotion, Instant.ofEpochMilli(message.createdAt),
+    message.id, message.sessionId, message.role, message.text, message.emotion, Instant.ofEpochMilli(message.createdAt), message.seq,
     message.llmLabel,
     attachments.sortedBy { it.ordinal }.map { AttachmentRow(it.id, it.path, it.mimeType, it.width, it.height) },
 )

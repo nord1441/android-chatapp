@@ -1,6 +1,7 @@
 package uk.nordtek.characterchat.data
 
 import androidx.room.Entity
+import androidx.room.ColumnInfo
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -41,6 +42,11 @@ data class SessionEntity(
     val branchedFromSessionId: Long? = null,
     /** The user message in the source session at which the branch was cut. */
     val branchedFromMessageId: Long? = null,
+    /** Stable cross-device identity of the conversation (UUID); the default '' only exists for the v1->v2 ALTER. */
+    @ColumnInfo(defaultValue = "")
+    val syncId: String = java.util.UUID.randomUUID().toString(),
+    /** [syncId] of the backup this session was restored from (null = not a restore). */
+    val restoredFromSyncId: String? = null,
 )
 
 @Entity(
@@ -60,6 +66,9 @@ data class MessageEntity(
     val createdAt: Long, // epoch millis
     /** "PROVIDER:model" that produced an assistant reply (for abuse reports); null for user messages / older rows. */
     val llmLabel: String? = null,
+    /** 0-based position within the session; assigned by [ChatDao] on insert (the value passed in is ignored). */
+    @ColumnInfo(defaultValue = "0")
+    val seq: Int = 0,
 )
 
 /** A photo attached to a message; [path] is a bare file name under `filesDir/attachments`. */
@@ -106,5 +115,20 @@ data class PendingOpEntity(
     val createdAt: Long, // epoch millis
     val attempts: Int = 0,
     val status: PendingStatus = PendingStatus.PENDING,
+    val lastError: String? = null,
+)
+
+enum class BackupStatus { PENDING, FAILED }
+
+/** Notion backup progress of one session. No foreign key: soft-deleted sessions keep their state. */
+@Entity(tableName = "backup_state")
+data class BackupStateEntity(
+    @PrimaryKey val sessionId: Long,
+    val pageId: String?,
+    val databaseId: String?,
+    /** Highest message seq already written to Notion (-1 = nothing). */
+    val writtenSeq: Int = -1,
+    val attempts: Int = 0,
+    val status: BackupStatus = BackupStatus.PENDING,
     val lastError: String? = null,
 )

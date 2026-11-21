@@ -70,6 +70,12 @@ interface ChatDao {
     suspend fun allAttachmentPaths(): List<String>
 
     /** Returns rows touched (0 when unknown or deleted). */
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE syncId = :syncId OR restoredFromSyncId = :syncId)")
+    suspend fun hasSyncId(syncId: String): Boolean
+
+    @Query("SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE sessionId = :sessionId")
+    suspend fun nextSeq(sessionId: Long): Int
+
     @Query("UPDATE sessions SET lastActivityAt = :at WHERE id = :id AND deletedLocally = 0")
     suspend fun touch(id: Long, at: Long): Int
 
@@ -103,14 +109,14 @@ interface ChatDao {
     @Transaction
     suspend fun appendAndTouch(m: MessageEntity) {
         if (touch(m.sessionId, m.createdAt) == 0) return
-        insertMessage(m)
+        insertMessage(m.copy(seq = nextSeq(m.sessionId)))
     }
 
     /** Message and its attachments in one transaction; nothing is stored for an unknown/deleted session. */
     @Transaction
     suspend fun appendWithAttachments(m: MessageEntity, attachments: List<AttachmentEntity>) {
         if (touch(m.sessionId, m.createdAt) == 0) return
-        val id = insertMessage(m)
+        val id = insertMessage(m.copy(seq = nextSeq(m.sessionId)))
         if (attachments.isNotEmpty()) insertAttachments(attachments.map { it.copy(messageId = id) })
     }
 
@@ -118,8 +124,9 @@ interface ChatDao {
     @Transaction
     suspend fun insertBranch(session: SessionEntity, messages: List<Pair<MessageEntity, List<AttachmentEntity>>>): Long {
         val sid = insertSession(session)
-        for ((m, atts) in messages) {
-            val mid = insertMessage(m.copy(id = 0, sessionId = sid))
+        for ((i, pair) in messages.withIndex()) {
+            val (m, atts) = pair
+            val mid = insertMessage(m.copy(id = 0, sessionId = sid, seq = i))
             if (atts.isNotEmpty()) insertAttachments(atts.map { it.copy(id = 0, messageId = mid) })
         }
         return sid
@@ -269,4 +276,38 @@ interface PendingOpDao {
         updateState(opId, PendingStatus.FAILED, attempts, lastError)
         if (cascade) failLaterOps(sessionId, opId, cascadeError)
     }
+}
+
+@Dao
+interface BackupStateDao {
+    @Query("SELECT * FROM backup_state WHERE sessionId = :sessionId")
+    suspend fun get(sessionId: Long): BackupStateEntity?
+
+    @Upsert
+    suspend fun upsert(e: BackupStateEntity)
+
+    /** Live sessions started at/after [notBefore] with messages beyond writtenSeq and not FAILED, oldest id first. */
+    @Query(
+        "SELECT s.id FROM sessions s LEFT JOIN backup_state b ON b.sessionId = s.id " +
+            "WHERE s.deletedLocally = 0 AND s.startedAt >= :notBefore AND COALESCE(b.status, 'PENDING') <> 'FAILED' " +
+            "AND (SELECT COALESCE(MAX(m.seq), -1) FROM messages m WHERE m.sessionId = s.id) > COALESCE(b.writtenSeq, -1) " +
+            "ORDER BY s.id",
+    )
+    suspend fun dirtySessionIds(notBefore: Long): List<Long>
+
+    @Query("SELECT COUNT(*) FROM backup_state WHERE status = 'FAILED'")
+    fun observeFailedCount(): Flow<Int>
+
+    @Query(
+        "SELECT COUNT(*) FROM sessions s LEFT JOIN backup_state b ON b.sessionId = s.id " +
+            "WHERE s.deletedLocally = 0 AND s.startedAt >= :notBefore AND COALESCE(b.status, 'PENDING') <> 'FAILED' " +
+            "AND (SELECT COALESCE(MAX(m.seq), -1) FROM messages m WHERE m.sessionId = s.id) > COALESCE(b.writtenSeq, -1)",
+    )
+    fun observePendingCount(notBefore: Long): Flow<Int>
+
+    @Query("UPDATE backup_state SET status = 'PENDING', attempts = 0 WHERE status = 'FAILED'")
+    suspend fun retryFailed(): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE syncId = :syncId OR restoredFromSyncId = :syncId)")
+    suspend fun hasSyncId(syncId: String): Boolean
 }

@@ -53,7 +53,7 @@ class ChatScreenContentTest {
 
     private val alice = ch(1, "アリス")
     private val bob = ch(2, "ボブ")
-    private fun msg(id: Long, role: String, text: String) = MessageRow(id, 1, role, text, null, Instant.EPOCH)
+    private fun msg(id: Long, role: String, text: String) = MessageRow(id, 1, role, text, null, Instant.EPOCH, 0)
     private val base = ChatUiState(
         character = alice, characters = listOf(alice, bob), llm = LlmSelection(Provider.ANTHROPIC, "claude-x"), ready = true,
     )

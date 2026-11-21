@@ -60,6 +60,9 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests { isIncludeAndroidResources = true } }
+    // MigrationTestHelper (Robolectric unit tests) reads the exported Room schemas as assets. AGP's unit-test
+    // asset merge ignores the "test" source set, so they ride along in the debug variant only.
+    sourceSets.getByName("debug").assets.srcDir("$projectDir/schemas")
 }
 dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
@@ -96,4 +99,5 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("androidx.work:work-testing:2.9.1")
+    testImplementation("androidx.room:room-testing:2.6.1")
 }
