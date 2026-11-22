@@ -27,7 +27,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import uk.nordtek.characterchat.R
+import uk.nordtek.characterchat.ui.chat.saveToGallery
 import uk.nordtek.characterchat.data.BackgroundSetting
 import uk.nordtek.characterchat.data.LlmSelection
 
@@ -61,6 +63,8 @@ fun ChatScreen(
         val file = pendingCamera?.let(::File)
         pendingCamera = null // handled; later cleanups may now remove it
         if (ok && file != null && file.length() > 0) {
+            // Keep a copy in the gallery too (the temp file is removed later, so copy before that happens).
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { saveToGallery(context.applicationContext, file) }
             // addPhotos copies the picture asynchronously, so the temp file is removed with the next capture / screen start.
             viewModel.addPhotos(listOf(Uri.fromFile(file)))
         } else {

@@ -2,25 +2,30 @@ package uk.nordtek.characterchat.ui.chat
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -29,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uk.nordtek.characterchat.R
 import java.io.File
@@ -78,6 +84,8 @@ fun PhotoImage(
 fun PhotoViewer(file: File, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val closeDesc = stringResource(R.string.chat_photo_close)
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
         Box(
             Modifier.fillMaxSize().background(Color.Black).testTag(ChatTags.PHOTO_VIEWER).clickable(onClick = onDismiss),
         ) {
@@ -87,6 +95,17 @@ fun PhotoViewer(file: File, onDismiss: () -> Unit) {
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                     .semantics { contentDescription = closeDesc },
             ) { Text("✕", color = Color.White) }
+            val saveDesc = stringResource(R.string.chat_photo_save)
+            TextButton(
+                onClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { saveToGallery(context, file) }
+                        Toast.makeText(context, if (ok) R.string.chat_photo_saved else R.string.chat_photo_save_failed, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(8.dp).sizeIn(minHeight = 48.dp)
+                    .semantics { contentDescription = saveDesc },
+            ) { Text(saveDesc, color = Color.White) }
         }
     }
 }
