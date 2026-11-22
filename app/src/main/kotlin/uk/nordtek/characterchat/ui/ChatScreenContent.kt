@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import java.io.File
@@ -131,6 +132,11 @@ internal fun isWideLayout(widthPx: Int, heightPx: Int): Boolean = heightPx > 0 &
 internal fun avatarShift(wide: Boolean): Float = if (wide) -WIDE_THREAD_FRACTION else 2f * PORTRAIT_AVATAR_CENTER - 1f
 
 private const val SCRIM_ALPHA = 0.55f
+/** Smallest weight Compose accepts for the spacer; below this it is dropped. */
+private const val MIN_WEIGHT = 0.001f
+private val BUBBLE_MAX_WIDTH = 320.dp
+/** Reading mode lets the thread span the whole width (over the character), so bubbles may be wider too. */
+private val READING_BUBBLE_MAX_WIDTH = 600.dp
 
 /**
  * Stateless chat UI (layout B): [avatarLayer] fills the screen behind a scrim, the history overlay and the
@@ -203,6 +209,7 @@ fun ChatScreenContent(
                         onBranchEdit = callbacks.onBranchEdit,
                         photoRoot = photoRoot,
                         onOpenPhoto = { viewing = it },
+                        bubbleMaxWidth = if (mode == Mode.READING) READING_BUBBLE_MAX_WIDTH else BUBBLE_MAX_WIDTH,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                     if (mode == Mode.READING) {
@@ -227,8 +234,9 @@ fun ChatScreenContent(
             }
             if (wide) { // history and input share the right pane; the character lives in the left one
                 Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f - WIDE_THREAD_FRACTION))
-                    Column(Modifier.weight(WIDE_THREAD_FRACTION).fillMaxHeight()) {
+                    val spacerWeight = (1f - WIDE_THREAD_FRACTION) * (1f - reading)
+                    if (spacerWeight > MIN_WEIGHT) Spacer(Modifier.weight(spacerWeight))
+                    Column(Modifier.weight(WIDE_THREAD_FRACTION + (1f - WIDE_THREAD_FRACTION) * reading).fillMaxHeight()) {
                         history(Modifier.weight(1f).fillMaxWidth())
                         input()
                     }
@@ -236,8 +244,9 @@ fun ChatScreenContent(
             } else { // the history keeps to the right third (the character is at the left third); the input spans the width
                 Column(Modifier.weight(1f).fillMaxWidth()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        Spacer(Modifier.weight(1f - PORTRAIT_THREAD_FRACTION))
-                        history(Modifier.weight(PORTRAIT_THREAD_FRACTION).fillMaxHeight())
+                        val spacerWeight = (1f - PORTRAIT_THREAD_FRACTION) * (1f - reading)
+                        if (spacerWeight > MIN_WEIGHT) Spacer(Modifier.weight(spacerWeight))
+                        history(Modifier.weight(PORTRAIT_THREAD_FRACTION + (1f - PORTRAIT_THREAD_FRACTION) * reading).fillMaxHeight())
                     }
                     input()
                 }
@@ -453,6 +462,7 @@ private fun HistoryOverlay(
     onBranchEdit: (Long) -> Unit,
     photoRoot: File,
     onOpenPhoto: (File) -> Unit,
+    bubbleMaxWidth: Dp,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(state.messages) { state.messages.asReversed() }
@@ -479,6 +489,7 @@ private fun HistoryOverlay(
                     onCopy = onCopy,
                     onReport = onReport,
                     opacity = opacity,
+                    maxWidth = bubbleMaxWidth,
                 )
             }
         }
@@ -487,6 +498,7 @@ private fun HistoryOverlay(
                 m.role, m.text, m.id, live = false, onCopy = onCopy, onReport = onReport,
                 photos = m.attachments.map { File(photoRoot, it.path) }, onOpenPhoto = onOpenPhoto,
                 onBranchEdit = onBranchEdit, branchEnabled = !state.busy, opacity = opacity,
+                maxWidth = bubbleMaxWidth,
             )
         }
     }
@@ -508,6 +520,7 @@ private fun Bubble(
     branchEnabled: Boolean = false,
     /** 1 - the history transparency setting. */
     opacity: Float = 0.9f,
+    maxWidth: Dp = BUBBLE_MAX_WIDTH,
 ) {
     val side = bubbleAlignment(role)
     val isUser = side == BubbleSide.END
@@ -520,7 +533,7 @@ private fun Bubble(
                 color = if (isUser) scheme.primary.copy(alpha = opacity) else scheme.surface.copy(alpha = opacity),
                 contentColor = if (isUser) scheme.onPrimary else scheme.onSurface,
                 modifier = Modifier
-                    .widthIn(max = 320.dp)
+                    .widthIn(max = maxWidth)
                     .then(
                         if (messageId != null) {
                             Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true })
