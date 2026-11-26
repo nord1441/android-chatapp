@@ -169,7 +169,6 @@ fun ChatScreenContent(
     val currentNewestKey by rememberUpdatedState(newestKey)
     LaunchedEffect(listState) {
         val enterPx = with(density) { 24.dp.roundToPx() }
-        val exitPx = with(density) { 8.dp.roundToPx() }
         var lastKey = currentNewestKey
         snapshotFlow {
             listOf(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, if (listState.isScrollInProgress) 1 else 0, currentNewestKey.hashCode())
@@ -182,7 +181,7 @@ fun ChatScreenContent(
                     return@collect
                 }
             }
-            mode = HistoryMode.nextMode(mode, index, offset, dragging == 1, enterPx, exitPx)
+            mode = HistoryMode.nextMode(mode, index, offset, dragging == 1, enterPx)
         }
     }
     val reading by animateFloatAsState(if (mode == Mode.READING) 1f else 0f, label = "reading")
@@ -214,7 +213,7 @@ fun ChatScreenContent(
                     )
                     if (mode == Mode.READING) {
                         TextButton(
-                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                            onClick = { mode = Mode.NORMAL; scope.launch { listState.animateScrollToItem(0) } },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp).sizeIn(minHeight = 48.dp),
                         ) { Text(stringResource(R.string.chat_back_to_latest), color = Color.White) }
                     }
@@ -228,6 +227,7 @@ fun ChatScreenContent(
                     photoRoot = photoRoot,
                     onSend = {
                         callbacks.onSend()
+                        mode = Mode.NORMAL
                         scope.launch { listState.scrollToItem(0) }
                     },
                 )

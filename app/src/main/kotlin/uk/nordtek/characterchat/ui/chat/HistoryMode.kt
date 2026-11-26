@@ -12,8 +12,8 @@ object HistoryMode {
     /**
      * - Enter READING when an older item is first visible, or (during a user scroll only) when the newest item is
      *   scrolled off by more than [enterThresholdPx].
-     * - Leave READING only when the newest item is first visible and its offset is back within [exitThresholdPx].
-     * - In between (the hysteresis band) the current mode is kept, so there is no flicker around the threshold.
+     * - READING is sticky: scrolling back to the bottom does NOT leave it, so the end of the history can be read
+     *   while focused. The caller leaves READING explicitly ("back to latest" button, or sending a message).
      */
     fun nextMode(
         current: Mode,
@@ -21,14 +21,12 @@ object HistoryMode {
         scrollOffsetPx: Int,
         isScrollInProgress: Boolean,
         enterThresholdPx: Int = 24,
-        exitThresholdPx: Int = 6,
     ): Mode = when (current) {
         Mode.NORMAL -> when {
             firstVisibleIndexFromBottom > 0 -> Mode.READING
             isScrollInProgress && scrollOffsetPx > enterThresholdPx -> Mode.READING
             else -> Mode.NORMAL
         }
-        Mode.READING ->
-            if (firstVisibleIndexFromBottom == 0 && scrollOffsetPx <= exitThresholdPx) Mode.NORMAL else Mode.READING
+        Mode.READING -> Mode.READING
     }
 }

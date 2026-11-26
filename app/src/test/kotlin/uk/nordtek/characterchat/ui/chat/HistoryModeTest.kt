@@ -7,7 +7,7 @@ import uk.nordtek.characterchat.ui.chat.HistoryMode.Mode.READING
 
 class HistoryModeTest {
     private fun next(cur: HistoryMode.Mode, idx: Int, off: Int, drag: Boolean) =
-        HistoryMode.nextMode(cur, idx, off, drag, enterThresholdPx = 24, exitThresholdPx = 6)
+        HistoryMode.nextMode(cur, idx, off, drag, enterThresholdPx = 24)
 
     @Test fun atBottomStaysNormal() {
         assertEquals(NORMAL, next(NORMAL, 0, 0, false))
@@ -32,25 +32,22 @@ class HistoryModeTest {
         assertEquals(NORMAL, next(NORMAL, 0, 200, false))
     }
 
-    @Test fun hysteresisKeepsReadingNearBottom() {
+    @Test fun readingIsStickyEvenAtTheBottom() {
+        // Scrolling all the way down must not leave READING; only the explicit "back to latest" does.
         assertEquals(READING, next(READING, 0, 20, true))
-        assertEquals(READING, next(READING, 0, 7, true))
-        assertEquals(READING, next(READING, 0, 7, false))
-    }
-
-    @Test fun leavesWhenBackAtNewest() {
-        assertEquals(NORMAL, next(READING, 0, 6, true))
-        assertEquals(NORMAL, next(READING, 0, 0, false))
+        assertEquals(READING, next(READING, 0, 6, true))
+        assertEquals(READING, next(READING, 0, 0, false))
+        assertEquals(READING, next(READING, 0, 0, true))
     }
 
     @Test fun staysReadingWhileOlderItemsVisible() {
         assertEquals(READING, next(READING, 2, 0, false))
     }
 
-    @Test fun noFlickerAroundThreshold() {
+    @Test fun neverLeavesOnceEntered() {
         var m = NORMAL
         val seq = listOf(0, 10, 25, 20, 12, 8, 25, 7, 3, 0)
         val out = seq.map { m = next(m, 0, it, true); m }
-        assertEquals(listOf(NORMAL, NORMAL, READING, READING, READING, READING, READING, READING, NORMAL, NORMAL), out)
+        assertEquals(listOf(NORMAL, NORMAL, READING, READING, READING, READING, READING, READING, READING, READING), out)
     }
 }
