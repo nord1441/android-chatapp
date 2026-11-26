@@ -50,7 +50,7 @@ class LlmSettingsContentTest {
     @Test fun maskedKeyIsShownAndUnsetProvidersSayUnset() {
         show(LlmSettingsState(cards(LlmCardState(Provider.OPENAI, maskedKey = "••••1234"))))
         rule.onNodeWithText("APIキー: ••••1234").assertExists()
-        rule.onAllNodesWithText("APIキー: 未設定").assertCountEquals(3)
+        rule.onAllNodesWithText("APIキー: 未設定").assertCountEquals(Provider.values().size - 1)
         rule.onNodeWithText("キーを変更").assertExists()
     }
 

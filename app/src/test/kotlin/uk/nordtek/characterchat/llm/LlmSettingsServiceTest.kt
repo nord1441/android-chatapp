@@ -75,7 +75,7 @@ class LlmSettingsServiceTest {
     @Test fun keyStatusesAreMaskedOnly() = runBlocking {
         service.saveKey(Provider.ANTHROPIC, "sk-ant-api03-abcdWXYZ")
         val st = service.keyStatuses()
-        assertEquals(mapOf(Provider.OPENAI to null, Provider.SAKANA to null, Provider.ANTHROPIC to "••••WXYZ", Provider.GEMINI to null), st)
+        assertEquals(mapOf(Provider.OPENAI to null, Provider.SAKANA to null, Provider.ANTHROPIC to "••••WXYZ", Provider.GEMINI to null, Provider.FASTMETAL to null), st)
     }
 
     @Test fun fetchModelsResults() = runBlocking {

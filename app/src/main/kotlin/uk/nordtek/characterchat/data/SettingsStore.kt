@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.map
 import java.io.IOException
 import uk.nordtek.characterchat.background.BackgroundType
 
-enum class Provider { OPENAI, SAKANA, ANTHROPIC, GEMINI }
+enum class Provider { OPENAI, SAKANA, ANTHROPIC, GEMINI, FASTMETAL }
 
 data class LlmSelection(val provider: Provider, val model: String)
 

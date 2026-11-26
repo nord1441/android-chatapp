@@ -27,6 +27,18 @@ class ProviderRegistryTest {
         assertEquals(LlmCapabilities(true, true, true), c.capabilities)
     }
 
+    @Test fun fastmetal() {
+        secrets.put("llm.key.FASTMETAL", "k")
+        val c = registry.client(LlmSelection(Provider.FASTMETAL, "any-model")) as OpenAiCompatClient
+        assertEquals("https://api.fastmetal.ai", c.base)
+        assertEquals(FASTMETAL_CAPABILITIES, c.capabilities)
+    }
+
+    @Test fun fastmetalCapabilitiesAreOptimisticUntilDeviceCheck() {
+        // Not yet verified on a device. After the manual check, update this test and the design doc together.
+        assertEquals(LlmCapabilities(streaming = true, tools = true, images = true), FASTMETAL_CAPABILITIES)
+    }
+
     @Test fun sakana() {
         secrets.put("llm.key.SAKANA", "k")
         val c = registry.client(LlmSelection(Provider.SAKANA, "fugu")) as OpenAiCompatClient

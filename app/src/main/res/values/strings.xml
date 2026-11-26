@@ -349,7 +349,7 @@
     <string name="settings_item_guide">はじめに（ガイド）</string>
     <string name="onboarding_title">はじめに</string>
     <string name="onboarding_notice_title">データの扱いについて</string>
-    <string name="onboarding_notice">会話の内容は、選んだAIサービス（OpenAI / Sakana / Anthropic / Google）のサーバーに送信されます。Notionを使う場合は、要約がNotionに保存されます。APIキーはこの端末内で暗号化して保存され、開発者には送られません。モデルやモーションなどのデータはアプリに含まれていません。ご自身が利用できるものを取り込んでください。</string>
+    <string name="onboarding_notice">会話の内容は、選んだAIサービス（OpenAI / Sakana / Anthropic / Google / FastMetal）のサーバーに送信されます。Notionを使う場合は、要約がNotionに保存されます。APIキーはこの端末内で暗号化して保存され、開発者には送られません。モデルやモーションなどのデータはアプリに含まれていません。ご自身が利用できるものを取り込んでください。</string>
     <string name="onboarding_consent_button">同意して始める</string>
     <string name="onboarding_consent_done">同意済みです</string>
     <string name="onboarding_steps_title">準備のチェックリスト</string>

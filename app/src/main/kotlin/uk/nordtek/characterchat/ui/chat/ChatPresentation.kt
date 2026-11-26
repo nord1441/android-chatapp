@@ -17,6 +17,7 @@ fun providerLabel(p: Provider): String = when (p) {
     Provider.SAKANA -> "Sakana"
     Provider.ANTHROPIC -> "Anthropic"
     Provider.GEMINI -> "Gemini"
+    Provider.FASTMETAL -> "FastMetal"
 }
 
 fun llmChoiceLabel(s: LlmSelection): String = "${providerLabel(s.provider)}: ${s.model}"
