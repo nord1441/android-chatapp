@@ -2,6 +2,7 @@ package uk.nordtek.characterchat.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -126,6 +127,21 @@ class SettingsStoreTest {
 
     @Test fun onboardingFlagsDefaultToFalseAndNull() = runBlocking {
         assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
+    }
+
+    @Test fun voiceChoiceDefaultsToDeviceDefaultAndPersists() = runBlocking {
+        assertEquals(VoiceChoice(), store.voiceChoice.first())
+        store.setVoiceChoice(VoiceChoice("com.example.tts", "ja-voice-1"))
+        assertEquals(VoiceChoice("com.example.tts", "ja-voice-1"), store.voiceChoice.first())
+        store.setVoiceChoice(VoiceChoice("com.example.other"))
+        assertEquals(VoiceChoice("com.example.other", null), store.voiceChoice.first())
+        store.setVoiceChoice(VoiceChoice())
+        assertEquals(VoiceChoice(), store.voiceChoice.first())
+    }
+
+    @Test fun wronglyTypedVoiceChoiceReadsAsDefault() = runBlocking {
+        ds.edit { it[intPreferencesKey("voice.engine")] = 1; it[intPreferencesKey("voice.name")] = 2 }
+        assertEquals(VoiceChoice(), store.voiceChoice.first())
     }
 
     @Test fun voiceModeDefaultsToFalseAndPersists() = runBlocking {

@@ -39,6 +39,9 @@ object VoiceRange {
     fun clamp(v: Float): Float = if (v.isNaN()) 1f else v.coerceIn(MIN, MAX)
 }
 
+/** The speech engine (package name) and voice name used to read replies; null = the device default. */
+data class VoiceChoice(val engine: String? = null, val voice: String? = null)
+
 /** A delayed reply the app is still waiting out: the answer to [sessionId]'s newest user messages is due at [deadlineEpochMs]. */
 data class PendingReply(val sessionId: Long, val deadlineEpochMs: Long)
 
@@ -161,6 +164,20 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
     suspend fun setVoicePitch(v: Float) { ds.edit { it[VOICE_PITCH] = VoiceRange.clamp(v) } }
     suspend fun setVoiceRate(v: Float) { ds.edit { it[VOICE_RATE] = VoiceRange.clamp(v) } }
 
+    val voiceChoice: Flow<VoiceChoice> = data.map { p ->
+        VoiceChoice(
+            engine = try { p[VOICE_ENGINE] } catch (_: ClassCastException) { null },
+            voice = try { p[VOICE_NAME] } catch (_: ClassCastException) { null },
+        )
+    }
+
+    suspend fun setVoiceChoice(choice: VoiceChoice) {
+        ds.edit { p ->
+            if (choice.engine == null) p.remove(VOICE_ENGINE) else p[VOICE_ENGINE] = choice.engine
+            if (choice.voice == null) p.remove(VOICE_NAME) else p[VOICE_NAME] = choice.voice
+        }
+    }
+
     val historyTransparency: Flow<Float> = data.map { p ->
         try { HistoryTransparency.clamp(p[HISTORY_TRANSPARENCY] ?: HistoryTransparency.DEFAULT) } catch (_: ClassCastException) { HistoryTransparency.DEFAULT }
     }
@@ -211,6 +228,8 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val PENDING = stringPreferencesKey("reply.pending")
         val VOICE_PITCH = floatPreferencesKey("voice.pitch")
         val VOICE_RATE = floatPreferencesKey("voice.rate")
+        val VOICE_ENGINE = stringPreferencesKey("voice.engine")
+        val VOICE_NAME = stringPreferencesKey("voice.name")
         val VOICE_MODE = booleanPreferencesKey("voice.enabled")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding.done")
         val CONSENT_AT = longPreferencesKey("consent.acceptedAt")
