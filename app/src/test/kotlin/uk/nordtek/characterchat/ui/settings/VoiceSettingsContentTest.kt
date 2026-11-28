@@ -12,6 +12,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.GraphicsMode
+import uk.nordtek.characterchat.data.VoiceChoice
+import uk.nordtek.characterchat.voice.TtsEngine
 
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -37,6 +39,32 @@ class VoiceSettingsContentTest {
         rule.setContent { VoiceSettingsContent(1f, 1f, onPitch = {}, onRate = {}, onPreview = { previews++ }, onBack = {}) }
         rule.onNodeWithText("試し聞き").performClick()
         assertEquals(1, previews)
+    }
+
+    @Test fun pickingAnEngineReportsItsPackage() {
+        val got = mutableListOf<String?>()
+        rule.setContent { VoiceSettingsContent(1f, 1f, {}, {}, {}, {}, engines = listOf(TtsEngine("x.tts", "X エンジン")), onEngine = { got += it }) }
+        rule.onNodeWithText("エンジン: 端末の既定").performClick()
+        rule.onNodeWithText("X エンジン").performClick()
+        assertEquals(listOf<String?>("x.tts"), got)
+    }
+
+    @Test fun pickingAVoiceShowsRawNamesAndCanReturnToDefault() {
+        val got = mutableListOf<String?>()
+        rule.setContent { VoiceSettingsContent(1f, 1f, {}, {}, {}, {}, voices = listOf("ja-a", "ja-b"), voice = "ja-a", onVoice = { got += it }) }
+        rule.onNodeWithText("声: ja-a").performClick()
+        rule.onNodeWithText("ja-b").performClick()
+        rule.onNodeWithText("声: ja-a").performClick()
+        rule.onNodeWithText("端末の既定").performClick()
+        assertEquals(listOf("ja-b", null), got)
+    }
+
+    @Test fun unavailableChoicesAreShownAsDefault() {
+        val saved = VoiceChoice("x.tts", "v")
+        assertEquals(saved, shownChoice(saved, setOf("x.tts"), listOf("v")))
+        assertEquals(VoiceChoice("x.tts"), shownChoice(saved, setOf("x.tts"), listOf("w")))
+        assertEquals(VoiceChoice(), shownChoice(saved, emptySet(), listOf("v")))
+        assertEquals(VoiceChoice(null, "v"), shownChoice(VoiceChoice(null, "v"), emptySet(), listOf("v")))
     }
 
     @Test fun backArrowLeaves() {

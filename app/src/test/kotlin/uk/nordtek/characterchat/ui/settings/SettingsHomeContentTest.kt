@@ -24,7 +24,7 @@ class SettingsHomeContentTest {
             "LLM（APIキー・モデル）" to SettingsRoute.Llm, "Notion（長期記憶）" to SettingsRoute.Notion,
             "会話のバックアップ（Notion）" to SettingsRoute.Backup,
             "MCPサーバー" to SettingsRoute.Mcp, "キャラクター" to SettingsRoute.Characters,
-            "声（高さ・速さ）" to SettingsRoute.Voice, "背景" to SettingsRoute.Background, "ライセンス" to SettingsRoute.Licenses,
+            "声" to SettingsRoute.Voice, "背景" to SettingsRoute.Background, "ライセンス" to SettingsRoute.Licenses,
         )
         expected.forEach { (label, _) -> rule.onNodeWithText(label).performScrollTo().performClick() }
         assertEquals(expected.map { it.second }, opened)
