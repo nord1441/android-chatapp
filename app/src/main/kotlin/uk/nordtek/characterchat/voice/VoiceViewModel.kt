@@ -42,7 +42,9 @@ class ChatVoicePort(
 class AndroidVoicePartsFactory(private val context: Context, private val settings: SettingsStore) {
     suspend fun create(): VoiceParts? {
         if (!AndroidSpeechInput.isAvailable(context)) return null
-        val output = AndroidSpeechOutput(context, settings.voicePitch.first(), settings.voiceRate.first())
+        val output = AndroidSpeechOutput(
+            context, settings.voicePitch.first(), settings.voiceRate.first(), settings.voiceChoice.first(),
+        )
         val ready = try {
             withTimeoutOrNull(READY_TIMEOUT_MS) { output.awaitReady() } == true
         } catch (e: CancellationException) {

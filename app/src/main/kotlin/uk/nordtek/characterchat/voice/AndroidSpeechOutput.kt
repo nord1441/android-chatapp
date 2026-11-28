@@ -6,8 +6,10 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
+import uk.nordtek.characterchat.data.VoiceChoice
 
 private const val SENTENCE_ENDS = "。！？!?\n"
 
@@ -25,27 +27,72 @@ internal fun splitForSpeech(text: String, maxLen: Int): List<String> {
     return out
 }
 
-/** Android TextToSpeech in Japanese. Build, then [awaitReady]; call [shutdown] when done. Main thread. */
-class AndroidSpeechOutput(context: Context, private val pitch: Float = 1f, private val rate: Float = 1f) : SpeechOutput {
+/**
+ * Android TextToSpeech in Japanese with the chosen engine and voice, falling back to the device default when they
+ * cannot be used. Build, then [awaitReady]; call [shutdown] when done. Main thread.
+ */
+class AndroidSpeechOutput(
+    context: Context,
+    private val pitch: Float = 1f,
+    private val rate: Float = 1f,
+    choice: VoiceChoice = VoiceChoice(),
+    installed: Set<String> = installedTtsEngines(context).map { it.packageName }.toSet(),
+) : SpeechOutput {
+    private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val ready = CompletableDeferred<Boolean>()
+    private val attempts = connectionAttempts(choice, installed)
     private var tts: TextToSpeech? = null
+    private var closed = false
     private var batch = 0
     private var pendingDone: ((Boolean) -> Unit)? = null
 
+    /** The engine asked for by the connection in use (null = the device default). Valid once [awaitReady] is true. */
+    var connectedEngine: String? = null
+        private set
+
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            val engine = tts
-            val ok = status == TextToSpeech.SUCCESS && engine != null &&
-                engine.setLanguage(Locale.JAPANESE).let { it != TextToSpeech.LANG_MISSING_DATA && it != TextToSpeech.LANG_NOT_SUPPORTED }
-            if (ok) {
-                engine!!.setOnUtteranceProgressListener(listener)
-                engine.setPitch(pitch)
-                engine.setSpeechRate(rate)
-            }
-            ready.complete(ok)
-        }
+        connect(0)
     }
+
+    private fun connect(index: Int) {
+        val attempt = attempts.getOrNull(index)
+        if (attempt == null) { ready.complete(false); return }
+        // Posted: the engine may report inside the constructor, before [tts] is assigned.
+        tts = TextToSpeech(app, { status -> main.post { onInit(index, attempt, status) } }, attempt.engine)
+    }
+
+    private fun onInit(index: Int, attempt: VoiceChoice, status: Int) {
+        if (closed) return
+        val engine = tts ?: return
+        if (status != TextToSpeech.SUCCESS || !engine.speaksJapanese()) {
+            engine.shutdown()
+            tts = null
+            connect(index + 1)
+            return
+        }
+        attempt.voice?.let { engine.useVoice(it) }
+        engine.setOnUtteranceProgressListener(listener)
+        engine.setPitch(pitch)
+        engine.setSpeechRate(rate)
+        connectedEngine = attempt.engine
+        ready.complete(true)
+    }
+
+    private fun TextToSpeech.speaksJapanese(): Boolean =
+        setLanguage(Locale.JAPANESE).let { it != TextToSpeech.LANG_MISSING_DATA && it != TextToSpeech.LANG_NOT_SUPPORTED }
+
+    /** Keeps the engine's own Japanese voice when [name] is not usable. */
+    private fun TextToSpeech.useVoice(name: String) {
+        val wanted = usableJapaneseVoices(voicesOrNull()).firstOrNull { it.name == name } ?: return
+        if (setVoice(wanted) != TextToSpeech.SUCCESS) setLanguage(Locale.JAPANESE)
+    }
+
+    /** Some engines throw instead of listing their voices. */
+    private fun TextToSpeech.voicesOrNull(): Set<Voice>? = try { voices } catch (_: RuntimeException) { null }
+
+    /** Names of the connected engine's usable Japanese voices. */
+    fun voiceNames(): List<String> = usableJapaneseVoices(tts?.voicesOrNull()).map { it.name }
 
     /** True when the engine started and has a Japanese voice. */
     suspend fun awaitReady(): Boolean = ready.await()
@@ -70,6 +117,8 @@ class AndroidSpeechOutput(context: Context, private val pitch: Float = 1f, priva
     }
 
     fun shutdown() {
+        closed = true
+        ready.complete(false)
         pendingDone = null
         tts?.shutdown()
         tts = null
