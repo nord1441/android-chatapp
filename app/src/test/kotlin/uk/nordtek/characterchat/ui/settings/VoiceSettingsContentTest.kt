@@ -67,6 +67,13 @@ class VoiceSettingsContentTest {
         assertEquals(VoiceChoice(null, "v"), shownChoice(VoiceChoice(null, "v"), emptySet(), listOf("v")))
     }
 
+    @Test fun pickingTheDefaultReplacesAnUnusableSavedEngine() {
+        assertEquals(VoiceChoice(), engineChange(VoiceChoice("x.tts", "v"), null))
+        assertEquals(VoiceChoice("y.tts"), engineChange(VoiceChoice("x.tts", "v"), "y.tts"))
+        assertEquals(null, engineChange(VoiceChoice("x.tts", "v"), "x.tts"))
+        assertEquals(null, engineChange(VoiceChoice(null, "v"), null))
+    }
+
     @Test fun backArrowLeaves() {
         var back = 0
         rule.setContent { VoiceSettingsContent(1f, 1f, onPitch = {}, onRate = {}, onPreview = {}, onBack = { back++ }) }

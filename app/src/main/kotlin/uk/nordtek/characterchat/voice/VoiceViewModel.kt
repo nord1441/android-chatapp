@@ -61,7 +61,7 @@ class AndroidVoicePartsFactory(private val context: Context, private val setting
     }
 
     private companion object {
-        const val READY_TIMEOUT_MS = 5_000L
+        const val READY_TIMEOUT_MS = 9_000L // room for a silent saved engine, then the default
     }
 }
 

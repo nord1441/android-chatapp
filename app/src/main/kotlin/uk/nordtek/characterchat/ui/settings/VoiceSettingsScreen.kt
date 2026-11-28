@@ -25,6 +25,10 @@ internal fun shownChoice(saved: VoiceChoice, engines: Set<String>, voices: List<
     return VoiceChoice(engine, saved.voice?.takeIf { engine == saved.engine && it in voices })
 }
 
+/** What to save when [picked] is chosen as the engine; null = it is the saved one, so keep its voice. */
+internal fun engineChange(saved: VoiceChoice, picked: String?): VoiceChoice? =
+    if (picked == saved.engine) null else VoiceChoice(picked)
+
 /** Wires the pickers and sliders to the settings store; the preview speaks a sample with the values on screen. */
 @Composable
 fun VoiceSettingsScreen(container: AppContainer, onBack: () -> Unit, modifier: Modifier = Modifier) {
@@ -81,8 +85,8 @@ fun VoiceSettingsScreen(container: AppContainer, onBack: () -> Unit, modifier: M
         engine = shown.engine,
         voices = voices,
         voice = shown.voice,
-        // Picking the engine already shown keeps its voice.
-        onEngine = { if (it != shown.engine) save(VoiceChoice(it)) },
+        // Compared with the saved engine, so picking the default also replaces an unusable one.
+        onEngine = { picked -> engineChange(choice ?: VoiceChoice(), picked)?.let { save(it) } },
         onVoice = { save(VoiceChoice(shown.engine, it)) },
     )
 }

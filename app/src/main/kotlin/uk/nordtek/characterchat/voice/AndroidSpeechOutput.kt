@@ -11,6 +11,9 @@ import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
 import uk.nordtek.characterchat.data.VoiceChoice
 
+/** How long an engine with another one left to try may take to start. */
+private const val CONNECT_TIMEOUT_MS = 4_000L
+
 private const val SENTENCE_ENDS = "。！？!?\n"
 
 /** Splits [text] into pieces of at most [maxLen] chars, preferring to cut after a sentence end. Blank text -> no pieces. */
@@ -44,6 +47,7 @@ class AndroidSpeechOutput(
     private val attempts = connectionAttempts(choice, installed)
     private var tts: TextToSpeech? = null
     private var closed = false
+    private var current = 0
     private var batch = 0
     private var pendingDone: ((Boolean) -> Unit)? = null
 
@@ -56,19 +60,30 @@ class AndroidSpeechOutput(
     }
 
     private fun connect(index: Int) {
+        current = index
         val attempt = attempts.getOrNull(index)
         if (attempt == null) { ready.complete(false); return }
         // Posted: the engine may report inside the constructor, before [tts] is assigned.
         tts = TextToSpeech(app, { status -> main.post { onInit(index, attempt, status) } }, attempt.engine)
+        if (index < attempts.lastIndex) {
+            main.postDelayed({ if (isAwaiting(index)) giveUp(index) }, CONNECT_TIMEOUT_MS)
+        }
+    }
+
+    /** False once the answer of attempt [index] no longer matters (answered, replaced or shut down). */
+    private fun isAwaiting(index: Int): Boolean = !closed && !ready.isCompleted && index == current
+
+    private fun giveUp(index: Int) {
+        tts?.shutdown()
+        tts = null
+        connect(index + 1)
     }
 
     private fun onInit(index: Int, attempt: VoiceChoice, status: Int) {
-        if (closed) return
+        if (!isAwaiting(index)) return
         val engine = tts ?: return
         if (status != TextToSpeech.SUCCESS || !engine.speaksJapanese()) {
-            engine.shutdown()
-            tts = null
-            connect(index + 1)
+            giveUp(index)
             return
         }
         attempt.voice?.let { engine.useVoice(it) }
