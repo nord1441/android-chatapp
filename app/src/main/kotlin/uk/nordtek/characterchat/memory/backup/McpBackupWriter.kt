@@ -246,7 +246,7 @@ class McpBackupWriter(
         } else output
 
     /**
-     * The first `<view url="{{view://…}}">` element of the database's views section. Only the LAST `<views>` block is
+     * The first `<view url="view://…">` element (also with `{{ }}` around the url) of the database's views section. Only the LAST `<views>` block is
      * read: the description (user text, earlier in the output) may contain anything, including a forged section (M3).
      */
     private fun viewIdOf(output: String): String? {
@@ -284,7 +284,8 @@ class McpBackupWriter(
             PROP_SESSION to "RICH_TEXT", PROP_COUNT to "NUMBER", PROP_UPDATED to "DATE",
         )
         private val ISO_OFFSET = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx")
-        private val VIEW = Regex("(?m)^<view url=\"\\{\\{view://([0-9a-fA-F-]{32,36})\\}\\}\">$")
+        /** `<view url="view://ID">`; older Notion output wrote it as `<view url="{{view://ID}}">`, so the braces are optional. */
+        private val VIEW = Regex("(?m)^<view url=\"(?:\\{\\{)?view://([0-9a-fA-F-]{32,36})(?:\\}\\})?\">$")
         private val ADD = COLUMNS.joinToString("|") { (n, t) -> "ADD COLUMN \"$n\" $t" }
         private val SAFE_STATEMENT = Regex("^($ADD)(; ($ADD))*$")
 

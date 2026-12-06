@@ -235,6 +235,23 @@ class McpBackupWriterTest {
         assertEquals("https://app.notion.com/p/$db?v=41f7c1f8f3548021802c000c3f94d624", q.str("view_url"))
     }
 
+    @Test fun listSessions_acceptsTheViewWrittenWithoutBraces() = runTest {
+        // Notion's fetch now writes <view url="view://ID"> (no {{ }}); the old form keeps working (see the fixture)
+        val env = kotlinx.serialization.json.Json.parseToJsonElement(res("fetch-database.json")).jsonObject
+        val text = env.str("text")
+        assertTrue(text.contains("{{view://41f7c1f8"))
+        val plain = kotlinx.serialization.json.JsonObject(
+            env + ("text" to kotlinx.serialization.json.JsonPrimitive(text.replace("{{view://", "view://").replace("}}\"", "\""))),
+        ).toString()
+        val base = world.override
+        world.override = { bare, args ->
+            if (bare == "notion-fetch" && NotionIds.normalize(args["id"]!!.jsonPrimitive.content) == db) ToolResult(plain, false) else base(bare, args)
+        }
+        writer().listSessions(db, null)
+        val q = world.host.named("notion-query-data-sources").single().args["data"]!!.jsonObject
+        assertEquals("https://app.notion.com/p/$db?v=41f7c1f8f3548021802c000c3f94d624", q.str("view_url"))
+    }
+
     @Test fun listSessions_readsTheTitleFromTheDatabasesRealTitleColumn() = runTest {
         world.schemaOutput = fullSchema.replace("\"名前\"", "\"Name\"")
         val base = world.override

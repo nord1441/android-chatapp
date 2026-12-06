@@ -83,6 +83,7 @@ class BackupCatchUp(
                 if (cursor == null) { complete = true; break }
             }
         } catch (e: NotionWriteException) {
+            diag("listing failed: ${e.kind} ${e.message} cause=${e.cause?.let { it::class.simpleName }}")
             _status.value = _status.value.copy(failed = true)
             val transient = e.kind == NotionWriteException.Kind.TRANSIENT
             // transient: write nothing to pages we could not check, try again later. Permanent (the listing cannot be
@@ -110,6 +111,10 @@ class BackupCatchUp(
         val importable = importNew(db, dbKey, rows, owners.map { it.pageId }.toSet(), budget)
         _status.value = PullStatus(clock.instant(), importable, failed = false)
         return CatchUpOutcome(confirmed, transient)
+    }
+
+    private fun diag(message: String) {
+        try { android.util.Log.w("BackupCatchUp", message) } catch (_: Throwable) { } // no-op in JVM unit tests
     }
 
     private enum class Pulled { CONFIRMED, SKIPPED, TRANSIENT }
