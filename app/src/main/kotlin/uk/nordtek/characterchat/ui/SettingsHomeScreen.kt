@@ -50,6 +50,8 @@ fun SettingsHomeScreen(
         SettingsRoute.Home -> {
             val voiceMode by container.settings.voiceModeEnabled.collectAsStateWithLifecycle(initialValue = false)
             val delayedReply by container.settings.delayedReplyEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val proactive by container.settings.proactiveEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val proactiveIdle by container.settings.proactiveIdleMinutes.collectAsStateWithLifecycle(initialValue = uk.nordtek.characterchat.data.ProactiveIdle.DEFAULT)
             val transparency by container.settings.historyTransparency.collectAsStateWithLifecycle(initialValue = uk.nordtek.characterchat.data.HistoryTransparency.DEFAULT)
             SettingsHomeContent(
                 onOpen = { route = it }, onBack = onBack, onOpenGuide = onOpenGuide, modifier = modifier,
@@ -57,6 +59,10 @@ fun SettingsHomeScreen(
                 onVoiceModeChange = { container.appScope.launch { container.settings.setVoiceModeEnabled(it) } },
                 delayedReplyEnabled = delayedReply,
                 onDelayedReplyChange = { container.appScope.launch { container.settings.setDelayedReplyEnabled(it) } },
+                proactiveEnabled = proactive,
+                onProactiveChange = { container.appScope.launch { container.settings.setProactiveEnabled(it) } },
+                proactiveIdleMinutes = proactiveIdle,
+                onProactiveIdleChange = { container.appScope.launch { container.settings.setProactiveIdleMinutes(it) } },
                 historyTransparency = transparency,
                 onHistoryTransparencyChange = { container.appScope.launch { container.settings.setHistoryTransparency(it) } },
             )

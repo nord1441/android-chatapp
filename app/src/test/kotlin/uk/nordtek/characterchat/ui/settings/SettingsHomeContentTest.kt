@@ -43,4 +43,18 @@ class SettingsHomeContentTest {
         rule.onNodeWithContentDescription("戻る").performClick()
         assertEquals(1, back)
     }
+
+    @Test fun proactiveSwitchReportsTheNewValue_andHidesTheIdleTimeWhileOff() {
+        val changes = mutableListOf<Boolean>()
+        rule.setContent { SettingsHomeContent(onOpen = {}, onBack = {}, proactiveEnabled = false, onProactiveChange = { changes += it }) }
+        rule.onNodeWithText("無操作の時間", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("しばらく会話がないとき、キャラクターから話しかける").performScrollTo().performClick()
+        assertEquals(listOf(true), changes)
+    }
+
+    @Test fun proactiveShowsTheIdleTimeAndNoteWhileOn() {
+        rule.setContent { SettingsHomeContent(onOpen = {}, onBack = {}, proactiveEnabled = true, proactiveIdleMinutes = 90) }
+        rule.onNodeWithText("無操作の時間: 1時間30分").performScrollTo().assertExists()
+        rule.onNodeWithText("会話の履歴をLLMに送って話題を作ります。22時から8時は送りません。").performScrollTo().assertExists()
+    }
 }
