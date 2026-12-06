@@ -55,7 +55,14 @@ import java.io.File
 import uk.nordtek.characterchat.chat.AttachmentFiles
 import uk.nordtek.characterchat.chat.ChatRepository
 import uk.nordtek.characterchat.chat.DirAttachmentFiles
+import uk.nordtek.characterchat.chat.ChatEngine
 import uk.nordtek.characterchat.chat.PhotoImporter
+import uk.nordtek.characterchat.chat.ProactiveHolder
+import uk.nordtek.characterchat.chat.ProactiveScheduler
+import uk.nordtek.characterchat.chat.ProactiveTalker
+import uk.nordtek.characterchat.chat.ReplyNotifier
+import uk.nordtek.characterchat.chat.WorkManagerProactiveScheduler
+import uk.nordtek.characterchat.ui.ChatTurnSource
 import uk.nordtek.characterchat.data.AppDatabase
 import uk.nordtek.characterchat.data.KeystoreSecretStore
 import uk.nordtek.characterchat.data.LlmSelection
@@ -158,6 +165,7 @@ class AppContainer(
     flushSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerFlushScheduler(it) },
     backupSchedulerFactory: (Context) -> FlushScheduler = { WorkManagerBackupScheduler(it) },
     pullSchedulerFactory: (Context) -> PullScheduler = { WorkManagerPullScheduler(it) },
+    proactiveSchedulerFactory: (Context) -> ProactiveScheduler = { WorkManagerProactiveScheduler(it) },
     /** True while the app is in the foreground (tests inject their own); default: the process lifecycle. */
     foregroundFlow: Flow<Boolean>? = null,
     mcpClientFactory: ((McpServer) -> McpClient)? = null,
@@ -209,6 +217,7 @@ class AppContainer(
     val flushScheduler: FlushScheduler by lazy { flushSchedulerFactory(appContext) }
     private val backupScheduler: FlushScheduler by lazy { backupSchedulerFactory(appContext) }
     private val pullScheduler: PullScheduler by lazy { pullSchedulerFactory(appContext) }
+    private val proactiveScheduler: ProactiveScheduler by lazy { proactiveSchedulerFactory(appContext) }
     private val foreground: Flow<Boolean> by lazy {
         foregroundFlow ?: androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentStateFlow
             .map { it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }.distinctUntilChanged()
@@ -504,6 +513,19 @@ class AppContainer(
     }
 
     /** Dependencies for the chat screen's view model. */
+    /** Lets the character speak first from the background; see [ProactiveTalker]. */
+    private val proactiveTalker: ProactiveTalker by lazy {
+        ProactiveTalker(
+            settings, chats, characters, turnRegistry,
+            engine = { sel ->
+                registry.client(sel)?.let { client -> ChatTurnSource(ChatEngine({ client }, llmToolHost, ChatDeps.HISTORY_TURNS, ::memoryDatabaseId)::send) }
+            },
+            appInForeground = { foreground.first() },
+            notify = ReplyNotifier(appContext)::replyArrived,
+            clock = clock,
+        )
+    }
+
     fun chatDeps(): ChatDeps = ChatDeps(
         characters = characters,
         chats = chats,
@@ -541,6 +563,8 @@ class AppContainer(
         if (!started.compareAndSet(false, true)) return
         MemoryFlushHolder.runner = { awaitLoaded(); recorder.flush() }
         BackupFlushHolder.runner = { awaitLoaded(); awaitBackupLoaded(); backup.syncAll() }
+        ProactiveHolder.runner = { awaitLoaded(); proactiveTalker.run() }
+        appScope.launch { quietly { settings.proactiveEnabled.collect { on -> if (on) proactiveScheduler.enable() else proactiveScheduler.disable() } } }
         appScope.launch {
             quietly { settings.llmSelection.collect { _llmSelection.value = it } }
         }
@@ -855,6 +879,7 @@ class AppContainer(
     fun close() {
         appScope.cancel()
         BackupFlushHolder.runner = null
+        ProactiveHolder.runner = null
         if (inMemoryDatabase && databaseLazy.isInitialized()) database.close()
     }
 
