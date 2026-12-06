@@ -219,6 +219,13 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { if (id == null) it.remove(PROACTIVE_MESSAGE) else it[PROACTIVE_MESSAGE] = id }
     }
 
+    /** Epoch millis of the last failed attempt to speak first; the next attempt waits the idle time after it. */
+    val proactiveFailedAt: Flow<Long?> = data.map { p -> try { p[PROACTIVE_FAILED_AT] } catch (_: ClassCastException) { null } }
+
+    suspend fun setProactiveFailedAt(epochMillis: Long?) {
+        ds.edit { if (epochMillis == null) it.remove(PROACTIVE_FAILED_AT) else it[PROACTIVE_FAILED_AT] = epochMillis }
+    }
+
     /** The delays still running when the app was last closed, so a restart keeps the remaining wait. */
     suspend fun pendingReplies(): List<PendingReply> = data.first().let { p ->
         try {
@@ -256,6 +263,7 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val PENDING = stringPreferencesKey("reply.pending")
         val PROACTIVE_ENABLED = booleanPreferencesKey("proactive.enabled")
         val PROACTIVE_IDLE = intPreferencesKey("proactive.idleMinutes")
+        val PROACTIVE_FAILED_AT = longPreferencesKey("proactive.failedAt")
         val PROACTIVE_MESSAGE = longPreferencesKey("proactive.messageId")
         val VOICE_PITCH = floatPreferencesKey("voice.pitch")
         val VOICE_RATE = floatPreferencesKey("voice.rate")

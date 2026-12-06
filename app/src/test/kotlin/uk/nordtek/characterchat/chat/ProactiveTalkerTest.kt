@@ -59,6 +59,7 @@ class ProactiveTalkerTest {
     private var now: Instant = jst(14)
     private var foreground = false
     private var engineAvailable = true
+    private var notificationsOn = true
     private var reply: () -> Flow<ChatEvent> = {
         flow {
             emit(ChatEvent.EmotionDetected(Emotion.JOY))
@@ -96,6 +97,7 @@ class ProactiveTalkerTest {
             } else null },
             appInForeground = { foreground },
             notify = { notified += it },
+            notificationsEnabled = { notificationsOn },
             clock = object : Clock() {
                 override fun getZone() = ZoneOffset.UTC
                 override fun withZone(zone: ZoneId?) = this
@@ -136,6 +138,7 @@ class ProactiveTalkerTest {
         assertFalse(talker.run())
         assertEquals(1, notified.size)
         chats.append(sessionId, "user", "元気だよ", null, jst(20, 10))
+        chats.append(sessionId, "assistant", "よかった！", Emotion.JOY, jst(20, 11)) // the character answers the reply
         now = jst(21) // 50 minutes later: still not idle long enough
         assertFalse(talker.run())
         now = jst(8, 59).plusSeconds(24 * 3600) // next morning, outside quiet hours
@@ -193,5 +196,68 @@ class ProactiveTalkerTest {
     @Test fun blankReplySavesNothing() = runBlocking {
         reply = { flow { emit(ChatEvent.TurnComplete("  ", Emotion.NEUTRAL)) } }
         assertFalse(talker.run()); assertSilent()
+    }
+
+    @Test fun doesNotSpeakWithoutNotificationPermission() = runBlocking {
+        notificationsOn = false
+        assertFalse(talker.run()); assertSilent()
+        assertTrue(seenUserTexts.isEmpty())
+    }
+
+    @Test fun doesNotSpeakWhenTheUserSpokeLast() = runBlocking {
+        chats.append(sessionId, "user", "ねえ", null, jst(10, 30))
+        assertFalse(talker.run())
+        assertTrue(seenUserTexts.isEmpty())
+        assertTrue(notified.isEmpty())
+    }
+
+    @Test fun doesNotSpeakWhileADelayedReplyIsPending() = runBlocking {
+        settings.putPendingReply(uk.nordtek.characterchat.data.PendingReply(sessionId, jst(15).toEpochMilli()))
+        assertFalse(talker.run()); assertSilent()
+        assertTrue(seenUserTexts.isEmpty())
+    }
+
+    @Test fun backsOffAfterAFailure() = runBlocking {
+        reply = { flow { emit(ChatEvent.Failed(LlmException(LlmErrorKind.OTHER, "x"))) } }
+        assertFalse(talker.run())
+        assertEquals(1, seenUserTexts.size)
+        now = jst(14, 15)
+        assertFalse(talker.run())
+        assertEquals(1, seenUserTexts.size) // not asked again within the idle time
+        now = jst(17, 5)
+        reply = { flow { emit(ChatEvent.TurnComplete("やっほー", Emotion.JOY)) } }
+        assertTrue(talker.run())
+        assertEquals(2, seenUserTexts.size)
+    }
+
+    @Test fun discardsTheReplyWhenTheAppComesToTheFrontMeanwhile() = runBlocking {
+        reply = { flow { foreground = true; emit(ChatEvent.TurnComplete("元気？", Emotion.JOY)) } }
+        assertFalse(talker.run()); assertSilent()
+    }
+
+    @Test fun discardsTheReplyWhenTheUserWritesMeanwhile() = runBlocking {
+        reply = { flow { chats.append(sessionId, "user", "いま来たよ", null, jst(14, 1)); emit(ChatEvent.TurnComplete("元気？", Emotion.JOY)) } }
+        assertFalse(talker.run())
+        assertEquals(listOf("user"), chats.messagesOf(sessionId).drop(2).map { it.role })
+        assertTrue(notified.isEmpty())
+        assertNull(settings.proactiveMessageId.first())
+    }
+
+    @Test fun marksTheSessionBusyWhileGenerating() = runBlocking {
+        var busyDuring = false
+        reply = { flow { busyDuring = turns.isBusy(sessionId); emit(ChatEvent.TurnComplete("元気？", Emotion.JOY)) } }
+        assertTrue(talker.run())
+        assertTrue(busyDuring)
+        assertFalse(turns.isBusy(sessionId))
+    }
+
+    @Test fun speaksInTheSelectedCharactersSession() = runBlocking {
+        val other = characters.save(Character(0, "リン", null, "元気", emptyList(), emptyMap(), Transform(0f, 0f, 1f, 0f)))
+        val s2 = chats.startSession(other, jst(10, 30))
+        chats.append(s2.id, "assistant", "やあ", Emotion.JOY, jst(11))
+        settings.setSelectedCharacterId(characterId)
+        assertTrue(talker.run())
+        assertEquals("元気？", chats.messagesOf(sessionId).last().text)
+        assertEquals(1, chats.messagesOf(s2.id).size)
     }
 }

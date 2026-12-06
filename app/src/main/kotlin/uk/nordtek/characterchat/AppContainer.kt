@@ -522,6 +522,7 @@ class AppContainer(
             },
             appInForeground = { foreground.first() },
             notify = ReplyNotifier(appContext)::replyArrived,
+            notificationsEnabled = { androidx.core.app.NotificationManagerCompat.from(appContext).areNotificationsEnabled() },
             clock = clock,
         )
     }

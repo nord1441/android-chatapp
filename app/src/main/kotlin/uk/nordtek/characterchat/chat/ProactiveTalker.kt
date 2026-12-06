@@ -8,6 +8,7 @@ import uk.nordtek.characterchat.data.SettingsStore
 import uk.nordtek.characterchat.ui.ChatTurnSource
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.time.ZoneId
 
 /**
@@ -28,40 +29,63 @@ class ProactiveTalker(
     private val engine: (LlmSelection) -> ChatTurnSource?,
     private val appInForeground: suspend () -> Boolean,
     private val notify: (String) -> Unit,
+    private val notificationsEnabled: () -> Boolean = { true },
     private val clock: Clock,
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
 ) {
     /** True when a message was saved and announced. */
     suspend fun run(): Boolean {
         if (!settings.proactiveEnabled.first()) return false
+        if (!notificationsEnabled()) return false
         val selection = settings.llmSelection.first() ?: return false
         val source = engine(selection) ?: return false
         if (appInForeground()) return false
-        val session = chats.observeSessions().first().firstOrNull() ?: return false
+        // The session the chat screen would continue: the newest one of the selected character.
+        val selectedId = settings.selectedCharacterId.first()
+        val session = chats.observeSessions().first().firstOrNull { selectedId == null || it.characterId == selectedId } ?: return false
         if (turns.isBusy(session.id)) return false
-        val awaiting = settings.proactiveMessageId.first()?.let { it == chats.messagesOf(session.id).lastOrNull()?.id } ?: false
+        val before = chats.messagesOf(session.id)
+        val lastBefore = before.lastOrNull()
+        // The user spoke last (a failed turn, or a delayed reply still due): they are owed an answer, not an opener.
+        if (lastBefore?.role == "user" || settings.pendingReplies().any { it.sessionId == session.id }) return false
+        val awaiting = settings.proactiveMessageId.first()?.let { it == lastBefore?.id } ?: false
         val now = clock.instant()
         val idle = Duration.ofMinutes(settings.proactiveIdleMinutes.first().toLong())
         if (!ProactivePolicy.shouldSpeak(now.atZone(zone()), session.lastActivityAt, idle, awaiting, appInForeground = false)) return false
+        // After a failure, wait the idle time again instead of calling the LLM every period.
+        settings.proactiveFailedAt.first()?.let { if (Duration.between(Instant.ofEpochMilli(it), now) < idle) return false }
         val character = characters.get(session.characterId) ?: return false
 
         val history = chats.toHistory(session.id, imagesAllowed = false)
         var complete: ChatEvent.TurnComplete? = null
+        turns.begin(session.id) // the backup catch-up leaves a session with a turn on the way alone
         try {
-            source.send(character, history, INSTRUCTION, selection.model, emptyList()).collect { if (it is ChatEvent.TurnComplete) complete = it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            return false
-        }
-        val done = complete ?: return false
-        val text = done.assistantText.trim()
-        if (text.isEmpty()) return false
+            try {
+                source.send(character, history, INSTRUCTION, selection.model, emptyList()).collect { if (it is ChatEvent.TurnComplete) complete = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                complete = null
+            }
+            val text = complete?.assistantText?.trim().orEmpty()
+            if (text.isEmpty()) {
+                settings.setProactiveFailedAt(clock.millis())
+                return false
+            }
+            // The LLM call can take a while: only save when nothing changed meanwhile.
+            val current = chats.messagesOf(session.id).lastOrNull()
+            if (current?.id != lastBefore?.id || appInForeground() || !settings.proactiveEnabled.first()) return false
 
-        chats.append(session.id, "assistant", text, done.emotion, clock.instant(), "${selection.provider.name}:${selection.model}")
-        chats.messagesOf(session.id).lastOrNull()?.let { settings.setProactiveMessageId(it.id) }
-        notify(text)
-        return true
+            chats.append(session.id, "assistant", text, complete!!.emotion, clock.instant(), "${selection.provider.name}:${selection.model}")
+            val saved = chats.messagesOf(session.id).lastOrNull()
+            if (saved == null || saved.id == lastBefore?.id) return false // the session was deleted meanwhile: nothing was stored
+            settings.setProactiveMessageId(saved.id)
+            settings.setProactiveFailedAt(null)
+            notify(text)
+            return true
+        } finally {
+            turns.end(session.id)
+        }
     }
 
     companion object {
