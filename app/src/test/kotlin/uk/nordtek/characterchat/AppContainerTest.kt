@@ -116,6 +116,12 @@ private class FakePullScheduler : uk.nordtek.characterchat.memory.backup.PullSch
     override fun disable() { log += "disable" }
 }
 
+private class FakeProactiveScheduler : uk.nordtek.characterchat.chat.ProactiveScheduler {
+    val log: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    override fun enable() { log += "enable" }
+    override fun disable() { log += "disable" }
+}
+
 @RunWith(RobolectricTestRunner::class)
 class AppContainerTest {
     private val notionTools = listOf(
@@ -128,6 +134,7 @@ class AppContainerTest {
     private val backupScheduler = FakeFlushScheduler()
     private val backupWriter = FakeBackupWriter()
     private val pullScheduler = FakePullScheduler()
+    private val proactiveScheduler = FakeProactiveScheduler()
     private val foreground = kotlinx.coroutines.flow.MutableStateFlow(false)
     private val listCalls = java.util.concurrent.atomic.AtomicInteger()
     private val memoryGate = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
@@ -162,6 +169,7 @@ class AppContainerTest {
             },
             backupSchedulerFactory = { backupScheduler },
             pullSchedulerFactory = { pullScheduler },
+            proactiveSchedulerFactory = { proactiveScheduler },
             foregroundFlow = foreground,
             oauthCompleter = { _ -> oauthGate?.await() ?: "notion" },
         )
@@ -173,6 +181,7 @@ class AppContainerTest {
         dsScope.cancel()
         dsFile.delete()
         MemoryFlushHolder.runner = null
+        uk.nordtek.characterchat.chat.ProactiveHolder.runner = null
     }
 
     private fun server(id: String, url: String, enabled: Boolean = true) =
@@ -472,6 +481,16 @@ class AppContainerTest {
         eventually { backupWriter.done.any { it is FakeBackupWriter.Call.Append } }
         delay(300)
         assertEquals(2, backupScheduler.count)
+    }
+
+    @Test
+    fun proactiveScheduler_followsTheSetting() = runBlocking {
+        c.start()
+        eventually { proactiveScheduler.log == listOf("disable") }
+        c.settings.setProactiveEnabled(true)
+        eventually { proactiveScheduler.log == listOf("disable", "enable") }
+        c.settings.setProactiveEnabled(false)
+        eventually { proactiveScheduler.log == listOf("disable", "enable", "disable") }
     }
 
     @Test
@@ -777,8 +796,8 @@ class AppContainerTest {
             dbIdRetryDelayMs = 10,
         )
         c.start()
-        // same DataStore: the LLM-selection collector (1), the database id (1 + retries) and the four backup settings (1 + retries each)
-        val expected = 1 + 5 * (1 + AppContainer.DB_ID_MAX_RETRIES)
+        // same DataStore: the LLM-selection collector (1), the proactive-chat switch (1), the database id (1 + retries) and the four backup settings (1 + retries each)
+        val expected = 2 + 5 * (1 + AppContainer.DB_ID_MAX_RETRIES)
         eventually { subscriptions.get() == expected && c.notionDatabaseId.value == null }
         delay(200)
         assertEquals(expected, subscriptions.get())

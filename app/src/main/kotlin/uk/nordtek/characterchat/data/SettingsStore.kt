@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -50,6 +51,14 @@ object HistoryTransparency {
     const val DEFAULT = 0.1f
     const val MAX = 0.9f
     fun clamp(v: Float): Float = if (v.isNaN()) DEFAULT else v.coerceIn(0f, MAX)
+}
+
+/** Allowed range (minutes) of the idle time before the character speaks first. */
+object ProactiveIdle {
+    const val MIN = 30
+    const val MAX = 1440
+    const val DEFAULT = 180
+    fun clamp(v: Int): Int = v.coerceIn(MIN, MAX)
 }
 
 class SettingsStore(private val ds: DataStore<Preferences>) {
@@ -191,6 +200,32 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         ds.edit { it[DELAYED_REPLY] = enabled }
     }
 
+    /** The character speaks first after a quiet while. Missing, corrupt or wrongly typed = false. */
+    val proactiveEnabled: Flow<Boolean> = data.map { p -> try { p[PROACTIVE_ENABLED] ?: false } catch (_: ClassCastException) { false } }
+
+    suspend fun setProactiveEnabled(on: Boolean) { ds.edit { it[PROACTIVE_ENABLED] = on } }
+
+    /** Minutes without activity before the character speaks first. */
+    val proactiveIdleMinutes: Flow<Int> = data.map { p ->
+        try { ProactiveIdle.clamp(p[PROACTIVE_IDLE] ?: ProactiveIdle.DEFAULT) } catch (_: ClassCastException) { ProactiveIdle.DEFAULT }
+    }
+
+    suspend fun setProactiveIdleMinutes(v: Int) { ds.edit { it[PROACTIVE_IDLE] = ProactiveIdle.clamp(v) } }
+
+    /** The last message the character sent on its own; while it is still the newest message of its session, the user has not replied. */
+    val proactiveMessageId: Flow<Long?> = data.map { p -> try { p[PROACTIVE_MESSAGE] } catch (_: ClassCastException) { null } }
+
+    suspend fun setProactiveMessageId(id: Long?) {
+        ds.edit { if (id == null) it.remove(PROACTIVE_MESSAGE) else it[PROACTIVE_MESSAGE] = id }
+    }
+
+    /** Epoch millis of the last failed attempt to speak first; the next attempt waits the idle time after it. */
+    val proactiveFailedAt: Flow<Long?> = data.map { p -> try { p[PROACTIVE_FAILED_AT] } catch (_: ClassCastException) { null } }
+
+    suspend fun setProactiveFailedAt(epochMillis: Long?) {
+        ds.edit { if (epochMillis == null) it.remove(PROACTIVE_FAILED_AT) else it[PROACTIVE_FAILED_AT] = epochMillis }
+    }
+
     /** The delays still running when the app was last closed, so a restart keeps the remaining wait. */
     suspend fun pendingReplies(): List<PendingReply> = data.first().let { p ->
         try {
@@ -226,6 +261,10 @@ class SettingsStore(private val ds: DataStore<Preferences>) {
         val HISTORY_TRANSPARENCY = floatPreferencesKey("history.transparency")
         val DELAYED_REPLY = booleanPreferencesKey("reply.delayed")
         val PENDING = stringPreferencesKey("reply.pending")
+        val PROACTIVE_ENABLED = booleanPreferencesKey("proactive.enabled")
+        val PROACTIVE_IDLE = intPreferencesKey("proactive.idleMinutes")
+        val PROACTIVE_FAILED_AT = longPreferencesKey("proactive.failedAt")
+        val PROACTIVE_MESSAGE = longPreferencesKey("proactive.messageId")
         val VOICE_PITCH = floatPreferencesKey("voice.pitch")
         val VOICE_RATE = floatPreferencesKey("voice.rate")
         val VOICE_ENGINE = stringPreferencesKey("voice.engine")

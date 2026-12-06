@@ -8,6 +8,9 @@
     <string name="chat_typing">入力中…</string>
     <string name="settings_history_transparency">会話履歴の透過率: %1$d%%</string>
     <string name="settings_delayed_reply">返事をランダムに遅らせる（0〜2分）</string>
+    <string name="settings_proactive">しばらく会話がないとき、キャラクターから話しかける</string>
+    <string name="settings_proactive_idle">無操作の時間: %1$s</string>
+    <string name="settings_proactive_note">会話の履歴をLLMに送って話題を作ります。22時から8時は送りません。</string>
     <string name="chat_voice_start">音声会話を始める</string>
     <string name="chat_voice_stop">音声会話を止める</string>
     <string name="chat_open_sessions">会話履歴を開く</string>
