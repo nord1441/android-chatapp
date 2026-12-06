@@ -186,4 +186,30 @@ class SettingsStoreTest {
         ds.edit { it[stringPreferencesKey("onboarding.done")] = "yes"; it[stringPreferencesKey("consent.acceptedAt")] = "x" }
         assertFalse(store.onboardingDone.first()); assertNull(store.consentAcceptedAt.first())
     }
+
+    @Test fun proactiveDefaults() = runBlocking {
+        assertFalse(store.proactiveEnabled.first())
+        assertEquals(180, store.proactiveIdleMinutes.first())
+        assertNull(store.proactiveMessageId.first())
+    }
+
+    @Test fun proactiveRoundTrip() = runBlocking {
+        store.setProactiveEnabled(true); store.setProactiveIdleMinutes(90); store.setProactiveMessageId(42L)
+        assertTrue(store.proactiveEnabled.first())
+        assertEquals(90, store.proactiveIdleMinutes.first())
+        assertEquals(42L, store.proactiveMessageId.first())
+    }
+
+    @Test fun proactiveIdleIsClamped() = runBlocking {
+        store.setProactiveIdleMinutes(10)
+        assertEquals(30, store.proactiveIdleMinutes.first())
+        store.setProactiveIdleMinutes(5000)
+        assertEquals(1440, store.proactiveIdleMinutes.first())
+    }
+
+    @Test fun proactiveMessageIdCanBeCleared() = runBlocking {
+        store.setProactiveMessageId(7L)
+        store.setProactiveMessageId(null)
+        assertNull(store.proactiveMessageId.first())
+    }
 }
