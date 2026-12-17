@@ -810,6 +810,18 @@ class ChatViewModel(
 
     fun newConversation() = resetConversation()
 
+    /**
+     * A new conversation with [characterId]; null keeps the current character. Switching to another character already
+     * starts a new session, and [switchCharacter] does nothing for the current one, hence the explicit reset.
+     */
+    fun startConversationWith(characterId: Long?) {
+        if (characterId == null) return newConversation()
+        launch {
+            initJob.join()
+            if (_state.value.character?.id == characterId) newConversation() else switchCharacter(characterId)
+        }
+    }
+
     fun switchCharacter(id: Long) {
         launch {
             initJob.join()

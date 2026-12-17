@@ -514,6 +514,44 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun startConversationWithSameCharacterStartsNewSession() {
+        saveCharacters(miku, rin)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        val first = vm.uiState.value.sessionId
+        val current = vm.uiState.value.character?.id
+        vm.startConversationWith(current)
+        awaitUntil { vm.uiState.value.sessionId == null && vm.uiState.value.messages.isEmpty() }
+        assertEquals(current, vm.uiState.value.character?.id)
+        vm.sendAndWait("二")
+        assertNotEquals(first, vm.uiState.value.sessionId)
+    }
+
+    @Test
+    fun startConversationWithOtherCharacterSwitchesAndStartsNewSession() {
+        saveCharacters(miku, rin)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        val first = vm.uiState.value.sessionId
+        val other = listOf(miku, rin).first { it.id != vm.uiState.value.character?.id }
+        vm.startConversationWith(other.id)
+        awaitUntil { vm.uiState.value.character?.id == other.id && vm.uiState.value.sessionId == null }
+        vm.sendAndWait("二")
+        assertNotEquals(first, vm.uiState.value.sessionId)
+    }
+
+    @Test
+    fun startConversationWithNullKeepsCharacter() {
+        saveCharacters(miku, rin)
+        val vm = newVm()
+        vm.sendAndWait("一")
+        val current = vm.uiState.value.character?.id
+        vm.startConversationWith(null)
+        awaitUntil { vm.uiState.value.sessionId == null && vm.uiState.value.messages.isEmpty() }
+        assertEquals(current, vm.uiState.value.character?.id)
+    }
+
+    @Test
     fun switchCharacterAlwaysStartsNewSessionAndPersists() {
         saveCharacters(miku, rin)
         val vm = newVm()
