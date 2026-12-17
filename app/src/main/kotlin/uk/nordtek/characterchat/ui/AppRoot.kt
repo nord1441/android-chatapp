@@ -123,5 +123,5 @@ private fun sessionListPort(container: AppContainer, chat: ChatViewModel): Sessi
     override val currentSessionId: Flow<Long?> get() = chat.uiState.map { it.sessionId }
     override suspend fun resume(id: Long): Boolean = chat.resumeSession(id)
     override fun delete(id: Long) = chat.deleteSession(id)
-    override fun newConversation() = chat.newConversation()
+    override fun newConversation(characterId: Long?) = chat.newConversation() // Task 2 starts it with the character
 }

@@ -19,5 +19,5 @@ interface SessionListPort {
     /** Deletes the session on this device; when it is the current one the chat starts a new conversation. */
     fun delete(id: Long)
 
-    fun newConversation()
+    fun newConversation(characterId: Long?)
 }

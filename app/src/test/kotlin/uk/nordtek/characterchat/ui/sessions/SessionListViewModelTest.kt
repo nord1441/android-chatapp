@@ -41,7 +41,7 @@ private class FakeSessionPort : SessionListPort {
     var resumeGate: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
     override suspend fun resume(id: Long): Boolean { calls += "resume:$id"; resumeGate?.let { return it.await() }; if (resumeThrows) throw java.io.IOException("secret"); return resumeResult }
     override fun delete(id: Long) { calls += "delete:$id"; rows.value = rows.value.filter { it.id != id }; if (current.value == id) current.value = null }
-    override fun newConversation() { calls += "new"; current.value = null }
+    override fun newConversation(characterId: Long?) { calls += "new:$characterId"; current.value = null }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -159,9 +159,77 @@ class SessionListViewModelTest {
         val got = mutableListOf<SessionListEvent>()
         val job = launch(UnconfinedTestDispatcher(testScheduler)) { vm.events.collect { got += it } }
         vm.newConversation()
-        assertEquals(listOf("new"), port.calls)
+        assertEquals(listOf("new:null"), port.calls)
         assertEquals(listOf(SessionListEvent.OpenChat), got)
         job.cancel()
+    }
+
+    @Test fun groupsAreSortedByLatestActivityAndCounted() {
+        val g = vm.state.value.groups
+        assertEquals(listOf(GroupKey(2), GroupKey(1), GroupKey(null)), g.map { it.key })
+        assertEquals(listOf("Rin", "Miku", null), g.map { it.name })
+        assertEquals(listOf(1, 1, 1), g.map { it.count })
+        port.rows.value = port.rows.value + row(13, 1, "2026-01-01T06:00:00Z")
+        assertEquals(2, vm.state.value.groups.first { it.key == GroupKey(1) }.count)
+        assertTrue(vm.state.value.groups[0].lastActivityText.contains("21:00"))
+    }
+
+    @Test fun charactersWithoutSessionsAreHidden() {
+        port.chars.value = port.chars.value + ch(3, "Len")
+        assertTrue(vm.state.value.groups.none { it.key == GroupKey(3) })
+    }
+
+    @Test fun visibleItemsAreEmptyUntilAGroupIsSelected() {
+        assertNull(vm.state.value.selected)
+        assertTrue(vm.state.value.visibleItems.isEmpty())
+    }
+
+    @Test fun selectGroupShowsOnlyThatCharactersSessions() {
+        vm.selectGroup(GroupKey(2))
+        assertEquals(listOf(10L), vm.state.value.visibleItems.map { it.id })
+    }
+
+    @Test fun deletedCharacterGroupShowsItsSessionsAsNotResumable() {
+        vm.selectGroup(GroupKey(null))
+        assertEquals(listOf(12L), vm.state.value.visibleItems.map { it.id })
+        assertFalse(vm.state.value.visibleItems[0].canResume)
+    }
+
+    @Test fun selectingAnUnknownGroupIsIgnored() {
+        vm.selectGroup(GroupKey(55))
+        assertNull(vm.state.value.selected)
+    }
+
+    @Test fun backReturnsToGroupsThenReportsFalse() {
+        vm.selectGroup(GroupKey(1))
+        assertTrue(vm.back())
+        assertNull(vm.state.value.selected)
+        assertFalse(vm.back())
+    }
+
+    @Test fun deletingTheLastSessionOfTheSelectedGroupReturnsToGroups() {
+        vm.selectGroup(GroupKey(2))
+        vm.requestDelete(10); vm.confirmDelete()
+        assertNull(vm.state.value.selected)
+    }
+
+    @Test fun selectionSurvivesListUpdates() {
+        vm.selectGroup(GroupKey(1))
+        port.rows.value = port.rows.value + row(13, 2, "2026-01-06T00:00:00Z")
+        assertEquals(GroupKey(1), vm.state.value.selected)
+        assertEquals(listOf(11L), vm.state.value.visibleItems.map { it.id })
+    }
+
+    @Test fun onScreenEnteredClearsSelection() {
+        vm.selectGroup(GroupKey(1))
+        vm.onScreenEntered()
+        assertNull(vm.state.value.selected)
+    }
+
+    @Test fun newConversationPassesSelectedCharacterId() = runTest(UnconfinedTestDispatcher()) {
+        vm.selectGroup(GroupKey(2)); vm.newConversation()
+        vm.selectGroup(GroupKey(null)); vm.newConversation()
+        assertEquals(listOf("new:2", "new:null"), port.calls)
     }
 
     @Test fun emptyListIsLoadedAndEmpty() {
