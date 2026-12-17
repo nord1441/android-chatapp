@@ -377,6 +377,8 @@
 
     <!-- Past conversations -->
     <string name="sessions_new">新しい会話</string>
+    <string name="sessions_group_count">%1$d件</string>
+    <string name="sessions_group_last">最終 %1$s</string>
     <string name="sessions_empty">まだ会話がありません</string>
     <string name="sessions_untitled">（無題）</string>
     <string name="sessions_character_deleted">（削除されたキャラクター）</string>

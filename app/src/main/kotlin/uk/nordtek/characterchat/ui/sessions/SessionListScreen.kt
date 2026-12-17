@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.ui.sessions
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,7 +41,8 @@ fun SessionListScreen(
     LaunchedEffect(vm) { handleSessionEvents(vm.events, snackbar, failedText) { openChat() } }
     val cb = remember(vm, onBack) {
         SessionListCallbacks(
-            onBack = onBack,
+            onBack = { if (!vm.back()) onBack() },
+            onSelectGroup = vm::selectGroup,
             onNew = vm::newConversation,
             onResume = vm::resume,
             onRequestDelete = vm::requestDelete,
@@ -48,6 +50,8 @@ fun SessionListScreen(
             onDismissDelete = vm::dismissDelete,
         )
     }
+    // Registered after AppRoot's handler, so inside a selected group the system back gesture returns to the group list first.
+    BackHandler(enabled = state.selected != null) { vm.back() }
     SessionListContent(state, cb, modifier, snackbar)
 }
 

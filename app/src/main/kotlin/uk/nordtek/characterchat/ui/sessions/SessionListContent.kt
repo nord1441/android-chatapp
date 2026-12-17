@@ -1,6 +1,7 @@
 package uk.nordtek.characterchat.ui.sessions
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import uk.nordtek.characterchat.R
 class SessionListCallbacks(
     val onBack: () -> Unit = {},
     val onNew: () -> Unit = {},
+    val onSelectGroup: (GroupKey) -> Unit = {},
     val onResume: (Long) -> Unit = {},
     val onRequestDelete: (Long) -> Unit = {},
     val onConfirmDelete: () -> Unit = {},
@@ -63,12 +65,15 @@ fun SessionListContent(
     snackbarHost: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val back = stringResource(R.string.nav_back)
+    val deletedName = stringResource(R.string.sessions_character_deleted)
+    val openedGroup = state.groups.firstOrNull { it.key == state.selected }
+    val title = if (state.selected == null) stringResource(R.string.sessions_title) else (openedGroup?.name ?: deletedName)
     Scaffold(
         modifier = modifier,
         snackbarHost = { SnackbarHost(snackbarHost) },
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.sessions_title), Modifier.semantics { heading() }) },
+                title = { Text(title, Modifier.semantics { heading() }) },
                 navigationIcon = {
                     IconButton(onClick = cb.onBack, modifier = Modifier.semantics { contentDescription = back }) { Text("←") }
                 },
@@ -79,13 +84,19 @@ fun SessionListContent(
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 !state.loaded -> Unit
-                state.items.isEmpty() -> Text(
+                state.groups.isEmpty() -> Text(
                     stringResource(R.string.sessions_empty),
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     style = MaterialTheme.typography.bodyLarge,
                 )
+                state.selected == null -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(state.groups, key = { it.key.characterId ?: -1L }) { group ->
+                        GroupRow(group, deletedName, onClick = { cb.onSelectGroup(group.key) })
+                        HorizontalDivider()
+                    }
+                }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.items, key = { it.id }) { item ->
+                    items(state.visibleItems, key = { it.id }) { item ->
                         SessionRow(item, onResume = { cb.onResume(item.id) }, onDelete = { cb.onRequestDelete(item.id) })
                         HorizontalDivider()
                     }
@@ -100,6 +111,22 @@ fun SessionListContent(
             confirmButton = { TextButton(onClick = cb.onConfirmDelete) { Text(stringResource(R.string.sessions_delete)) } },
             dismissButton = { TextButton(onClick = cb.onDismissDelete) { Text(stringResource(R.string.sessions_cancel)) } },
         )
+    }
+}
+
+/** One character of the first level: name, number of sessions, latest activity. */
+@Composable
+private fun GroupRow(group: CharacterGroup, deletedName: String, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 72.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {}
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Text(group.name ?: deletedName, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(stringResource(R.string.sessions_group_count, group.count), style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.sessions_group_last, group.lastActivityText), style = MaterialTheme.typography.bodySmall)
     }
 }
 
