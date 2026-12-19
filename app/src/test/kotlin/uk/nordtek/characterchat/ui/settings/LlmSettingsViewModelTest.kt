@@ -120,6 +120,15 @@ class LlmSettingsViewModelTest {
         assertFalse(card(Provider.ANTHROPIC).modelsUnavailable)
     }
 
+    @Test fun modelListIsSortedAlphabeticallyIgnoringCase() = runBlocking {
+        models = { listOf("openai/gpt-b", "Qwen/q1", "google/gemma", "openai/GPT-a") }
+        vm.saveKey(Provider.FASTMETAL, "sk-abcdefghij")
+        eventually { card(Provider.FASTMETAL).hasKey }
+        vm.loadModels(Provider.FASTMETAL)
+        eventually { card(Provider.FASTMETAL).models.isNotEmpty() }
+        assertEquals(listOf("google/gemma", "openai/GPT-a", "openai/gpt-b", "Qwen/q1"), card(Provider.FASTMETAL).models)
+    }
+
     @Test fun connectionTestFailureIsAFixedKind() = runBlocking {
         vm.saveKey(Provider.OPENAI, "sk-abcdefghij")
         eventually { card(Provider.OPENAI).hasKey }

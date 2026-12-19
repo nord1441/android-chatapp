@@ -69,7 +69,7 @@ class LlmSettingsService(
     suspend fun fetchModels(provider: Provider): ModelsResult = withContext(io) {
         val client = clientFor(LlmSelection(provider, "")) ?: return@withContext ModelsResult.NoKey
         try {
-            ModelsResult.Success(client.listModelsOrThrow().distinct())
+            ModelsResult.Success(client.listModelsOrThrow().distinct().sortedWith(String.CASE_INSENSITIVE_ORDER))
         } catch (e: CancellationException) {
             throw e
         } catch (e: LlmException) {
