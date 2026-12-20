@@ -8,11 +8,14 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Builds the system prompt: persona, emotion-tag instruction, the current date and time, memory instruction.
+ * Builds the system prompt (persona, emotion-tag instruction, date rules, memory instruction) and the time note.
  *
  * The model cannot know today's date: left to itself it guesses from its training data, which differs from model to
- * model (and writes wrong dates into Notion). So every turn states the date, weekday, time and zone from the device
- * clock ([now]) and tells the model to compute "today" / "yesterday" from it.
+ * model. So every turn states the date, weekday, time and zone from the device clock in [timeNote] and tells the
+ * model to compute "today" / "yesterday" from it.
+ *
+ * The system prompt must not change between turns: providers cache the unchanged start of a request, so the time
+ * travels with the last user message instead.
  */
 object PromptBuilder {
     private val JAPANESE_DATE_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日（EEEE）H時mm分", Locale.JAPAN)
@@ -24,7 +27,10 @@ object PromptBuilder {
         return "${JAPANESE_DATE_TIME.format(now)}（${now.zone.id}、UTC$offset）。ISO形式: ${ISO_MINUTE.format(now)}$offset"
     }
 
-    fun system(character: Character, notionDatabaseId: String?, toolsAvailable: Boolean, now: ZonedDateTime): String = buildString {
+    /** Goes in front of this turn's user message (not stored, not shown). */
+    fun timeNote(now: ZonedDateTime): String = "[現在の日時: ${currentTime(now)}]"
+
+    fun system(character: Character, notionDatabaseId: String?, toolsAvailable: Boolean): String = buildString {
         appendLine("あなたは「${character.displayName}」として会話します。以下があなたの性格と口調です。")
         appendLine(PersonaText.sanitize(character.persona).trim())
         appendLine()
@@ -33,7 +39,7 @@ object PromptBuilder {
         appendLine("タグより前には何も書かないでください。xxx は次のいずれかです: $tags")
         appendLine("例: [emotion:joy]こんにちは！")
         appendLine()
-        appendLine("現在の日時: ${currentTime(now)}")
+        appendLine("最後の発言の先頭にある [現在の日時: …] は、アプリが付けたものです。ユーザーの発言ではないので、返事に書き写さないでください。")
         appendLine("今日の日付・曜日・時刻はこの現在日時が正しいものです。日付や曜日を答えるときも、「今日」「昨日」「先週」のような言い方を日付にするときも、必ずこの現在日時から計算してください。自分の記憶から今日の日付を推測しないでください。")
         appendLine()
         when {
@@ -42,7 +48,7 @@ object PromptBuilder {
             notionDatabaseId != null -> {
                 appendLine("過去の会話は Notion のデータベース（ID: $notionDatabaseId）に記録されています。")
                 appendLine("以前の話題について聞かれたら、ツールを使ってこのデータベースを検索してから答えてください。")
-                appendLine("Notion のページや日付プロパティに日付を書くときも、日付で検索するときも、この現在日時を基準にし、日付は YYYY-MM-DD の形式で書いてください。")
+                appendLine("日付で検索するときは、この現在日時を基準にし、日付は YYYY-MM-DD の形式で書いてください。")
                 append("「確認しますね」「少し待ってください」のような予告だけで返事を終えず、必ず先にツールを呼び、その結果を踏まえた答えまで書いてください。")
             }
         }

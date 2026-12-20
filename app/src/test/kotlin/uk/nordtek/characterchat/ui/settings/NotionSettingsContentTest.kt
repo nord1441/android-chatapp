@@ -76,7 +76,7 @@ class NotionSettingsContentTest {
 
     @Test fun permissionsAndProtectedColumnsAreExplained() {
         show(NotionSettingsState())
-        rule.onNodeWithText("専用データベースの中だけで、検索・閲覧・ページ作成・ページ更新（項目の更新と末尾への追記）ができます。移動・削除・構造の変更・コメントはできません。").assertExists()
+        rule.onNodeWithText("キャラクターは専用データベースの中だけで、検索と閲覧ができます。ページの作成・更新・移動・削除・構造の変更・コメントはできません。会話の記録はアプリが書き込みます。").assertExists()
         rule.onNodeWithText("データベースに「関連／担当者／ファイル／集計」型の列があっても、その列はAIから書き込めないよう保護されます。").assertExists()
     }
 

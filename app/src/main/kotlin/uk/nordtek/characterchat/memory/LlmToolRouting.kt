@@ -57,6 +57,10 @@ class SwitchingToolHost(private val resolve: suspend () -> ToolHost) : ToolHost 
  * Routes `<notionServerId>__…` (prefix matched case-insensitively, like PolicyToolHost) to [notion] — the
  * policy-wrapped host — and everything else to [others], which never contains a Notion-like server. Listings are
  * filtered the same way, so a name can only be offered by the host that will execute it.
+ *
+ * The chat only reads Notion: of its tools just [CHAT_NOTION_TOOLS] are offered and executable here, with short
+ * definitions of our own (the server's are thousands of tokens and are re-sent with every request). The app's
+ * writers (memory, backup) do not go through this host.
  */
 class NotionRoutedToolHost(
     notionServerId: String,
@@ -68,8 +72,31 @@ class NotionRoutedToolHost(
     private fun isNotion(name: String) = name.startsWith(prefix, ignoreCase = true)
 
     override suspend fun listTools(): List<ToolDef> =
-        notion.listTools().filter { isNotion(it.name) } + others.listTools().filterNot { isNotion(it.name) }
+        notion.listTools().mapNotNull { compact(it.name) } + others.listTools().filterNot { isNotion(it.name) }
 
-    override suspend fun call(name: String, argsJson: String): ToolResult =
-        if (isNotion(name)) notion.call(name, argsJson) else others.call(name, argsJson)
+    override suspend fun call(name: String, argsJson: String): ToolResult = when {
+        !isNotion(name) -> others.call(name, argsJson)
+        compact(name) == null -> ToolResult("この操作は許可されていません", true)
+        else -> notion.call(name, argsJson)
+    }
+
+    /** Our definition for the Notion tool [name], or null when the chat does not use that tool. */
+    private fun compact(name: String): ToolDef? =
+        if (!isNotion(name)) null else CHAT_NOTION_TOOLS[name.substring(prefix.length)]?.copy(name = name)
+
+    companion object {
+        private val CHAT_NOTION_TOOLS: Map<String, ToolDef> = listOf(
+            ToolDef(
+                "notion-search", "過去の会話の記録を検索する。",
+                """{"type":"object","properties":{"query":{"type":"string","description":"検索する言葉"},"page_size":{"type":"integer","description":"件数（既定10）"}},"required":["query"]}""",
+            ),
+            ToolDef(
+                "notion-fetch", "検索で見つけた記録のページを読む。",
+                """{"type":"object","properties":{"id":{"type":"string","description":"ページのIDまたはURL"}},"required":["id"]}""",
+            ),
+        ).associateBy { it.name }
+
+        /** The bare names of the Notion tools the chat can use. */
+        val CHAT_NOTION_TOOL_NAMES: Set<String> get() = CHAT_NOTION_TOOLS.keys
+    }
 }

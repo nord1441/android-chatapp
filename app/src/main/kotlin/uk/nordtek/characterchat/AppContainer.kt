@@ -97,7 +97,6 @@ import uk.nordtek.characterchat.memory.MemoryFlushHolder
 import uk.nordtek.characterchat.memory.MemoryRecorder
 import uk.nordtek.characterchat.memory.NotionAccess
 import uk.nordtek.characterchat.memory.NotionRoutedToolHost
-import uk.nordtek.characterchat.memory.NotionScopePolicy
 import uk.nordtek.characterchat.memory.NotionServers
 import uk.nordtek.characterchat.memory.NotionWriteException
 import uk.nordtek.characterchat.memory.NotionWriter
@@ -747,7 +746,7 @@ class AppContainer(
      * cancellation) and never carries exception text. The Notion server is not contacted: its 4 tools are fixed.
      */
     suspend fun listMcpTools(server: McpServer): McpToolListing {
-        if (NotionAccess.isNotionMcpUrl(server.url)) return McpToolListing.Fixed(NotionScopePolicy.EXPOSED.sorted())
+        if (NotionAccess.isNotionMcpUrl(server.url)) return McpToolListing.Fixed(NotionRoutedToolHost.CHAT_NOTION_TOOL_NAMES.sorted())
         return try {
             val tools = withTimeoutOrNull(TOOL_LIST_TIMEOUT_MS) { clientFactory(server).listToolsOrThrow() }
                 ?: return McpToolListing.Failed(McpToolListing.Kind.TIMEOUT)

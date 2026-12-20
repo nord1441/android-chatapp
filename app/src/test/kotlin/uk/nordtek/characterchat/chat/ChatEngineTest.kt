@@ -65,6 +65,12 @@ class FakeToolHost(
 }
 
 class ChatEngineTest {
+    private val fixedNow = ZonedDateTime.of(2026, 11, 14, 14, 5, 0, 0, ZoneId.of("Asia/Tokyo"))
+
+    /** What the engine sends for this turn's user message. */
+    private fun sent(text: String, images: List<LlmImage> = emptyList()) =
+        LlmMessage.User(PromptBuilder.timeNote(fixedNow) + "\n" + text, images)
+
     private val character = Character(
         id = 1, displayName = "ミク", modelPmx = null, persona = "明るい",
         idleVmds = emptyList(), emotionMap = emptyMap(), transform = Transform(0f, 0f, 1f, 0f),
@@ -79,14 +85,14 @@ class ChatEngineTest {
 
     @Test fun plainReplyWithChunkedTag() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:"), text("joy]やあ"), done)))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(
             listOf(ChatEvent.EmotionDetected(Emotion.JOY), ChatEvent.Text("やあ"), ChatEvent.TurnComplete("やあ", Emotion.JOY)),
             events,
         )
         val req = client.requests.single()
         assertEquals("m", req.model)
-        assertEquals(listOf(LlmMessage.User("こんにちは")), req.messages)
+        assertEquals(listOf(sent("こんにちは")), req.messages)
         assertTrue(req.system.contains("明るい"))
     }
 
@@ -94,15 +100,15 @@ class ChatEngineTest {
         val img = LlmImage("image/jpeg", "QUJD")
         val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]いいね"), done)))
         val history = listOf(LlmMessage.User("前"), LlmMessage.Assistant("[emotion:joy]うん", emptyList()))
-        ChatEngine({ client }, FakeToolHost()).send(character, history, "見て", "m", userImages = listOf(img)).toList()
+        ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).send(character, history, "見て", "m", userImages = listOf(img)).toList()
         val msgs = client.requests.single().messages
-        assertEquals(LlmMessage.User("見て", listOf(img)), msgs.last())
+        assertEquals(sent("見て", listOf(img)), msgs.last())
         assertEquals(LlmMessage.User("前"), msgs.first())
     }
 
     @Test fun noTagYieldsNeutralBeforeFirstText() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("やあ"), text("!"), done)))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(
             listOf(
                 ChatEvent.EmotionDetected(Emotion.NEUTRAL), ChatEvent.Text("やあ"), ChatEvent.Text("!"),
@@ -115,7 +121,7 @@ class ChatEngineTest {
     @Test fun toolCallSignatureIsReplayedUnchanged() = runTest {
         val c = LlmEvent.ToolCall("c1", "notion_search", "{\"q\":\"x\"}", "SIG")
         val client = FakeLlmClient(responses = listOf(listOf(c, done), listOf(text("[emotion:joy]ok"), done)))
-        ChatEngine({ client }, FakeToolHost()).run()
+        ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         val replayed = (client.requests[1].messages[1] as LlmMessage.Assistant).toolCalls.single()
         assertEquals("SIG", replayed.signature)
         assertEquals(c, replayed)
@@ -123,7 +129,7 @@ class ChatEngineTest {
 
     @Test fun textOfSeparateRoundsIsJoinedWithANewline() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]調べるね"), call("c1"), done), listOf(text("見つけた"), done)))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(ChatEvent.TurnComplete("調べるね\n見つけた", Emotion.JOY), events.last())
         assertEquals(listOf("調べるね", "\n見つけた"), events.filterIsInstance<ChatEvent.Text>().map { it.delta })
     }
@@ -132,7 +138,7 @@ class ChatEngineTest {
         val c = call("c1")
         val client = FakeLlmClient(responses = listOf(listOf(c, done), listOf(text("[emotion:joy]見つけた"), done)))
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(
             listOf(
                 ChatEvent.ToolRunning("notion_search"), ChatEvent.ToolFinished("notion_search", false),
@@ -147,7 +153,7 @@ class ChatEngineTest {
         assertEquals(host.listTools(), client.requests[0].tools)
         assertEquals(
             listOf(
-                LlmMessage.User("こんにちは"),
+                sent("こんにちは"),
                 LlmMessage.Assistant("", listOf(c)),
                 LlmMessage.ToolResult("c1", "notion_search", "result", false),
             ),
@@ -160,7 +166,7 @@ class ChatEngineTest {
         val b = call("b", args = "{\"q\":\"2\"}")
         val client = FakeLlmClient(responses = listOf(listOf(a, b, done), listOf(text("ok"), done)))
         val host = FakeToolHost(handler = { _, args -> ToolResult("r$args", false) })
-        ChatEngine({ client }, host).run()
+        ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(listOf("notion_search" to "{\"q\":\"1\"}", "notion_search" to "{\"q\":\"2\"}"), host.calls)
         val msgs = client.requests[1].messages
         assertEquals(LlmMessage.Assistant("", listOf(a, b)), msgs[1])
@@ -173,7 +179,7 @@ class ChatEngineTest {
         val second = call("notion_search_0", args = "{\"q\":\"2\"}")
         val client = FakeLlmClient(responses = listOf(listOf(first, done), listOf(second, done), listOf(text("ok"), done)))
         val host = FakeToolHost(handler = { _, args -> ToolResult("r$args", false) })
-        ChatEngine({ client }, host).run()
+        ChatEngine({ client }, host, now = { fixedNow }).run()
         val results = client.requests[2].messages.filterIsInstance<LlmMessage.ToolResult>()
         assertEquals(
             listOf(
@@ -189,7 +195,7 @@ class ChatEngineTest {
             flow { if (i < 8) emit(call("c$i")) else emit(text("[emotion:sad]ごめん、見つからなかった")); emit(done) }
         })
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(9, client.requests.size)
         assertEquals(8, host.calls.size)
         assertEquals(8, events.count { it is ChatEvent.ToolRunning })
@@ -208,7 +214,7 @@ class ChatEngineTest {
         val client = FakeLlmClient(responses = listOf(
             listOf(call("c1"), done), listOf(done), listOf(text("[emotion:joy]見つけたよ"), done),
         ))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(3, client.requests.size)
         assertTrue(client.requests[2].system.endsWith(ChatEngine.FINAL_ANSWER_ADDENDUM))
         assertEquals(ChatEvent.TurnComplete("見つけたよ", Emotion.JOY), events.last())
@@ -216,14 +222,14 @@ class ChatEngineTest {
 
     @Test fun stillEmptyAfterTheRetryFallsBackInsteadOfShowingNothing() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(call("c1"), done), listOf(done), listOf(done)))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(3, client.requests.size)
         assertEquals(ChatEvent.TurnComplete(ChatEngine.FALLBACK_REPLY, Emotion.TROUBLED), events.last())
     }
 
     @Test fun emptyReplyWithoutAnyToolFallsBack() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(done)))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(1, client.requests.size)
         assertEquals(ChatEvent.TurnComplete(ChatEngine.FALLBACK_REPLY, Emotion.TROUBLED), events.last())
     }
@@ -231,7 +237,7 @@ class ChatEngineTest {
     @Test fun forcedFinalCallIgnoresToolCallsAndFallsBack() = runTest {
         val client = FakeLlmClient(script = { i -> flow { emit(call("c$i")); emit(done) } })
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(9, client.requests.size)
         assertEquals(8, host.calls.size)
         assertEquals(8, events.count { it is ChatEvent.ToolRunning })
@@ -252,7 +258,7 @@ class ChatEngineTest {
         val client = FakeLlmClient(script = { i ->
             flow { if (i == 0) emit(text("[emotion:troubled]えっと")); emit(call("c$i")); emit(done) }
         })
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(9, client.requests.size)
         assertEquals(ChatEvent.TurnComplete("えっと", Emotion.TROUBLED), events.last())
     }
@@ -262,7 +268,7 @@ class ChatEngineTest {
         val notObject = call("c2", args = "[1,2]")
         val client = FakeLlmClient(responses = listOf(listOf(bad, notObject, done), listOf(text("ok"), done)))
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertTrue(host.calls.isEmpty())
         val results = client.requests[1].messages.filterIsInstance<LlmMessage.ToolResult>()
         assertEquals(
@@ -280,7 +286,7 @@ class ChatEngineTest {
         val c = call("c1", name = "evil_delete")
         val client = FakeLlmClient(responses = listOf(listOf(c, done), listOf(text("ok"), done)))
         val host = FakeToolHost()
-        ChatEngine({ client }, host).run()
+        ChatEngine({ client }, host, now = { fixedNow }).run()
         assertTrue(host.calls.isEmpty())
         assertEquals(
             LlmMessage.ToolResult("c1", "evil_delete", "未知のツールです", true),
@@ -291,7 +297,7 @@ class ChatEngineTest {
     @Test fun hostExceptionBecomesSanitizedErrorResult() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(call("c1"), done), listOf(text("ok"), done)))
         val host = FakeToolHost(handler = { _, _ -> throw IllegalStateException("token=secret-xyz") })
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         val result = client.requests[1].messages.last() as LlmMessage.ToolResult
         assertTrue(result.isError)
         assertFalse(result.content.contains("secret-xyz"))
@@ -302,7 +308,7 @@ class ChatEngineTest {
     @Test fun hostErrorResultIsPassedThrough() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(call("c1"), done), listOf(text("ok"), done)))
         val host = FakeToolHost(handler = { _, _ -> ToolResult("この操作は許可されていません", true) })
-        ChatEngine({ client }, host).run()
+        ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(
             LlmMessage.ToolResult("c1", "notion_search", "この操作は許可されていません", true),
             client.requests[1].messages.last(),
@@ -312,7 +318,7 @@ class ChatEngineTest {
     @Test fun toolLessClientOffersNoTools() = runTest {
         val client = FakeLlmClient(tools = false, responses = listOf(listOf(text("やあ"), done)))
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertTrue(client.requests.single().tools.isEmpty())
         assertEquals(0, host.listCalls)
         assertEquals(ChatEvent.TurnComplete("やあ", Emotion.NEUTRAL), events.last())
@@ -321,7 +327,7 @@ class ChatEngineTest {
     @Test fun toolLessClientNeverRunsToolLoop() = runTest {
         val client = FakeLlmClient(tools = false, responses = listOf(listOf(text("やあ"), call("c1"), done)))
         val host = FakeToolHost()
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertEquals(1, client.requests.size)
         assertTrue(host.calls.isEmpty())
         assertFalse(events.any { it is ChatEvent.ToolRunning })
@@ -331,7 +337,7 @@ class ChatEngineTest {
     @Test fun listToolsFailureFallsBackToNoTools() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("やあ"), done)))
         val host = FakeToolHost().apply { listError = IllegalStateException("mcp down") }
-        val events = ChatEngine({ client }, host).run()
+        val events = ChatEngine({ client }, host, now = { fixedNow }).run()
         assertTrue(client.requests.single().tools.isEmpty())
         assertEquals(ChatEvent.TurnComplete("やあ", Emotion.NEUTRAL), events.last())
     }
@@ -345,8 +351,8 @@ class ChatEngineTest {
             LlmMessage.User("u3"), LlmMessage.Assistant("a3", emptyList()),
         )
         val client = FakeLlmClient(responses = listOf(listOf(text("ok"), done)))
-        ChatEngine({ client }, FakeToolHost(), historyTurns = 2).run(history, "u4")
-        assertEquals(history.drop(2) + LlmMessage.User("u4"), client.requests.single().messages)
+        ChatEngine({ client }, FakeToolHost(), historyTurns = 2, now = { fixedNow }).run(history, "u4")
+        assertEquals(history.drop(2) + sent("u4"), client.requests.single().messages)
     }
 
     @Test fun historyStartingMidTurnDropsOrphans() = runTest {
@@ -355,9 +361,9 @@ class ChatEngineTest {
             LlmMessage.User("u1"), LlmMessage.Assistant("a1", emptyList()),
         )
         val client = FakeLlmClient(responses = listOf(listOf(text("ok"), done)))
-        ChatEngine({ client }, FakeToolHost()).run(history, "u2")
+        ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run(history, "u2")
         assertEquals(
-            listOf(LlmMessage.User("u1"), LlmMessage.Assistant("a1", emptyList()), LlmMessage.User("u2")),
+            listOf(LlmMessage.User("u1"), LlmMessage.Assistant("a1", emptyList()), sent("u2")),
             client.requests.single().messages,
         )
     }
@@ -368,7 +374,7 @@ class ChatEngineTest {
             listOf(text("[emotion:troubled]調べて"), text("みるね"), c, done),
             listOf(text("[emotion:joy]あったよ"), done),
         ))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(
             listOf(
                 ChatEvent.EmotionDetected(Emotion.TROUBLED), ChatEvent.Text("調べて"), ChatEvent.Text("みるね"),
@@ -385,7 +391,7 @@ class ChatEngineTest {
             listOf(call("c1"), done),
             listOf(text("[emotion:shy]えへへ"), done),
         ))
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(listOf(ChatEvent.EmotionDetected(Emotion.SHY)), events.filterIsInstance<ChatEvent.EmotionDetected>())
         assertEquals(ChatEvent.TurnComplete("えへへ", Emotion.SHY), events.last())
     }
@@ -393,14 +399,14 @@ class ChatEngineTest {
     @Test fun llmExceptionBecomesFailedAndFlowCompletes() = runTest {
         val err = LlmException(LlmErrorKind.RATE_LIMIT, "リクエストが多すぎます (HTTP 429)")
         val client = FakeLlmClient(script = { flow { throw err } })
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(listOf(ChatEvent.Failed(err)), events)
     }
 
     @Test fun midStreamFailureEndsWithFailed() = runTest {
         val err = LlmException(LlmErrorKind.NETWORK, "ネットワークエラー: IOException")
         val client = FakeLlmClient(script = { flow { emit(text("やあ")); throw err } })
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         assertEquals(
             listOf(ChatEvent.EmotionDetected(Emotion.NEUTRAL), ChatEvent.Text("やあ"), ChatEvent.Failed(err)),
             events,
@@ -409,7 +415,7 @@ class ChatEngineTest {
 
     @Test fun unexpectedThrowableIsSanitized() = runTest {
         val client = FakeLlmClient(script = { flow { throw IllegalArgumentException("Unexpected char in header: sk-secret") } })
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         val failed = events.single() as ChatEvent.Failed
         assertEquals(LlmErrorKind.OTHER, failed.error.kind)
         assertFalse(failed.error.message.orEmpty().contains("sk-secret"))
@@ -420,7 +426,7 @@ class ChatEngineTest {
         val client = object : LlmClient by FakeLlmClient(responses = emptyList()) {
             override fun stream(request: LlmRequest): Flow<LlmEvent> = throw IllegalArgumentException("sk-secret")
         }
-        val events = ChatEngine({ client }, FakeToolHost()).run()
+        val events = ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
         val failed = events.single() as ChatEvent.Failed
         assertFalse(failed.error.message.orEmpty().contains("sk-secret"))
     }
@@ -435,7 +441,7 @@ class ChatEngineTest {
     @Test fun collectorCancellationPropagates() = runTest {
         val client = FakeLlmClient(script = { flow { emit(text("やあ")); awaitCancellation() } })
         val events = mutableListOf<ChatEvent>()
-        val job = launch { ChatEngine({ client }, FakeToolHost()).send(character, emptyList(), "u", "m").collect { events += it } }
+        val job = launch { ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).send(character, emptyList(), "u", "m").collect { events += it } }
         advanceUntilIdle()
         job.cancel()
         job.join()
@@ -447,7 +453,7 @@ class ChatEngineTest {
         val client = FakeLlmClient(responses = listOf(listOf(call("c1"), done)))
         val host = FakeToolHost(handler = { _, _ -> awaitCancellation() })
         val events = mutableListOf<ChatEvent>()
-        val job = launch { ChatEngine({ client }, host).send(character, emptyList(), "u", "m").collect { events += it } }
+        val job = launch { ChatEngine({ client }, host, now = { fixedNow }).send(character, emptyList(), "u", "m").collect { events += it } }
         advanceUntilIdle()
         job.cancel()
         job.join()
@@ -463,22 +469,24 @@ class ChatEngineTest {
         assertFalse(noTools.requests.single().system.contains("db-42"))
     }
 
-    @Test fun everyRequestCarriesTheCurrentDateFromTheClock() = runTest {
+    @Test fun theCurrentDateTravelsWithTheLastUserMessageNotTheSystemPrompt() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]やあ"), done)))
-        val fixed = ZonedDateTime.of(2026, 11, 14, 14, 5, 0, 0, ZoneId.of("Asia/Tokyo"))
-        ChatEngine({ client }, FakeToolHost(), now = { fixed }).run()
-        val system = client.requests.single().system
-        assertTrue(system, system.contains("2026年11月14日") && system.contains("Asia/Tokyo"))
+        ChatEngine({ client }, FakeToolHost(), now = { fixedNow }).run()
+        val req = client.requests.single()
+        assertFalse(req.system, req.system.contains("2026年11月14日"))
+        val last = req.messages.last() as LlmMessage.User
+        assertTrue(last.text, last.text.startsWith("[現在の日時: 2026年11月14日") && last.text.endsWith("\nこんにちは"))
     }
 
-    @Test fun theDateIsReadAtTheStartOfEachTurn() = runTest {
+    @Test fun theSystemPromptStaysIdenticalAcrossTurnsSoItCanBeCached() = runTest {
         val client = FakeLlmClient(responses = listOf(listOf(text("[emotion:joy]a"), done), listOf(text("[emotion:joy]b"), done)))
         var t = ZonedDateTime.of(2026, 11, 14, 23, 59, 0, 0, ZoneId.of("Asia/Tokyo"))
         val engine = ChatEngine({ client }, FakeToolHost(), now = { t })
         engine.run()
         t = t.plusMinutes(2)
         engine.run()
-        assertTrue(client.requests[0].system.contains("14日"))
-        assertTrue(client.requests[1].system.contains("15日"))
+        assertEquals(client.requests[0].system, client.requests[1].system)
+        assertTrue((client.requests[0].messages.last() as LlmMessage.User).text.contains("14日"))
+        assertTrue((client.requests[1].messages.last() as LlmMessage.User).text.contains("15日"))
     }
 }

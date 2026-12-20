@@ -72,8 +72,9 @@ class ChatEngine(
         diag("turn start: model=$model")
         val offered = if (llm.capabilities.tools) listToolsSafely() else emptyList()
         diag("tools listed: ${offered.size}")
-        val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty(), now = now())
-        val messages = (trimHistory(history) + LlmMessage.User(userText, userImages)).toMutableList()
+        val system = PromptBuilder.system(character, notionDatabaseId(), toolsAvailable = offered.isNotEmpty())
+        val stamped = PromptBuilder.timeNote(now()) + "\n" + userText
+        val messages = (trimHistory(history) + LlmMessage.User(stamped, userImages)).toMutableList()
         val turn = TurnState(this)
 
         var toolRounds = 0

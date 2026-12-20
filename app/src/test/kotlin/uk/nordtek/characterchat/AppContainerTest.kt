@@ -195,7 +195,7 @@ class AppContainerTest {
         withTimeout(timeoutMs) { while (!check()) delay(10) }
     }
 
-    private val allowedNotion = setOf("notion-search", "notion-fetch", "notion-create-pages", "notion-update-page")
+    private val allowedNotion = setOf("notion-search", "notion-fetch")
 
     // (a) one Notion server + one other server
 
@@ -846,7 +846,7 @@ class AppContainerTest {
         val n = server("notion", "https://mcp.notion.com/mcp")
         val listing = c.listMcpTools(n) as McpToolListing.Fixed
         assertEquals(allowedNotion, listing.toolNames.toSet())
-        assertEquals(4, listing.toolNames.size)
+        assertEquals(2, listing.toolNames.size)
         assertTrue(callsTo("notion").isEmpty())
     }
 
