@@ -1,0 +1,24 @@
+Chat with MMD (MikuMikuDance) characters that you import yourself. No models, motions or other character assets are bundled: you supply PMX models and VMD motions from your own device and are responsible for their terms of use.
+
+<b>Features</b>
+
+* Characters with their own personality, expressions, motions and image or video backgrounds
+* Streaming replies whose emotion tags drive the character
+* Photo attachments, and hands-free voice conversation in Japanese
+* Share a character as a single PNG card
+* Optional: conversation summaries as memory, and full conversation backup and sync, in your own Notion databases
+* Optional: the character can start a conversation by notification
+* Additional MCP servers
+
+<b>You need</b>
+
+* An arm64 device running Android 10 or later
+* An API key for OpenAI, Anthropic, Google Gemini, Sakana or FastMetal. These are proprietary services and may charge you.
+
+<b>Privacy</b>
+
+There is no developer server, analytics or ads. Your conversations, including attached photos, are sent to the LLM provider you choose. If you connect Notion or other MCP servers, data is also exchanged with them. API keys and tokens are stored encrypted on the device.
+
+Voice conversation uses the speech recognition and text-to-speech services installed on your device, which have their own privacy terms. It may be unavailable if your device has none.
+
+The user interface is in Japanese.

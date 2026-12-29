@@ -157,4 +157,8 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
 
 ## ライセンス
 
-アプリ内の「設定 → ライセンス」と `THIRD_PARTY_LICENSES.md` を参照してください（Saba, Bullet3, glm, spdlog, stb_image, AndroidX, Kotlin, kotlinx, OkHttp/Okio）。
+Copyright (C) 2026 nord1441
+
+このアプリは GNU General Public License バージョン3（`GPL-3.0-only`）で公開するフリーソフトウェアです。無保証です。全文は `LICENSE` を参照してください。
+
+同梱している第三者ライブラリのライセンスは、アプリ内の「設定 → ライセンス」と `THIRD_PARTY_LICENSES.md` を参照してください（Saba, Bullet3, glm, spdlog, stb_image, AndroidX, Kotlin, kotlinx, OkHttp/Okio）。
