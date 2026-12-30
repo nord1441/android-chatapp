@@ -1,6 +1,6 @@
 # F-Droid 公開までの課題
 
-2026-12-30 時点。F-Droid の実際のビルドとスキャナは走らせていないため、ビルドまわりは見込みです。
+2026-12-30 時点。`fdroidserver` 2.4.6 での lint、スキャン、ビルドはローカル（Fedora）で成功しています。F-Droid 本家のビルドサーバーでは未実行です。
 
 ## 対応済み（`e826199`）
 
@@ -13,15 +13,16 @@
 
 ### 申請の前提
 
-- [ ] GitHub リポジトリを Public にする（現在の公開状態は未確認）
-- [ ] 公開開発の期間: ポリシーでは 6 か月以上（例外あり）。最初のコミット 2026-10-23 から公開扱いになる場合で 2027-04-23 頃。Public 化がそれより後の扱いになる可能性もある
+- [x] GitHub リポジトリを Public にする（認証なしで取得できることを確認）
+- [ ] 公開開発の期間: [Inclusion Policy](https://f-droid.org/docs/Inclusion_Policy/) の「Quality Control」6 項に「公開で 6 か月以上活発に開発されていること」とある。例外は、利用者がいると示せる、作者が F-Droid で他のアプリを保守している、イベント専用アプリ、のいずれか。最初のコミット 2026-10-23 から公開扱いになる場合で 2027-04-23 頃。Public 化がそれより後の扱いになる可能性もある
 
 ### ビルドと検証
 
 - [x] Android SDK を `~/Android/Sdk` に用意
 - [x] JDK 17 を `~/.jdks/temurin-17` に用意（ターミナルからのビルドは `JAVA_HOME` に指定。Android Studio 同梱の JDK 25 は Gradle 8.9 が非対応）
 - [x] `./gradlew :app:assembleRelease` が通り、APK に依存関係ブロック（ID `0x504b4453`）が無いことを確認
-- [ ] 実機確認（`docs/superpowers/manual-checks.md`）を済ませ、README の「未実施」の記述を更新
+- [x] 実機確認（`docs/superpowers/manual-checks.md`）
+- [ ] README の「実機確認が未実施」の記述を更新
 
 ### 掲載内容
 
@@ -30,10 +31,14 @@
 
 ### F-Droid のビルドレシピ（`fdroiddata`）
 
-- [ ] `metadata/uk.nordtek.characterchat.yml` を作成（`submodules: true`、NDK `27.0.12077973`）
-- [ ] bullet3 内のバイナリ（`.exe`、`.bin` など）を `scandelete` で除去
-- [ ] Saba の入れ子サブモジュール（glfw、glslang。ビルドには未使用）がスキャナに掛かる場合は同様に除去
-- [ ] `fdroid lint` / `fdroid build` で確認してからマージリクエストを出す
+レシピは [`fdroid/uk.nordtek.characterchat.yml`](fdroid/uk.nordtek.characterchat.yml) にあります。
+
+- [x] レシピを作成（`submodules: true`、NDK `27.0.12077973`）
+- [x] bullet3 の `build3/`、`data/`、`examples/` 内のバイナリ（スキャナのエラー 36 件）を `scandelete` で除去。`data/` などの `.stl` は警告のみ残る
+- [x] Saba の入れ子サブモジュールはスキャナに掛からなかった
+- [x] `fdroid lint` と `fdroid build` が成功（コミット `67575e7`）
+- [ ] `v0.1` タグを打った後、レシピの `commit` をタグのコミット（40 桁）に差し替える
+- [ ] GitLab で `fdroiddata` をフォークし、`metadata/` にレシピを追加してマージリクエストを出す
 
 ## 公開前に決めること
 

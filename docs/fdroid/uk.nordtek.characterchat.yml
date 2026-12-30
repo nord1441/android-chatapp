@@ -1,0 +1,34 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: Chat depends on proprietary LLM services (OpenAI, Anthropic, Google, Sakana,
+      FastMetal). Optional memory and backup use Notion.
+Categories:
+  - AI Chat
+License: GPL-3.0-only
+AuthorName: nord1441
+SourceCode: https://github.com/nord1441/android-chatapp
+IssueTracker: https://github.com/nord1441/android-chatapp/issues
+
+AutoName: Character Chat
+
+RepoType: git
+Repo: https://github.com/nord1441/android-chatapp.git
+
+Builds:
+  - versionName: '0.1'
+    versionCode: 1
+    commit: 67575e7f2d17f61f0c1a9e8065ab45942296d410
+    subdir: app
+    submodules: true
+    gradle:
+      - yes
+    scandelete:
+      - app/src/main/cpp/third_party/bullet3/build3
+      - app/src/main/cpp/third_party/bullet3/data
+      - app/src/main/cpp/third_party/bullet3/examples
+    ndk: 27.0.12077973
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: '0.1'
+CurrentVersionCode: 1
