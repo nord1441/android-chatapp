@@ -27,6 +27,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O2")
 
 set(THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
+# Reproducible builds: the build ID changes with the checkout directory, and it
+# was the only difference between APKs built from two different paths.
+add_link_options("LINKER:--build-id=none")
+
 # ---------------------------------------------------------------------------
 # glm (header-only math library used by Saba)
 # ---------------------------------------------------------------------------
