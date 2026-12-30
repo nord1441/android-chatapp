@@ -28,6 +28,7 @@
 
 - [x] スクリーンショットを追加（`fastlane/metadata/android/{ja,en-US}/images/phoneScreenshots/`、素材なしの4画面）
 - [x] `v0.1` タグを打つ
+- [x] `v0.1.1` タグを打ち、署名した APK を GitHub Releases に公開（`characterchat-0.1.1.apk`）
 
 ### F-Droid のビルドレシピ（`fdroiddata`）
 
@@ -36,16 +37,26 @@
 - [x] レシピを作成（`submodules: true`、NDK `27.0.12077973`）
 - [x] bullet3 の `build3/`、`data/`、`examples/` 内のバイナリ（スキャナのエラー 36 件）を `scandelete` で除去。`data/` などの `.stl` は警告のみ残る
 - [x] Saba の入れ子サブモジュールはスキャナに掛からなかった
-- [x] `fdroid lint` と `fdroid build` が成功（`v0.1` のコミット `628e235`）
-- [x] レシピの `commit` を `v0.1` のコミットに差し替える
-- [ ] GitLab で `fdroiddata` をフォークし、`metadata/` にレシピを追加してマージリクエストを出す
+- [x] `fdroid lint` と `fdroid build` が成功（`v0.1.1` のコミット `4e0d347`）
+- [x] レシピの `commit` を `v0.1.1` のコミットにする
+- [x] GitLab で `fdroiddata` をフォークし、ブランチ `uk.nordtek.characterchat` の `metadata/` にレシピを追加
+- [ ] フォークの CI が通ることを確認
+- [ ] マージリクエストを出す（タイトルは `New app: Character Chat`）
 
 ## 公開前に決めること
 
 後から変えにくい項目です。
 
 - [x] **アプリ ID**: `uk.nordtek.characterchat`。`nordtek.uk` は自己所有（公開後は変更できない）
-- [ ] **再現可能ビルド**: 自分の署名で配布するか。後から署名を切り替えると利用者は再インストールになる。ネイティブの build-id と baseline profile が差分の原因になりやすい
+- [x] **再現可能ビルド**: 有効にする（`Binaries` と `AllowedAPKSigningKeys`）。自分の鍵で署名した APK を配る
+
+### リリース手順
+
+1. `versionCode` / `versionName` と `fastlane/.../changelogs/<versionCode>.txt` を更新し、`v<versionName>` タグを打って push
+2. `scripts/build-release.sh <タグ> <鍵ファイル> <alias>` で署名（build-tools 34。35 以降の `apksigner` は F-Droid が検証できない）
+3. GitHub Release に `characterchat-<versionName>.apk` を添付して公開
+
+差分の原因はネイティブの build-id だけで、`--build-id=none` で解消した。手元で `apksigcopier compare` を使うときは Debian 上で実行する（Fedora の zlib-ng では `Unsupported compresslevel` になる）。
 
 ## 掲載時に付きそうな Anti-Feature（掲載自体は可能）
 

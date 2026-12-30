@@ -13,11 +13,12 @@ AutoName: Character Chat
 
 RepoType: git
 Repo: https://github.com/nord1441/android-chatapp.git
+Binaries: https://github.com/nord1441/android-chatapp/releases/download/v%v/characterchat-%v.apk
 
 Builds:
-  - versionName: '0.1'
-    versionCode: 1
-    commit: 628e235daa9b9bd71ae43000a204ed4fae7821ae
+  - versionName: 0.1.1
+    versionCode: 2
+    commit: 4e0d3479f18950b365f43b8fa1c385228dcb3cbb
     subdir: app
     submodules: true
     gradle:
@@ -28,7 +29,9 @@ Builds:
       - app/src/main/cpp/third_party/bullet3/examples
     ndk: 27.0.12077973
 
+AllowedAPKSigningKeys: 1cf38723b13af58ed65018c9ac217c1abc6bb4fb28c2aa883241fdda0d7cba32
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: '0.1'
-CurrentVersionCode: 1
+CurrentVersion: 0.1.1
+CurrentVersionCode: 2
