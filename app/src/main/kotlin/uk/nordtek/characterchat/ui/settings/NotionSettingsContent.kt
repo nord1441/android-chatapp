@@ -47,12 +47,17 @@ data class NotionSettingsCallbacks(
 
 /** Stateless Notion settings UI. */
 @Composable
-fun NotionSettingsContent(state: NotionSettingsState, callbacks: NotionSettingsCallbacks, modifier: Modifier = Modifier) {
+fun NotionSettingsContent(
+    state: NotionSettingsState,
+    callbacks: NotionSettingsCallbacks,
+    modifier: Modifier = Modifier,
+    loginRequired: Boolean = false,
+) {
     SettingsScaffold(stringResource(R.string.notion_title), callbacks.onBack, modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ConnectionCard(state, callbacks)
             DatabaseCard(state, callbacks)
-            RecordsCard(state, callbacks)
+            RecordsCard(state, callbacks, loginRequired)
         }
     }
     if (state.confirmLogout) {
@@ -171,10 +176,11 @@ private fun StatusBanner(status: DbStatus) {
 }
 
 @Composable
-private fun RecordsCard(state: NotionSettingsState, cb: NotionSettingsCallbacks) {
+private fun RecordsCard(state: NotionSettingsState, cb: NotionSettingsCallbacks, loginRequired: Boolean) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(stringResource(R.string.notion_records_title))
+            if (loginRequired) NotionLoginRequired()
             Text(stringResource(R.string.notion_records_pending, state.pending))
             Text(stringResource(R.string.notion_records_failed, state.failed))
             OutlinedButton(onClick = cb.onRetryFailed, enabled = state.failed > 0, modifier = Modifier.sizeIn(minHeight = 48.dp)) {

@@ -529,6 +529,19 @@ class McpOAuthTest {
         assertEquals(listOf("rt-old", "rt-2"), tokenRequests().map { it.form["refresh_token"] })
     }
 
+    @Test fun needsLoginAfterLostTokensOrARefusedRequest() = runBlocking {
+        val o = oauth()
+        assertTrue(o.needsLogin(server))
+        seedLoggedIn(expiresIn = Duration.ofMinutes(30))
+        assertFalse(o.needsLogin(server))
+        val before = o.changes.value
+        o.onRejected(server) // tokens still stored, but the server answers 401
+        assertTrue(o.needsLogin(server))
+        assertTrue(o.changes.value > before)
+        o.onAccepted(server)
+        assertFalse(o.needsLogin(server))
+    }
+
     @Test fun logoutClearsTokensButKeepsClient() = runBlocking {
         seedLoggedIn(expiresIn = Duration.ofMinutes(30))
         val o = oauth()

@@ -232,6 +232,8 @@
     <string name="notion_status_transient">確認できませんでした。Notionへの接続（ログイン）と通信状態を確認して、もう一度お試しください</string>
     <string name="notion_status_permanent">データベースに必要な列を追加できませんでした。データベースの共有設定と権限を確認してください</string>
     <string name="notion_records_title">記録の状態</string>
+    <string name="notion_login_required">Notionにログインしていません。会話の記録とバックアップは止まっています。</string>
+    <string name="notion_login_required_action">設定を開く</string>
     <string name="notion_records_pending">送信待ち: %1$d 件</string>
     <string name="notion_records_failed">失敗: %1$d 件</string>
     <string name="notion_retry_failed">失敗した記録を再試行</string>

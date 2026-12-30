@@ -2,6 +2,7 @@ package uk.nordtek.characterchat
 
 import android.content.Context
 import android.net.Uri
+import uk.nordtek.characterchat.mcp.McpAuth
 import uk.nordtek.characterchat.avatar.AvatarSnapshot
 import uk.nordtek.characterchat.card.CardDocuments
 import uk.nordtek.characterchat.card.CardExporter
@@ -697,7 +698,15 @@ class AppContainer(
     suspend fun beginMcpLogin(server: McpServer): Uri = oauth.beginAuthorization(server)
 
     /** Logged in for the server's current URL origin. */
-    suspend fun isMcpLoggedIn(server: McpServer): Boolean = oauth.isLoggedIn(server)
+    suspend fun isMcpLoggedIn(server: McpServer): Boolean = !oauth.needsLogin(server)
+
+    /** True while Notion is in use (memory or backup set up) but the user has to log in again. */
+    val notionLoginRequired: Flow<Boolean> by lazy {
+        combine(observeMcpServers(), oauth.changes, settings.notionDatabaseId, settings.backupEnabled) { list, _, db, backup ->
+            val server = NotionServers.chooseNotionServer(list)
+            server != null && server.auth == McpAuth.OAUTH && (!db.isNullOrBlank() || backup) && oauth.needsLogin(server)
+        }.distinctUntilChanged()
+    }
 
     /** Logs out of an OAuth MCP server and drops Notion caches. */
     suspend fun logoutMcp(serverId: String) {

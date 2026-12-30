@@ -21,7 +21,7 @@ class McpHubTest {
         override suspend fun authorizationHeader(server: McpServer): String? = null
         override suspend fun onUnauthorized(server: McpServer) = Unit
     }) {
-        override suspend fun listTools(): List<ToolDef> {
+        override suspend fun listToolsOrThrow(): List<ToolDef> {
             if (fail) throw IllegalStateException("down")
             return tools.map { ToolDef(it, "desc $it", """{"type":"object"}""") }
         }
@@ -126,5 +126,27 @@ class McpHubTest {
         flow.value = listOf(srv("a", url = "https://other.example/mcp"))
         h.listTools()
         assertEquals(2, created)
+    }
+
+    @Test fun failedListingSaysWhyAndIsRetried() = runTest {
+        var failure: Exception? = McpUnauthorizedException()
+        val h = McpHub(flowOf(listOf(srv("a"))), { s ->
+            object : McpClient(s, OkHttpClient(), object : McpAuthProvider {
+                override suspend fun authorizationHeader(server: McpServer): String? = null
+                override suspend fun onUnauthorized(server: McpServer) = Unit
+            }) {
+                override suspend fun listToolsOrThrow(): List<ToolDef> {
+                    failure?.let { throw it }
+                    return listOf(ToolDef("x", "d", """{"type":"object"}"""))
+                }
+                override suspend fun callTool(name: String, argsJson: String) = ToolResult("called $name", false)
+            }
+        })
+        assertEquals(ToolResult("認証が必要です。設定からログインし直してください", true), h.call("a__x", "{}"))
+        failure = IllegalStateException("down")
+        assertEquals(ToolResult("MCPサーバーとの通信に失敗しました", true), h.call("a__x", "{}"))
+        failure = null // logged in again: no restart needed
+        assertEquals("called x", h.call("a__x", "{}").content)
+        assertEquals(ToolResult("未知のツールです", true), h.call("zzz__x", "{}"))
     }
 }

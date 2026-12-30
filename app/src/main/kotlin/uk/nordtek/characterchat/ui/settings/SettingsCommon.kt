@@ -1,5 +1,8 @@
 package uk.nordtek.characterchat.ui.settings
 
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,4 +38,15 @@ internal fun SettingsScaffold(title: String, onBack: () -> Unit, modifier: Modif
             )
         },
     ) { padding -> Box(Modifier.fillMaxSize().padding(padding)) { content() } }
+}
+
+/** Shown wherever Notion work is stuck because the login is gone. */
+@Composable
+internal fun NotionLoginRequired() {
+    Text(
+        stringResource(R.string.notion_login_required),
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }

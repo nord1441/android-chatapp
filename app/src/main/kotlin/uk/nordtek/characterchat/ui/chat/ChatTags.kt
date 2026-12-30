@@ -3,6 +3,7 @@ package uk.nordtek.characterchat.ui.chat
 /** Test tags (the only non-resource literals in the chat composables). */
 object ChatTags {
     const val INPUT = "chat_input"
+    const val NOTION_LOGIN = "chat_notion_login"
     const val HISTORY = "chat_history"
     const val ONLINE = "chat_online"
     const val OFFLINE = "chat_offline"

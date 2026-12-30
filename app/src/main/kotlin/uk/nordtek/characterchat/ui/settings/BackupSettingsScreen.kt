@@ -27,5 +27,6 @@ fun BackupSettingsScreen(container: AppContainer, onBack: () -> Unit, onOpenRest
             onOpenRestore = onOpenRestore,
         )
     }
-    BackupSettingsContent(state, callbacks, modifier)
+    val loginRequired by container.notionLoginRequired.collectAsStateWithLifecycle(initialValue = false)
+    BackupSettingsContent(state, callbacks, modifier, loginRequired)
 }

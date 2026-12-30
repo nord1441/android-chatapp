@@ -53,13 +53,18 @@ data class BackupSettingsCallbacks(
 
 /** Stateless backup settings UI. */
 @Composable
-fun BackupSettingsContent(state: BackupSettingsState, callbacks: BackupSettingsCallbacks, modifier: Modifier = Modifier) {
+fun BackupSettingsContent(
+    state: BackupSettingsState,
+    callbacks: BackupSettingsCallbacks,
+    modifier: Modifier = Modifier,
+    loginRequired: Boolean = false,
+) {
     SettingsScaffold(stringResource(R.string.backup_title), callbacks.onBack, modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SwitchCard(state, callbacks)
             PullCard(state, callbacks)
             DatabaseCard(state, callbacks)
-            RecordsCard(state, callbacks)
+            RecordsCard(state, callbacks, loginRequired)
             RestoreCard(state, callbacks)
         }
     }
@@ -209,10 +214,11 @@ private fun StatusBanner(status: BackupDbStatus) {
 }
 
 @Composable
-private fun RecordsCard(state: BackupSettingsState, cb: BackupSettingsCallbacks) {
+private fun RecordsCard(state: BackupSettingsState, cb: BackupSettingsCallbacks, loginRequired: Boolean) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionTitle(stringResource(R.string.backup_records_title))
+            if (loginRequired) NotionLoginRequired()
             Text(stringResource(R.string.backup_records_pending, state.pending))
             Text(stringResource(R.string.backup_records_failed, state.failed))
             OutlinedButton(onClick = cb.onRetryFailed, enabled = state.failed > 0, modifier = Modifier.sizeIn(minHeight = 48.dp)) {

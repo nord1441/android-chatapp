@@ -76,11 +76,12 @@ private class FakeMcpClient(
     private val tools: List<String>,
     private val calls: MutableList<String>,
     private val failure: Exception? = null,
+    private val onList: () -> Unit = {},
     private val memoryGate: () -> CompletableDeferred<Unit>? = { null },
 ) : McpClient(server, OkHttpClient(), NoAuth) {
     override suspend fun listTools(): List<ToolDef> = tools.map { ToolDef(it, "d", """{"type":"object"}""") }
     override suspend fun listToolsOrThrow(): List<ToolDef> {
-        calls += "list"
+        onList()
         failure?.let { throw it }
         return listTools()
     }
@@ -140,6 +141,8 @@ class AppContainerTest {
     private val memoryGate = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     private var oauthGate: CompletableDeferred<String>? = null
     private val listFailures = ConcurrentHashMap<String, Exception>()
+    /** Server ids in the order their tool lists were requested. */
+    private val listed = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private lateinit var dsScope: CoroutineScope
     private lateinit var dsFile: File
     private lateinit var c: AppContainer
@@ -162,7 +165,7 @@ class AppContainerTest {
             flushSchedulerFactory = { scheduler },
             mcpClientFactory = { s ->
                 val tools = if (NotionAccess.isNotionMcpUrl(s.url) || "notion" in s.url) notionTools else listOf("echo")
-                FakeMcpClient(s, tools, callsTo(s.id), listFailures[s.id]) { if (s.id == "notion") memoryGate.get() else null }
+                FakeMcpClient(s, tools, callsTo(s.id), listFailures[s.id], { listed += s.id }) { if (s.id == "notion") memoryGate.get() else null }
             },
             notionAccessFactory = { raw, id, db, backupDb, chats, info, clock ->
                 SpyNotionAccess(raw, id, db, chats, info, clock, backupDb, backupWriter).also { accesses += it }
@@ -848,6 +851,18 @@ class AppContainerTest {
         assertEquals(allowedNotion, listing.toolNames.toSet())
         assertEquals(2, listing.toolNames.size)
         assertTrue(callsTo("notion").isEmpty())
+        assertTrue(listed.isEmpty())
+    }
+
+    @Test
+    fun notionLoginIsRequiredOnlyWhenNotionIsInUseAndLoggedOut() = runBlocking {
+        c.start()
+        save(server("notion", "https://mcp.notion.com/mcp").copy(auth = McpAuth.OAUTH))
+        assertFalse(c.notionLoginRequired.first()) // neither memory nor backup is set up
+        c.settings.setBackupEnabled(true)
+        assertTrue(c.notionLoginRequired.first())
+        c.setMcpServerEnabled("notion", false)
+        assertFalse(c.notionLoginRequired.first())
     }
 
     @Test

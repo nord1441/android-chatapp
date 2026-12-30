@@ -1,5 +1,9 @@
 package uk.nordtek.characterchat.mcp
 
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +107,25 @@ class McpOAuth(
     /** SHA-256 of refresh tokens the server accepted (rotated away); never sent again. */
     private val spentRefresh = ConcurrentHashMap.newKeySet<String>()
 
+    /** Servers that refused us even after a token refresh. */
+    private val rejected = ConcurrentHashMap.newKeySet<String>()
+    private val _changes = MutableStateFlow(0)
+    /** Changes whenever a login state may have changed; re-read [needsLogin] then. */
+    val changes: StateFlow<Int> = _changes.asStateFlow()
+
+    private fun changed() = _changes.update { it + 1 }
+
+    override fun onRejected(server: McpServer) {
+        if (rejected.add(server.id)) changed()
+    }
+
+    override fun onAccepted(server: McpServer) {
+        if (rejected.remove(server.id)) changed()
+    }
+
+    /** No stored login, or the server refuses the one we have. */
+    suspend fun needsLogin(server: McpServer): Boolean = server.id in rejected || !isLoggedIn(server)
+
     private fun lock(serverId: String) = locks.getOrPut(serverId) { Mutex() }
 
     // ---- authorization -------------------------------------------------------------------------------------
@@ -184,6 +207,8 @@ class McpOAuth(
                         throw McpOAuthException("ログイン情報を保存できませんでした")
                     }
                     lastIssued.remove(pending.serverId)
+                    rejected.remove(pending.serverId)
+                    changed()
                 }
                 is TokenResult.OAuthError -> {
                     if (r.code == "invalid_client") {
@@ -208,7 +233,8 @@ class McpOAuth(
     suspend fun logout(serverId: String) = lock(serverId).withLock {
         io { tokens.clear(serverId) }
         lastIssued.remove(serverId)
-        Unit
+        rejected.remove(serverId)
+        changed()
     }
 
     /** Logged in for [server]'s CURRENT origin (tokens stored for another origin do not count). */

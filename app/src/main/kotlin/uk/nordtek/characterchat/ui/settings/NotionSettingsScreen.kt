@@ -48,5 +48,6 @@ fun NotionSettingsScreen(container: AppContainer, onBack: () -> Unit, modifier: 
             onRetryFailed = vm::retryFailed,
         )
     }
-    NotionSettingsContent(state, callbacks, modifier)
+    val loginRequired by container.notionLoginRequired.collectAsStateWithLifecycle(initialValue = false)
+    NotionSettingsContent(state, callbacks, modifier, loginRequired)
 }

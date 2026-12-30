@@ -35,6 +35,12 @@ interface McpAuthProvider {
 
     /** Called once after a 401 (e.g. to refresh a token) before the request is retried once. */
     suspend fun onUnauthorized(server: McpServer)
+
+    /** The server still answered 401 after [onUnauthorized]: the user has to log in again. */
+    fun onRejected(server: McpServer) = Unit
+
+    /** A request went through. */
+    fun onAccepted(server: McpServer) = Unit
 }
 
 /** Failure of an MCP exchange. Messages never contain header values or request bodies. */
@@ -211,11 +217,17 @@ open class McpClient(
             if (header != null && !header.all { it.code in 0x20..0x7e }) throw McpUnauthorizedException()
             when (val raw = execute(body, expectId, header, withProtocol)) {
                 Raw.Unauthorized -> {
-                    if (retried) throw McpUnauthorizedException()
+                    if (retried) {
+                        auth.onRejected(server)
+                        throw McpUnauthorizedException()
+                    }
                     retried = true
                     try { auth.onUnauthorized(server) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
                 }
-                is Raw.Ok -> return raw
+                is Raw.Ok -> {
+                    auth.onAccepted(server)
+                    return raw
+                }
             }
         }
     }

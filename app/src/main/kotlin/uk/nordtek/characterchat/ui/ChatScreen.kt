@@ -1,5 +1,6 @@
 package uk.nordtek.characterchat.ui
 
+import kotlinx.coroutines.flow.flowOf
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -50,9 +51,11 @@ fun ChatScreen(
     voiceActive: Boolean = false,
     onVoiceToggle: () -> Unit = {},
     photoRoot: File = File("attachments"),
+    notionLoginRequired: Flow<Boolean> = flowOf(false),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val loginRequired by notionLoginRequired.collectAsStateWithLifecycle(initialValue = false)
     var noticeRes by remember { mutableStateOf<Int?>(null) }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ChatViewModel.MAX_PHOTOS)) { uris ->
         viewModel.addPhotos(uris)
@@ -114,6 +117,7 @@ fun ChatScreen(
         llmChoices = llmChoices,
         photoRoot = photoRoot,
         voiceActive = voiceActive,
+        notionLoginRequired = loginRequired,
         avatarNotice = noticeRes?.let { androidx.compose.ui.res.stringResource(it) },
         avatarLayer = { shiftX -> AvatarLayer(viewModel, background, onNoticeRes = { noticeRes = it }, shiftX = shiftX) },
     )

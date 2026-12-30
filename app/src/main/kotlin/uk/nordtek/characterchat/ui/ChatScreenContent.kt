@@ -156,6 +156,8 @@ fun ChatScreenContent(
     voiceActive: Boolean = false,
     /** Directory holding the photo files (AppContainer.attachmentFiles.root). */
     photoRoot: File = File("attachments"),
+    /** Notion is in use but logged out: memory and backup are stopped until the user logs in. */
+    notionLoginRequired: Boolean = false,
     avatarLayer: @Composable (shiftX: Float) -> Unit,
 ) {
     var viewing by remember { mutableStateOf<File?>(null) }
@@ -194,7 +196,7 @@ fun ChatScreenContent(
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = SCRIM_ALPHA * readingState.value)) })
         Column(Modifier.fillMaxSize()) {
             ChatTopBar(state, callbacks, llmChoices)
-            Notices(state, callbacks, avatarNotice)
+            Notices(state, callbacks, avatarNotice, notionLoginRequired)
             val history: @Composable (Modifier) -> Unit = { boxModifier ->
                 Box(boxModifier) {
                     if (state.ready && state.character == null) {
@@ -330,8 +332,9 @@ private fun BarIconButton(glyph: String, description: String, onClick: () -> Uni
 // ---- notices -----------------------------------------------------------------------------------------------
 
 @Composable
-private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?) {
+private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?, notionLoginRequired: Boolean) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (notionLoginRequired) NotionLoginBanner(cb.onOpenSettings)
         if (state.typing) TypingChip()
         statusText(state.toolStatus)?.let { ToolStatusChip(it) }
         state.error?.let { ErrorBanner(it, cb.onRetry, cb.onRetryWithoutPhotos, cb.onOpenSettings) }
@@ -344,6 +347,21 @@ private fun Notices(state: ChatUiState, cb: ChatCallbacks, avatarNotice: String?
             ) {
                 Text(it, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
             }
+        }
+    }
+}
+
+@Composable
+private fun NotionLoginBanner(onOpenSettings: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth().testTag(ChatTags.NOTION_LOGIN).semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.notion_login_required), Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.notion_login_required_action)) }
         }
     }
 }

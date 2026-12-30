@@ -19,4 +19,12 @@ class McpAuthRouter(
         McpAuth.BEARER -> bearer.onUnauthorized(server)
         McpAuth.OAUTH -> oauth().onUnauthorized(server)
     }
+
+    override fun onRejected(server: McpServer) {
+        if (server.auth == McpAuth.OAUTH) oauth().onRejected(server)
+    }
+
+    override fun onAccepted(server: McpServer) {
+        if (server.auth == McpAuth.OAUTH) oauth().onAccepted(server)
+    }
 }

@@ -72,6 +72,7 @@ fun AppRoot(
             Screen.Chat -> ChatScreen(
                 viewModel = viewModel,
                 background = container.settings.background,
+                notionLoginRequired = container.notionLoginRequired,
                 onOpenSessions = { screen = Screen.Sessions },
                 onOpenSettings = { screen = Screen.Settings },
                 modifier = modifier,
