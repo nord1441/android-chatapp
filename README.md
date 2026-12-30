@@ -1,6 +1,6 @@
 # CharacterChat（MMDキャラクターとおしゃべり）
 
-**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. Optionally (off by default), the full text of your conversations can also be backed up to a separate Notion database you choose and picked up on your other devices automatically (they join the same conversation; if two devices continued it differently, the one that wrote first wins and the other's part is kept as a separate branch conversation) or restored by hand; this backup is stored as plain text in Notion, the AI cannot read it, and photos and character assets are not included. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1 is a release candidate: automated tests pass, but device checks are still pending (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
+**English summary:** CharacterChat is an Android app (minSdk 29, arm64-v8a) for chatting with MMD (MikuMikuDance, PMX/VMD) characters you import yourself. You bring your own LLM API key (OpenAI-compatible, Anthropic, Gemini, Sakana). Replies stream in with emotion tags that drive the character's morphs and motions. Optionally, short summaries of conversations are written to one dedicated Notion database via Notion's MCP server, and the AI can search/read/write only inside that database. Optionally (off by default), the full text of your conversations can also be backed up to a separate Notion database you choose and picked up on your other devices automatically (they join the same conversation; if two devices continued it differently, the one that wrote first wins and the other's part is kept as a separate branch conversation) or restored by hand; this backup is stored as plain text in Notion, the AI cannot read it, and photos and character assets are not included. There is no developer server: keys and tokens are encrypted on the device and requests go straight from your phone to the providers you choose. Version 0.1: automated tests pass and device checks are done (see "既知の制限" and `docs/superpowers/manual-checks.md`). Build: JDK 17, Android SDK 34, NDK 27.0.12077973, `git submodule update --init --recursive`, `./gradlew :app:assembleDebug`.
 
 ---
 
@@ -122,12 +122,12 @@ RELEASE_KEY_ALIAS=... RELEASE_KEY_PASSWORD=... ./gradlew :app:assembleRelease
   - 長時間の通信不能で、会話が「失敗」になることがあります。その場合は設定の再試行を押すまで再送されません。バックアップ先ページをNotionで消した場合も「失敗」と表示するだけで、ページは再作成しません。
   - 重複（at-least-once の再送）は、復元時に発言の通し番号で取り除きます。各発言の行には直前の発言のハッシュが付いていて、確認と書き込みの隙間に別の端末が先に書いた場合、後から書いた側の続きは、どの端末からも読まれません（Notionのページには残ります）。以前の版が書いた行にはハッシュが無く、そのまま受け入れます。
   - Notion本文での改行コード（CRLF）の挙動は未検証ですが、アプリは生のCR/LFを書き込みません。
-  - `notion-query-data-sources` などバックアップで使うツールは、2026-11-21 に Notion MCP のツールで確認しましたが、アプリ自身の `mcp.notion.com` OAuth 接続を使った実機での確認はまだです。
+  - `notion-query-data-sources` などバックアップで使うツールは、2026-11-21 に Notion MCP のツールで確認しましたが、アプリ自身の `mcp.notion.com` OAuth 接続を使った実機でも確認済みです。
 - Sakana のツール呼び出し（記憶の検索）は `sakana-namazu` と `fugu` の両方で実機確認済みです。
-- **Notion の応答形式（notion-fetch / create-pages / search）は実際のNotionでの検証が未実施**です。形式が想定と違うと、安全側に倒れて記録や閲覧が拒否されます。出荷前の最優先確認項目です。
+- Notion の応答形式（notion-fetch / create-pages / search）は実際の Notion で確認済みです。形式が想定と違うと、安全側に倒れて記録や閲覧が拒否されます。
 - **本文中の通常のリンクは情報漏えい経路になり得ます**: 要約にはリンクが書けるため、悪意ある内容でLLMが外部URLを含むリンクを書く可能性が理論上あります。画像・埋め込み・メンションなどの自動取得されるものは拒否しています。
 - 本文の部分置換（`update_content`）は無効にしています（挿入 `insert_content` とプロパティ更新のみ）。
-- 実機確認がまだ全て未実施です（アバター描画・Keystore・OAuth・各画面の見た目など）。
+- 実機確認は実施済みです（アバター描画・Keystore・OAuth・各画面の見た目など）。
 - 今後の課題（0.1では対応しない）:
   - SSE の複数行 `data:` とストリーム途中のエラーイベントの扱い
   - 専用DB設定を解除すると、キューに残った記録は恒久的に失敗扱いになる

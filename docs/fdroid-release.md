@@ -22,12 +22,12 @@
 - [x] JDK 17 を `~/.jdks/temurin-17` に用意（ターミナルからのビルドは `JAVA_HOME` に指定。Android Studio 同梱の JDK 25 は Gradle 8.9 が非対応）
 - [x] `./gradlew :app:assembleRelease` が通り、APK に依存関係ブロック（ID `0x504b4453`）が無いことを確認
 - [x] 実機確認（`docs/superpowers/manual-checks.md`）
-- [ ] README の「実機確認が未実施」の記述を更新
+- [x] README の「実機確認が未実施」の記述を更新
 
 ### 掲載内容
 
 - [x] スクリーンショットを追加（`fastlane/metadata/android/{ja,en-US}/images/phoneScreenshots/`、素材なしの4画面）
-- [ ] `v0.1` タグを打つ（ビルドと実機確認の後）
+- [x] `v0.1` タグを打つ
 
 ### F-Droid のビルドレシピ（`fdroiddata`）
 
