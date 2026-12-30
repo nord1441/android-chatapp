@@ -17,7 +17,7 @@ Repo: https://github.com/nord1441/android-chatapp.git
 Builds:
   - versionName: '0.1'
     versionCode: 1
-    commit: 67575e7f2d17f61f0c1a9e8065ab45942296d410
+    commit: 628e235daa9b9bd71ae43000a204ed4fae7821ae
     subdir: app
     submodules: true
     gradle:

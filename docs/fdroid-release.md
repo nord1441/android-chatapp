@@ -36,8 +36,8 @@
 - [x] レシピを作成（`submodules: true`、NDK `27.0.12077973`）
 - [x] bullet3 の `build3/`、`data/`、`examples/` 内のバイナリ（スキャナのエラー 36 件）を `scandelete` で除去。`data/` などの `.stl` は警告のみ残る
 - [x] Saba の入れ子サブモジュールはスキャナに掛からなかった
-- [x] `fdroid lint` と `fdroid build` が成功（コミット `67575e7`）
-- [ ] `v0.1` タグを打った後、レシピの `commit` をタグのコミット（40 桁）に差し替える
+- [x] `fdroid lint` と `fdroid build` が成功（`v0.1` のコミット `628e235`）
+- [x] レシピの `commit` を `v0.1` のコミットに差し替える
 - [ ] GitLab で `fdroiddata` をフォークし、`metadata/` にレシピを追加してマージリクエストを出す
 
 ## 公開前に決めること
